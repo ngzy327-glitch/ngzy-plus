@@ -128,7 +128,7 @@ NEED = ["_bg_card", "_bg_reporter", "_bg_render", "_bg_http", "_disk_cleanup", "
         "_media_ext_sniff", "_think_for", "_tools_for", "_home_card", "_send_file_http", "_tg_daemon_start"]
 miss = [f for f in NEED if f"def {f}(" not in SRC]
 (ok if not miss else bad)("关键函数齐全" if not miss else "缺函数", ", ".join(miss))
-MARK = {"后台播报": "_bg_reporter", "完成提示": "完成后主动提示", "禁用路线": "===禁用路线(CRITICAL)===",
+MARK = {"后台播报": "_bg_reporter", "完成提示": "完成提示按 run 去重", "禁用路线": "===禁用路线(CRITICAL)===",
         "后台任务提示词": "===后台任务与进度(CRITICAL)===", "ask超时兜底": "_ans_to", "下载双路": "_attempts_d",
         "后缀嗅探": "_media_ext_sniff", "推理等级": "_THINK_LBL", "面板门槛": "_scan_kw",
         "提示词分层": "[sp] 分层摘出", "定时任务按钮": "sched:off", "完整内容按钮": "full:",
