@@ -388,7 +388,7 @@ function SubPanel({ sub }: { sub: { idx: number; task: string; role?: string; rn
   )
 }
 
-/** 头像: 大肥鱼用老板给的图, 我用 Telegram 头像(initData 里的 photo_url); 拿不到就退回 emoji */
+/** 头像: fasi用老板给的图, 我用 Telegram 头像(initData 里的 photo_url); 拿不到就退回 emoji */
 function Av({ me, size = 24 }: { me: boolean; size?: number }) {
   const s = { width: size, height: size }
   if (me) {
@@ -396,7 +396,7 @@ function Av({ me, size = 24 }: { me: boolean; size?: number }) {
       ? <img src={ME.photo} style={s} className="shrink-0 rounded-[7px] border border-lineweak object-cover" alt="" />
       : <span style={s} className="grid shrink-0 place-items-center rounded-[7px] border border-lineweak bg-muted text-[12px]">🙋</span>
   }
-  return <img src={BOT_AVATAR} style={s} className="shrink-0 rounded-[7px] border border-lineweak object-cover" alt="大肥鱼" />
+  return <img src={BOT_AVATAR} style={s} className="shrink-0 rounded-[7px] border border-lineweak object-cover" alt="fasi" />
 }
 
 /** 会话选择: **自己的下拉, 不用原生 <select>**。
@@ -578,7 +578,7 @@ export function Chat({ S, toast, reload }: Ctx) {
   async function answerAsk(ans: string) {
     try {
       await api.answer(curJobRef.current, ans)
-      toast(ans ? `已选：${ans.slice(0, 20)}` : '交给大肥鱼自己定')
+      toast(ans ? `已选：${ans.slice(0, 20)}` : '交给fasi自己定')
       setJob((j) => (j ? { ...j, ask: null, status: 'running' } : j))
       setTimeout(() => { if (curJobRef.current) pollJob() }, 600)
     } catch (e: any) { toast(e.message) }
@@ -719,7 +719,7 @@ export function Chat({ S, toast, reload }: Ctx) {
       try {
         await api.interject(curJobRef.current, t)
         setMsgs((m) => [...m, { me: true, text: t, inject: true, fresh: true }])
-        toast('已插话，大肥鱼下一轮就看到')
+        toast('已插话，fasi下一轮就看到')
         stickRef.current = true; scroll(true)
       } catch (e: any) { toast('插话失败: ' + e.message) }
       return
@@ -959,7 +959,7 @@ export function Chat({ S, toast, reload }: Ctx) {
         )
       })()}
       <div className="pad-safe-b mt-2 border-t border-lineweak pt-2">
-        {/* 2026-09-18 聊天里也能传文件: 选完先传上去, 再跟着消息一起发给大肥鱼(带服务器路径, 他直接能读) */}
+        {/* 2026-09-18 聊天里也能传文件: 选完先传上去, 再跟着消息一起发给fasi(带服务器路径, 他直接能读) */}
         {!!atts.length && (
           <div className="mb-1.5 flex flex-wrap gap-1.5">
             {atts.map((a, i) => (
@@ -981,7 +981,7 @@ export function Chat({ S, toast, reload }: Ctx) {
             taRef.current?.focus()
           }}>
           <label className={cx('flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border border-line text-fg2 tap hover:bg-muted', uploading && 'opacity-50')}
-            title="上传文件给大肥鱼">
+            title="上传文件给fasi">
             {uploading ? <Spinner className="mr-0" /> : <Paperclip size={16} />}
             <input type="file" multiple className="hidden" disabled={uploading} onChange={onPickFiles} />
           </label>
@@ -996,7 +996,7 @@ export function Chat({ S, toast, reload }: Ctx) {
               if (ne?.isComposing || (e as any).keyCode === 229) return
               if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() }
             }}
-            placeholder={job ? '任务在跑 —— 发出去的会"插话"进去' : (sess === 'tg' ? '给大肥鱼发条消息…（这条和 Telegram 是同一个会话）' : '在这个会话里接着说…（不影响 Telegram）')}
+            placeholder={job ? '任务在跑 —— 发出去的会"插话"进去' : (sess === 'tg' ? '给fasi发条消息…（这条和 Telegram 是同一个会话）' : '在这个会话里接着说…（不影响 Telegram）')}
             className="max-h-[140px] min-h-[38px] flex-1 resize-none rounded-[10px] border border-line bg-transparent px-3 py-2 text-[14px] text-fg outline-none placeholder:text-fg4 focus:border-accent/60 focus:ring-1 focus:ring-accent/25" />
           {job ? (
             <>

@@ -136,7 +136,7 @@ export default function App() {
         'fixed inset-y-0 left-0 transition-transform md:static md:translate-x-0', drawer ? 'translate-x-0' : '-translate-x-full')}>
         <div className="flex items-center gap-2 px-2.5 pt-2 pb-3 text-[15px] font-semibold">
           <img src={BOT_AVATAR} alt="" className="h-6 w-6 rounded-[7px] border border-lineweak object-cover" />
-          大肥鱼
+          fasi
           <span className={cx('ml-0.5 h-[7px] w-[7px] rounded-full', err ? 'bg-err' : 'bg-ok')} />
         </div>
         <div className="px-2.5 pb-1 text-[11px] uppercase tracking-wide text-fg4">控制台</div>

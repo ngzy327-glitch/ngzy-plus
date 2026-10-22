@@ -1,4 +1,4 @@
-/** 与大肥鱼后端通信: 所有请求带 X-Init-Data(Telegram initData 或 ?init= 预览用) */
+/** 与fasi后端通信: 所有请求带 X-Init-Data(Telegram initData 或 ?init= 预览用) */
 
 type TGWebApp = { initData?: string; ready?: () => void; expand?: () => void; setHeaderColor?: (c: string) => void; setBackgroundColor?: (c: string) => void; HapticFeedback?: any; colorScheme?: string }
 declare global { interface Window { Telegram?: { WebApp?: TGWebApp } } }
@@ -23,7 +23,7 @@ export const ME: { id?: number; name?: string; photo?: string } = (() => {
   } catch { return {} }
 })()
 
-/** 大肥鱼的头像(老板发的那张, 放在 public/avatar.jpg) */
+/** fasi的头像(老板发的那张, 放在 public/avatar.jpg) */
 export const BOT_AVATAR = './avatar.jpg'
 
 export type Task = { kind: 'sh' | 'dl'; uid: number; title: string; chat?: number; elapsed: number; line?: string; idle?: number }

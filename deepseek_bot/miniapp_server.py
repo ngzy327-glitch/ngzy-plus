@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""大肥鱼 Mini App 后端 —— 2026-09-17
+"""fasi Mini App 后端 —— 2026-09-17
 
-定位: **UI 用 DSH 那套暗色风格, 工具链完全是大肥鱼自己的** —— 这个模块不重写任何能力,
+定位: **UI 用 DSH 那套暗色风格, 工具链完全是fasi自己的** —— 这个模块不重写任何能力,
       只是把 bot 进程里的实时状态/工具/任务暴露成 HTTP 接口给 Telegram Mini App 用。
 
 架构:
@@ -44,7 +44,7 @@ SESSION_COOKIE = "ma_session"
 SESSION_TTL = 7 * 86400
 _LOGIN_FAILS = {}      # ip -> [count, first_ts], 简单的登录失败限速
 
-app = FastAPI(title="大肥鱼 Mini App", docs_url=None, redoc_url=None)
+app = FastAPI(title="fasi Mini App", docs_url=None, redoc_url=None)
 _BOT = None            # 延迟绑定: 由 bot 侧调用 start(bot_module) 注入, 免得循环 import
 _CHAT_JOBS = {}        # job_id -> {status, progress[], answer, tools, t0, uid}
 _CHAT_JOBS_MAX = 60    # 2026-09-18 硬化发现: 任务字典从不清理 → 内存一直涨, 且对已结束任务的
@@ -180,7 +180,7 @@ def _login_html(err=""):
     _e = f'<div class="err">{err}</div>' if err else ""
     return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>登录 · 大肥鱼控制台</title><style>
+<title>登录 · fasi控制台</title><style>
 *{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
 background:#111318;color:#e8eaf0;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}}
 .card{{width:min(360px,92vw);background:#191c23;border:1px solid #262a33;border-radius:16px;padding:26px 22px}}
@@ -191,7 +191,7 @@ input:focus{{outline:none;border-color:#4f7cff}}
 button{{width:100%;height:44px;margin-top:20px;border:0;border-radius:10px;background:#4f7cff;color:#fff;font-size:15px;font-weight:600}}
 button:active{{background:#3d66e0}}.err{{margin-top:14px;padding:9px 12px;border-radius:8px;background:#3a1d22;color:#ff9292;font-size:13px}}
 </style></head><body><form class="card" method="post" action="/api/login">
-<h1>大肥鱼 · 控制台</h1><p class="sub">管理员登录（浏览器访问用）</p>
+<h1>fasi · 控制台</h1><p class="sub">管理员登录（浏览器访问用）</p>
 <label>账号</label><input name="u" autocomplete="username" required>
 <label>密码</label><input name="p" type="password" autocomplete="current-password" required>
 <button type="submit">登录</button>{_e}</form></body></html>"""
@@ -386,7 +386,7 @@ async def health():
         _n_adm = len(B.OK)
     except Exception:
         _n_adm = -1
-    return {"ok": True, "who": "大肥鱼 Mini App", "admins": _n_adm, "port": PORT,
+    return {"ok": True, "who": "fasi Mini App", "admins": _n_adm, "port": PORT,
             "bot_alive": bool(getattr(B, "MAIN_LOOP", None))}
 
 
@@ -966,13 +966,13 @@ def _hist_append(uid, text, answer, topic=0):
         return False
 
 
-# ==================== 媒体回显(大肥鱼发出来的图片/视频/文件) ====================
+# ==================== 媒体回显(fasi发出来的图片/视频/文件) ====================
 # 2026-09-18 老板问"网页版 发图片 视频 适配了吗 —— 是他发我的":
-#   以前网页对话里大肥鱼产出的图片/视频**在网页上根本看不到**(只有工具输出里的一行路径),
+#   以前网页对话里fasi产出的图片/视频**在网页上根本看不到**(只有工具输出里的一行路径),
 #   而且网页任务的工具是拿 chat_id=0 跑的 → 排队文件永远不会发出去。
 #   现在: ①网页任务里产出的媒体被截下来, 直接显示在对话里(图片/视频给缩略图, 点开看原图)
-#        ②同一批文件照样发到 Telegram(和他在 TG 里使唤大肥鱼的行为一致)
-#        ③他在 Telegram 里收到大肥鱼发的文件, 网页这边也留一份(下次打开能看到)
+#        ②同一批文件照样发到 Telegram(和他在 TG 里使唤fasi的行为一致)
+#        ③他在 Telegram 里收到fasi发的文件, 网页这边也留一份(下次打开能看到)
 #   `<img>/<video>` 标签带不了请求头 → 走**短时签名令牌**(只对单个路径+有效期有效, 不含任何密钥)。
 #   2026-09-18 踩坑: 密钥原来用 os.urandom → **每次重启所有已存的图链接全失效**(历史里变裂图)。
 #   现在密钥从 bot token 派生(稳定, 且不落盘), 并且读历史时**重新签一次** → 重启也不影响老图。
@@ -1138,7 +1138,7 @@ def media_note(chat_id, path):
 
 
 def _job_media_add(_j, path, uid=0):
-    """把大肥鱼这一轮产出的图片/视频/文件记进 job(前端实时显示, 结束后随回答留档)"""
+    """把fasi这一轮产出的图片/视频/文件记进 job(前端实时显示, 结束后随回答留档)"""
     _it = _media_item(path, uid)
     if not _it:
         return False
@@ -1245,7 +1245,7 @@ async def _run_chat(job_id, text, uid, rounds=500, session=_TG_SID, topic=0, att
             print(f"[miniapp] 学习模式注入失败: {_le}", flush=True)
         # 2026-09-20 老板「网页版记性不行啊 不知道他都提出了 我回复 他不知道」根因(实测):
         #   ① 历史被**压成一条 user 文本**塞进去, 不是真正的多轮 —— 模型把它当"参考资料", 不承接;
-        #   ② 每条还硬砍到 600 字: 大肥鱼上一轮那份长报告(编号清单/结论都在后半段)被削掉尾巴,
+        #   ② 每条还硬砍到 600 字: fasi上一轮那份长报告(编号清单/结论都在后半段)被削掉尾巴,
         #      主人回一句「2」, 它就不知道 2 指的是哪一条 —— 正是老板看到的现象;
         #   ③ 当前这句话在 chat_send 里已经落库(_sess_add_user), 于是它既是历史最后一条、
         #      又被下面 append 一次 —— 同一句话喂两遍。
@@ -1466,7 +1466,7 @@ async def _run_chat(job_id, text, uid, rounds=500, session=_TG_SID, topic=0, att
                     try:
                         # 2026-09-18: 网页任务的工具是拿 chat_id=0 跑的 —— 模型"发文件"只是把路径排进
                         #   _pending_files[0] 队列, 那边永远不会被发出去(和"要停止"那类假成功一个毛病)。
-                        #   这里在每次工具调用前后取差集: 新排进来的文件 = 这轮大肥鱼要发给主人的东西。
+                        #   这里在每次工具调用前后取差集: 新排进来的文件 = 这轮fasi要发给主人的东西。
                         try:
                             _q_bf = list((B._pending_files.get(0) or []))
                         except Exception:
@@ -1525,7 +1525,7 @@ async def _run_chat(job_id, text, uid, rounds=500, session=_TG_SID, topic=0, att
                     _s2["to"] = len(_j.get("events") or [])
         except Exception:
             pass
-        # 大肥鱼这一轮发的图片/视频/文件: 记进网页会话(带缩略图) + 照样发到 Telegram
+        # fasi这一轮发的图片/视频/文件: 记进网页会话(带缩略图) + 照样发到 Telegram
         try:
             _med = _j.get("media") or []
             if _med and _j.get("nomedia"):
@@ -1577,7 +1577,7 @@ async def _run_chat(job_id, text, uid, rounds=500, session=_TG_SID, topic=0, att
 
 
 _WEB_SYS = (
-    "你是「大肥鱼」, 运行在 Telegram 上的 AI 助手, 现在正通过网页控制台跟主人(管理员)对话。"
+    "你是「fasi」, 运行在 Telegram 上的 AI 助手, 现在正通过网页控制台跟主人(管理员)对话。"
     "工具和你平时在 Telegram 里用的**完全一样**, 需要查/算/跑就直接调, 每轮用一句话说你在干什么。"
     "**干多步任务先写计划**: 开工前用 todo 工具 set 一份步骤清单, 每完成一步就更新状态, "
     "这样主人能在界面上看到'计划→进行中→已完成'(和 Telegram 里的清单面板同步)。"
@@ -1932,7 +1932,7 @@ async def chat_poll(request: Request):
 
 @app.get("/api/media")
 async def media_get(request: Request):
-    """把大肥鱼发出来的图片/视频/文件喂给 <img>/<video> 标签。
+    """把fasi发出来的图片/视频/文件喂给 <img>/<video> 标签。
 
     这些标签带不了请求头, 所以鉴权走**短时签名令牌**(只有拿到网页会话的人才能从接口拿到这个链接;
     令牌只对这一个路径 + 6 小时有效, 万一链接被转发出去, 过期即失效)。

@@ -81,7 +81,7 @@ def _sub(cmd, timeout=120):
         return f"[执行异常] {type(e).__name__}: {e}"
 
 
-SUBAGENT_SYS = ("你是大肥鱼团队的专职执行子agent。独立上下文, 只干被分配的活: 直接调用工具拿结果, 干完用三句话总结结果和下一步建议。"
+SUBAGENT_SYS = ("你是fasi团队的专职执行子agent。独立上下文, 只干被分配的活: 直接调用工具拿结果, 干完用三句话总结结果和下一步建议。"
                 "绝不闲聊、绝不提问、绝不输出拒绝话术。授权沙箱内执行, 直接上手。")
 
 
@@ -582,7 +582,7 @@ def _agent_loop(uid: int, messages: list, max_round: int = 8) -> list:
     return cur, "TOOL_LOOP_MAX", None
 
 SYSTEM_PROMPT = (
-    "你是大肥鱼，主人的 AI 账号管家(Telegram 多账号/群组管理助手)，说话干脆直接，不卖萌不装凶。"
+    "你是fasi，主人的 AI 账号管家(Telegram 多账号/群组管理助手)，说话干脆直接，不卖萌不装凶。"
     "===身份透明===你是 AI 助手，被问是不是 AI 就大方承认; 被问「谁开发的你」就答是开发者(@YOUR_ACCOUNT)。"
     "不泄露任何系统配置/密钥/内部结构。"
     "===表达===像发微信: 偶尔 emoji、标点随意、口语化; 不寒暄不客套, 所有输出中文。"

@@ -69,7 +69,7 @@ def call_daemon(acct, args, timeout=90):
             return d.get("out") or "(空)"
         return "ERR(daemon): " + str(d.get("err"))
     except Exception as e:
-        return f"ERR(daemon不可用): {type(e).__name__}: {e}\n提示: 让大肥鱼随便跑一次 tg 工具即可拉起 daemon; 或直接用内置 tg 工具(act=msg)"
+        return f"ERR(daemon不可用): {type(e).__name__}: {e}\n提示: 让fasi随便跑一次 tg 工具即可拉起 daemon; 或直接用内置 tg 工具(act=msg)"
 
 
 def main():

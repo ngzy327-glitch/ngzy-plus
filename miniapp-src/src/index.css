@@ -322,7 +322,7 @@ body[data-ds-dark-theme] .glass-note {
 }
 /* 播报行的正文 —— 2026-09-20 老板「文字太小了 而且没有富文本」:
    走 <Markdown> 编排(加粗/代码/列表/emoji 都认), 字号 15px 比正文的 13.5px 大一档,
-   一眼就能和"思考行/工具行"分开: 这是大肥鱼在跟主人说话。 */
+   一眼就能和"思考行/工具行"分开: 这是fasi在跟主人说话。 */
 .glass-note .md,
 .glass-note .tw { font-size: 15px; line-height: 1.6; font-weight: 500; }
 .glass-note .md > :first-child { margin-top: 0; }

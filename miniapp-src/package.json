@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "大肥鱼 Telegram Mini App 控制台 —— UI 用开源栈(shadcn 风格 + Tailwind + lucide), 数据全部走大肥鱼自己的后端",
+  "description": "fasi Telegram Mini App 控制台 —— UI 用开源栈(shadcn 风格 + Tailwind + lucide), 数据全部走fasi自己的后端",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b --noCheck && vite build",

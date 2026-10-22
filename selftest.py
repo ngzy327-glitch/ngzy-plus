@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""大肥鱼自检 (selftest.py) — 一条命令出体检报告
+"""fasi自检 (selftest.py) — 一条命令出体检报告
 用法: cd /opt/deepseek-bot && .venv/bin/python selftest.py
 
 检查项: 服务/进程 · 插件 · 工具挂载与去重 · tg_daemon socket 与多号 · 配置(模型/推理/代理)
