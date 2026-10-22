@@ -78,6 +78,16 @@ AI 能读出消息上的按钮布局并按下指定按钮:
 
 反向也成立: AI 通过 `ask`/`notify` 发按钮问你, 你点选项, 它拿到结果继续干活(审批队列就是这么实现的)。
 
+## 学习模式 · fasi 特助
+开启后 AI 以 **fasi（法西）** 特助人格工作：随叫随到、自主权放大、越用越懂你。
+- 自动学习：从你日常消息里抽取「以后/每次/记住/我喜欢/不要…」这类规矩与偏好，零额外模型成本；每 20 轮自动整理归档到 `knowledge/self_learned/`
+- 画像注入：每轮把习惯画像 + 高频场景注入系统提示，AI 默认照做，不用反复交代
+- 自主权：低风险/可逆操作直接执行、少反问、主动推进；对外发送/删除/踢人/付款等不可逆操作仍确认一次
+- 命令：`/fasi on|off|status|profile|list|add 内容|forget 序号|consolidate|autonomy high|normal`
+- 工具：`learn act=status/profile/list/add/forget/consolidate/on/off/autonomy`（管理员）
+- 存储：`fasi_learning.json`（按 uid 隔离）；群聊里喊 `fasi` / `法西` 也会触发
+- 主人默认开启；其他管理员需手动 `/fasi on`
+
 ## 定制点
 | 要改什么 | 改哪里 |
 |---|---|

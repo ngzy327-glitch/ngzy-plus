@@ -646,6 +646,8 @@ from .group_memory import (
     clear_group_messages as grp_clear_messages
 )
 from .group_mod import active_bans as gmb_active_bans
+# 2026-10-22 学习模式: 记录主人习惯 + fasi 特助人格 + 自主权放大
+from . import learning_mode as learn
 
 # === ATCMD PATCH BEGIN (2026-09-11) ===
 # 修「群里 /cmd@botname 没反应」: Telegram 在群聊里点命令会自动补成 "/start@YOUR_ACCOUNT",
@@ -742,6 +744,10 @@ _DEV_HANDLE = (os.getenv("DSB_DEV", "").strip() or "your_account").lstrip("@")
 _DEV_URL = f"https://t.me/{_DEV_HANDLE}"
 # 2026-10-21 群聊触发词(可环境变量覆盖, 逗号分隔; 命中任一即触发回复)
 _GROUP_TRIGGERS = [t.strip() for t in (os.getenv("GROUP_TRIGGER", "大肥鱼") or "").split(",") if t.strip()]
+# 2026-10-22 fasi 特助: 群聊里喊 fasi/法西 也随叫随到(环境变量原有触发词保留)
+for _ft9 in ("fasi", "法西"):
+    if _ft9 not in _GROUP_TRIGGERS:
+        _GROUP_TRIGGERS.append(_ft9)
 KEY = os.getenv("DEEPSEEK_API_KEY","")
 TOKEN = os.getenv("DEEPSEEK_BOT_TOKEN","YOUR_BOT_TOKEN_HERE")
 if os.environ.get("USE_ALT_BOT_FLAG") or os.path.exists("/opt/deepseek-bot/.alt_bot_flag"):
@@ -1228,6 +1234,10 @@ try:  # 2026-09-05: 长会话提醒状态持久化(重启不丢, 不再每次重
         globals()['_clear_warned'].update(json.loads(_cwf.read_text(encoding="utf-8")))
 except Exception: pass
 _OWNER_ID = int(os.getenv("OWNER_ID", "8229799375"))  # 主人(唯一可提权/降权的人), 可环境变量覆盖
+try:
+    learn.set_owner(_OWNER_ID)   # 学习模式: 主人默认开启
+except Exception:
+    pass
 OK_FILE = Path(os.getenv("OK_IDS_FILE", "/opt/deepseek-bot/ok_ids.json"))   # 额外管理员(提权后持久化)
 OK = {_OWNER_ID}
 try:  # 启动时加载已授权的管理员
@@ -2766,6 +2776,7 @@ TOOL_LABELS = {
     "project": '<tg-emoji emoji-id="5422351255777321154">📋</tg-emoji> 项目管理',
     "schedule": '<tg-emoji emoji-id="4983515360310336168">⏰</tg-emoji> 定时任务',
     "memory": '🧠 记忆检索',
+    "learn": '🎓 fasi 学习模式',
     "conversation_search": '<tg-emoji emoji-id="4958587679361991667">🔍</tg-emoji> 对话搜索',
     "group_memory": "👥 群聊记忆",
 }
@@ -3553,6 +3564,7 @@ TOOLS = [
  {"type":"function","function":{"name":"data","description":"Bot data:users/profiles/memory","parameters":{"type":"object","properties":{"act":{"type":"string"}},"required":["act"]}}},
  {"type":"function","function":{"name":"ask","description":"向用户提问并等待回答(需要用户决策/确认时用): q=问题, opts=选项(用|或,分隔, 最多8个), multi=true多选/false单选。用户点按钮或直接打字回复均可; 无自动超时, 一直等用户回答。返回值=用户的选择","parameters":{"type":"object","properties":{"q":{"type":"string"},"opts":{"type":"string"},"multi":{"type":"boolean"}},"required":["q","opts"]}}},
  {"type":"function","function":{"name":"memory","description":"长期记忆:add添加事实/search语义搜索/stats统计/pref设置偏好/summarize手动摘要。自动跨会话持久化。","parameters":{"type":"object","properties":{"act":{"type":"string","enum":["add","search","stats","pref","summarize","clear"]},"key":{"type":"string"},"value":{"type":"string"}},"required":["act"]}}},
+ {"type":"function","function":{"name":"learn","description":"学习模式(fasi 特助): 记录/查看主人习惯, 调整自主权, 越用越懂主人。act=status(状态)/profile(画像)/list(清单)/add(记一条,需value;key=短标签;kind=rule|fact|lesson)/forget(target=序号或片段)/consolidate(整理归档)/on/off/autonomy(level=high|normal)。主人说「以后/每次/记住/我的习惯/我喜欢」时用 add 落库。","parameters":{"type":"object","properties":{"act":{"type":"string","enum":["status","profile","list","add","forget","consolidate","on","off","autonomy"]},"key":{"type":"string"},"value":{"type":"string"},"kind":{"type":"string","enum":["rule","fact","lesson"]},"target":{"type":"string"},"level":{"type":"string","enum":["high","normal"]}},"required":["act"]}}},
  {"type":"function","function":{"name":"group_memory","description":"群聊记忆:stats查看群聊统计(当前群)/profile查看某人群友画像(uid参数).群消息自动收录.","parameters":{"type":"object","properties":{"act":{"type":"string","enum":["stats","profile"]},"uid":{"type":"integer"}},"required":["act"]}}},
  {"type":"function","function":{"name":"conversation_search","description":"搜索历史对话:search用户对话/search_all全局搜索/topics最近话题","parameters":{"type":"object","properties":{"act":{"type":"string","enum":["search","search_all","topics"]},"query":{"type":"string"},"uid":{"type":"integer"},"limit":{"type":"integer"}},"required":["act","query"]}}},
  {"type":"function","function":{"name":"whois","description":"查TG用户名→用户ID(主账号秒查,别用tg多账号绕路): name=用户名(带不带@都行,如 your_account)","parameters":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}},
@@ -3718,7 +3730,7 @@ async def _freeze_summary(m, log, uid, extra_txt=""):
     return _sum_txt
 
 # 2026-09-07 工具按需裁剪(社区结论: schema规模大→小模型工具选准率降→"光说不做"; 常驻16+中频按关键词追加)
-_TOOL_BASE = {"sh","read","write","edit","search","url","file","img","coin","notify","group","memory","group_memory","conversation_search","sys","data","ask","team","selfext","watch","todo","subagent","goal","workflow","ralph"}
+_TOOL_BASE = {"sh","read","write","edit","search","url","file","img","coin","notify","group","memory","learn","group_memory","conversation_search","sys","data","ask","team","selfext","watch","todo","subagent","goal","workflow","ralph"}
 _TODO = {}        # 2026-09-11 任务清单(chat -> [{"t":步骤,"s":todo|doing|done,"ts":..}]): 多步任务先列计划再逐项打勾
 _TODO_PANEL = {}  # 2026-09-11 任务清单**独立消息**(chat -> {"mid":..,"t":..,"hash":..,"done":bool}): 原地刷新直到完成
 # 2026-09-12 清单面板并发锁: `todo set`(工具线程) 与 `_todo_reporter`(4秒刷新线程) 会同时推同一个面板,
@@ -4373,7 +4385,7 @@ _NEED_MAP = {
 # 2026-09-14 管理员专属工具(挂载阶段就过滤掉, 免得普通用户的模型反复调用刷一屏 ❌)
 _ADMIN_ONLY_TOOLS = {
     "sh", "sys", "write", "project", "schedule",
-    "data", "tg", "memory", "conversation_search", "selfext",
+    "data", "tg", "memory", "learn", "conversation_search", "selfext",
 }
 
 
@@ -9253,6 +9265,38 @@ def rt(n,a,chat_id=None,uid=None):
                 return "\n".join(r) or "None"
             if act=="memory": return f"History:{HF.stat().st_size}b"
             return "data: users|profiles|memory"
+        if n=="learn":
+            # 2026-10-22 学习模式(fasi 特助): 习惯记录/画像/自主权
+            act=str(a.get("act") or "status").strip().lower()
+            if _ruid not in OK:
+                return "❌ 学习模式仅管理员可用"
+            if act=="on":
+                learn.set_on(_ruid, True)
+                return "✅ fasi 学习模式已开启: 开始记录习惯, 自主权调高"
+            if act=="off":
+                learn.set_on(_ruid, False)
+                return "✅ fasi 学习模式已关闭(已学内容保留)"
+            if act=="add":
+                _v = str(a.get("value") or a.get("key") or "").strip()
+                _it = learn.add(_ruid, _v, kind=str(a.get("kind") or "rule"), key=str(a.get("key") or ""))
+                return (f"✅ 已记入习惯: {_it['value']}" if _it else "❌ 内容为空, 没记")
+            if act=="forget":
+                _n = learn.forget(_ruid, a.get("target") or a.get("value") or "")
+                return f"✅ 已删除 {_n} 条" if _n else "❌ 没找到对应习惯"
+            if act=="consolidate":
+                return "✅ " + learn.consolidate(_ruid)
+            if act=="autonomy":
+                _lv = str(a.get("level") or "").lower()
+                if _lv in ("high", "高", "normal", "常规"):
+                    learn.set_autonomy(_ruid, "high" if _lv in ("high", "高") else "normal")
+                    return f"✅ 自主权已设为 {'高' if _lv in ('high','高') else '常规'}"
+                return "用法: act=autonomy level=high|normal"
+            if act=="profile":
+                _p = learn.profile_block(_ruid)
+                return _p if _p else "学习模式未开启, 没有画像(/fasi on 开启)"
+            if act=="list":
+                return learn.list_text(_ruid)
+            return learn.status_text(_ruid)
         if n=="memory":
             act=a.get("act","");key=a.get("key","");value=a.get("value","")
             uid = _ruid
@@ -10525,6 +10569,7 @@ async def main():
     _CMD_ADMIN_EXTRA = [
         BotCommand(command='newtopic', description='🧰 新建工作台(私聊话题, 一个授权一个)'),
         BotCommand(command='topics', description='🗂 工作台列表(带删除按钮)'),
+            BotCommand(command='fasi', description='🎓 fasi 学习模式(习惯/画像/自主权)'),
             BotCommand(command='prompt', description='📝 提示词热编辑(改完立刻生效, 不用重启)'),
             BotCommand(command='brand', description='🏷 改机器人显示名(/brand 新名字)'),
         BotCommand(command='deltopic', description='🗑 删除工作台(可在话题内直接发)'),
@@ -12752,6 +12797,20 @@ async def main():
         try: _ACF.write_text(json.dumps(_autoconf_perm), encoding="utf-8")
         except: pass
 
+    @client.on(events.NewMessage(incoming=True, pattern=r"^/(?:fasi|learn|学习)(?:\s+([\s\S]*))?$"))
+    async def _(e):
+        # 2026-10-22 学习模式: /fasi on|off|status|profile|list|add|forget|consolidate|autonomy
+        u = e.sender_id
+        if u not in OK:
+            await e.reply(f"{_px('❌')} 学习模式仅管理员可用", parse_mode="HTML")
+            return
+        try:
+            _ok8, _msg8 = learn.handle_command(u, e.pattern_match.group(1) or "")
+        except Exception as _le:
+            _ok8, _msg8 = False, f"学习模式异常: {str(_le)[:120]}"
+        _body = _hesc(str(_msg8)[:3600])
+        await e.reply((f"{_px('✅')} " if _ok8 else f"{_px('ℹ️')} ") + _body, parse_mode="HTML")
+
 
     @client.on(events.NewMessage(incoming=True, pattern=r"^/thinking\s*(on|off)?"))
     async def _(e):
@@ -13170,6 +13229,12 @@ async def main():
         if u not in OK:
             print(f"[deny] 未授权群内调用 uid={u} chat={e.chat_id}", flush=True)
             return
+        # 2026-10-22 学习模式: 从主人这条消息里抽习惯/偏好(纯规则统计, 不额外调模型)
+        try:
+            if learn.is_on(u):
+                learn.observe(u, e.text or "", bool(e.is_group))
+        except Exception as _loe:
+            print(f"[fasi] observe 失败: {_loe}", flush=True)
         # 并发锁: 按 uid+chat(+话题) 粒度（私聊与各群独立, 各话题也各自独立可并行），超过10分钟视为过期
         _ckey9 = _tkey(e.chat_id)   # 2026-09-14: 话题里= "chat:话题号", 所以不同话题能同时跑任务
         _bk=(u,_ckey9)
@@ -14318,6 +14383,17 @@ async def main():
                 print(f"[evt] 记忆检索异常 {_mem_e}", flush=True)
         if mem_ctx:
             m.insert(1, {"role":"system", "content": f"===用户长期记忆(自动注入)===\n{mem_ctx}"})
+        # 2026-10-22 学习模式: 主人习惯画像 + fasi 特助自主权(仅管理员, 默认主人开启)
+        try:
+            if _is_admin:
+                _lprof = learn.profile_block(u)
+                if _lprof:
+                    m.insert(1, {"role":"system", "content": _lprof})
+                _lauto = learn.autonomy_block(u)
+                if _lauto:
+                    m.insert(1, {"role":"system", "content": _lauto})
+        except Exception as _lme:
+            print(f"[fasi] 注入失败: {_lme}", flush=True)
         # 心跳兜底保镖: 循环5s查一次, 心跳一停(_typing_stop=True)立即补删(提前退出路径/删除失败兜底);
         # 任务进行中(_typing_stop=False)绝不删; 已被正常收尾删过(_sm_gone)退场不再空转。2026-09-05 90s单次→5s循环
         async def _hb_bodyguard():
