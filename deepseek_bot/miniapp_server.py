@@ -1178,11 +1178,12 @@ async def _run_chat(job_id, text, uid, rounds=500, session=_TG_SID, topic=0, att
         try:
             _lm = getattr(B, "learn", None)
             if _lm and _lm.is_on(uid):
-                _lm.observe(uid, text)
-                _lp = _lm.profile_block(uid)
+                def _fasi_boot():
+                    _lm.observe(uid, text)
+                    return _lm.profile_block(uid), _lm.autonomy_block(uid)
+                _lp, _la = await asyncio.to_thread(_fasi_boot)
                 if _lp:
                     _msgs.append({"role": "system", "content": _lp})
-                _la = _lm.autonomy_block(uid)
                 if _la:
                     _msgs.append({"role": "system", "content": _la})
         except Exception as _le:

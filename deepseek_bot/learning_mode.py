@@ -20,11 +20,18 @@ import os
 import re
 import threading
 import time
+from contextlib import contextmanager
 from hashlib import sha1
 from pathlib import Path
 
+try:
+    import fcntl
+except Exception:  # 非 POSIX 平台降级为进程内锁
+    fcntl = None
+
 BOT_BASE = os.getenv("BOT_BASE", "/opt/deepseek-bot")
 _STORE = Path(BOT_BASE) / "fasi_learning.json"
+_LOCKF = Path(BOT_BASE) / "fasi_learning.lock"
 _KNOW_DIR = Path(BOT_BASE) / "knowledge" / "self_learned"
 
 MAX_HABITS = 120
@@ -34,6 +41,8 @@ LOCK = threading.RLock()
 _OWNER = int(os.getenv("OWNER_ID", "0") or 0)
 _DATA = {"version": 1, "users": {}}
 _LOADED = False
+_MTIME = 0
+_TLS = threading.local()
 
 # 习惯信号词: 出现这些词的那一句, 基本就是主人在立规矩/说偏好
 _CUE = re.compile(
@@ -57,37 +66,83 @@ _KIND_ORDER = ("rule", "fact", "lesson")
 
 
 # ==================== 存取 ====================
-def _locked(fn):
-    """串行化写操作(RLock 可重入, 内部 _rec/_save 仍可安全调用)"""
+@contextmanager
+def _file_lock():
+    """跨进程写锁(POSIX flock): bot / miniapp / assistant_api 三端共用一份档案"""
+    if getattr(_TLS, "depth", 0):
+        _TLS.depth += 1
+        try:
+            yield
+        finally:
+            _TLS.depth -= 1
+        return
+    with LOCK:
+        _TLS.depth = 1
+        _lf = None
+        try:
+            if fcntl:
+                _LOCKF.parent.mkdir(parents=True, exist_ok=True)
+                _lf = open(_LOCKF, "a+")
+                fcntl.flock(_lf.fileno(), fcntl.LOCK_EX)
+            # 拿到锁后强制重读, 避免用旧内存覆盖别的进程刚写入的数据
+            _load(force=True)
+            yield
+        finally:
+            _TLS.depth = 0
+            if _lf is not None:
+                try:
+                    fcntl.flock(_lf.fileno(), fcntl.LOCK_UN)
+                except Exception:
+                    pass
+                try:
+                    _lf.close()
+                except Exception:
+                    pass
+
+
+def _exclusive(fn):
+    """写操作: 进程内锁 + 跨进程文件锁 + 重读最新数据"""
     def _w(*a, **k):
-        with LOCK:
+        with _file_lock():
             return fn(*a, **k)
     _w.__name__ = getattr(fn, "__name__", "wrapped")
     return _w
 
 
-def _load():
-    global _DATA, _LOADED
+def _load(force=False):
+    global _DATA, _LOADED, _MTIME
     with LOCK:
-        if _LOADED:
-            return
-        _LOADED = True
+        if _LOADED and not force:
+            # mtime 变了说明别的进程写过 → 重新读, 保证三端看到同一份
+            try:
+                if _STORE.exists() and _STORE.stat().st_mtime_ns == _MTIME:
+                    return
+            except OSError:
+                return
         try:
+            _m = _STORE.stat().st_mtime_ns if _STORE.exists() else 0
             if _STORE.exists():
                 _d = json.loads(_STORE.read_text(encoding="utf-8"))
                 if isinstance(_d, dict) and isinstance(_d.get("users"), dict):
                     _DATA = _d
+            _MTIME = _m
         except Exception as _e:
             print(f"[fasi] 读取学习数据失败({_e}), 使用空档案", flush=True)
+        _LOADED = True
 
 
 def _save():
+    global _MTIME
     with LOCK:
         try:
             _STORE.parent.mkdir(parents=True, exist_ok=True)
             _tmp = _STORE.with_suffix(".tmp")
             _tmp.write_text(json.dumps(_DATA, ensure_ascii=False, indent=1), encoding="utf-8")
             os.replace(_tmp, _STORE)
+            try:
+                _MTIME = _STORE.stat().st_mtime_ns
+            except OSError:
+                _MTIME = 0
         except Exception as _e:
             print(f"[fasi] 保存学习数据失败: {_e}", flush=True)
 
@@ -128,7 +183,7 @@ def is_on(uid):
     return bool(_r.get("enabled")) if _r.get("enabled") is not None else _default_on(uid)
 
 
-@_locked
+@_exclusive
 def set_on(uid, on, autonomy=None):
     _r = _rec(uid, create=True)
     _r["enabled"] = bool(on)
@@ -177,8 +232,26 @@ def _clauses(text):
     _t = re.sub(r"```[\s\S]*?```", " ", str(text or ""))
     for _c in re.split(r"[。！？!?；;\n]+", _t):
         _c = _norm(_c)
-        if 4 <= len(_c) <= 160 and _CUE.search(_c) and not _c.startswith("/"):
+        if not (4 <= len(_c) <= 120):
+            continue
+        if _c.startswith("/") or re.search(r"https?://|www\.", _c, re.I):
+            continue
+        # 疑问句/假设句不是规矩: 「你还记得…吗」「如果以后…」都不记
+        if re.search(r"(吗|呢|么)$", _c) or re.match(r"^(如果|假如|要是|万一|假设)", _c):
+            continue
+        _m = _CUE.search(_c)
+        # 信号词要在句首附近: 避免把粘贴的文章/聊天记录里碰巧带「以后」的句子当规矩
+        if _m and _m.start() <= 24:
             yield _c
+
+
+def _same_idea(a, b):
+    """判断两条习惯是否同一件事: 包含关系直接算; 否则要求极高相似度。
+    (阈值不能太低, 否则「用中文」和「用英文」会被当成同一条合并掉)"""
+    _a, _b = _norm(a), _norm(b)
+    if not _a or not _b:
+        return False
+    return _a in _b or _b in _a or _similar(_a, _b) >= 0.93
 
 
 def _put(uid, value, kind="rule", key=""):
@@ -187,20 +260,21 @@ def _put(uid, value, kind="rule", key=""):
     if not _v:
         return None
     _v = _v[:MAX_VALUE]
+    _kind = kind if kind in _KIND_ORDER else "rule"
     if not key:
         key = _v[:24]
     _h = _r["habits"]
-    # 1) 完全相同 → 命中计数+1
+    # 1) 完全相同且同类 → 命中计数+1
     for _id, _item in _h.items():
-        if _norm(_item.get("value")) == _v:
+        if _item.get("kind") == _kind and _norm(_item.get("value")) == _v:
             _item["hits"] = int(_item.get("hits", 1)) + 1
             _item["updated"] = time.time()
             _r["updated"] = time.time()
             _save()
             return _item
-    # 2) 高度相似 → 合并(保留信息更全的那句)
+    # 2) 同类且同一件事 → 合并(保留信息更全的那句)
     for _id, _item in list(_h.items()):
-        if _similar(_item.get("value", ""), _v) >= 0.82:
+        if _item.get("kind") == _kind and _same_idea(_item.get("value", ""), _v):
             if len(_v) > len(_item.get("value", "")):
                 _item["value"] = _v
             _item["hits"] = int(_item.get("hits", 1)) + 1
@@ -208,9 +282,8 @@ def _put(uid, value, kind="rule", key=""):
             _r["updated"] = time.time()
             _save()
             return _item
-    _id = sha1((str(uid) + "|" + _KIND_ORDER[_KIND_ORDER.index(kind) if kind in _KIND_ORDER else 0] + "|" + _v).encode("utf-8")).hexdigest()[:10]
-    _h[_id] = {"id": _id, "key": str(key)[:40], "value": _v,
-               "kind": kind if kind in _KIND_ORDER else "rule",
+    _id = sha1((str(uid) + "|" + _kind + "|" + _v).encode("utf-8")).hexdigest()[:10]
+    _h[_id] = {"id": _id, "key": str(key)[:40], "value": _v, "kind": _kind,
                "hits": 1, "created": time.time(), "updated": time.time()}
     _prune_habits(_r)
     _r["updated"] = time.time()
@@ -232,7 +305,7 @@ def _prune_habits(_r):
         _h.pop(_x.get("id"), None)
 
 
-@_locked
+@_exclusive
 def forget(uid, target):
     """target = 序号(1起) / id / 内容片段; 返回删除条数"""
     _r = _rec(uid)
@@ -269,7 +342,7 @@ def _classify_intents(text):
     return _out
 
 
-@_locked
+@_exclusive
 def observe(uid, text, is_group=False):
     """每收到一条(已授权的)用户消息调用一次: 抽习惯 + 统计场景
     返回是否记录了新习惯(调用方可忽略)"""
@@ -301,7 +374,7 @@ def observe(uid, text, is_group=False):
         return False
 
 
-@_locked
+@_exclusive
 def add(uid, value, kind="rule", key=""):
     _r = _rec(uid, create=True)
     _item = _put(uid, value, kind=kind, key=key)
@@ -313,7 +386,14 @@ def add(uid, value, kind="rule", key=""):
 
 # ==================== 画像 / 提示词 ====================
 def _top_intents(_r, n=5):
-    _it = [(k, int(v)) for k, v in (_r.get("intents") or {}).items() if int(v) > 0]
+    _it = []
+    for k, v in ((_r or {}).get("intents") or {}).items():
+        try:
+            _c = int(v)
+        except Exception:
+            continue
+        if _c > 0:
+            _it.append((k, _c))
     _it.sort(key=lambda x: -x[1])
     return "、".join(f"{k}({v})" for k, v in _it[:n])
 
@@ -339,7 +419,14 @@ def profile_block(uid, max_chars=PROFILE_MAX):
         _lines.append("用法: 以上是默认设定, 直接照做, 不要反复确认; "
                       "与主人本轮明确指令冲突时, 以本轮指令为准。")
         _out = "\n".join(_lines)
-        return _out[:max_chars]
+        if len(_out) <= max_chars:
+            return _out
+        # 按行截断, 不把一条习惯劈成半句(半句话注入提示词会误导模型)
+        _cut = _out[:max_chars]
+        _nl = _cut.rfind("\n")
+        if _nl > 0:
+            _cut = _cut[:_nl]
+        return _cut + "\n- …(画像过长已截断, 完整清单用 /fasi list)"
     except Exception:
         return ""
 
@@ -374,7 +461,7 @@ def status_text(uid):
     _last = float((_r or {}).get("last_active") or 0)
     _last_s = time.strftime("%m-%d %H:%M", time.localtime(_last)) if _last else "—"
     return (f"fasi 学习模式: {'开启' if _on else '关闭'}\n"
-            f"自主权: {'高' if _lvl == 'high' else '常规'}\n"
+            f"自主权: {'高' if _lvl == 'high' else '常规'}" + ("" if _on else " (未生效)") + "\n" +
             f"已学习习惯: {_n} 条 · 互动 {_turns} 轮\n"
             f"最近活跃: {_last_s}\n"
             f"高频场景: {_top_intents(_r) if _r else '—'}")
@@ -393,7 +480,7 @@ def list_text(uid):
     return "\n".join(_lines)
 
 
-@_locked
+@_exclusive
 def consolidate(uid):
     """整理: 合并相似习惯 → 落一份知识文件; 返回摘要文本"""
     _r = _rec(uid, create=True)
@@ -405,7 +492,7 @@ def consolidate(uid):
             _a, _b = _list[_i], _list[_j]
             if _a.get("id") not in _h or _b.get("id") not in _h:
                 continue
-            if _a.get("kind") == _b.get("kind") and _similar(_a.get("value", ""), _b.get("value", "")) >= 0.72:
+            if _a.get("kind") == _b.get("kind") and _same_idea(_a.get("value", ""), _b.get("value", "")):
                 if len(_b.get("value", "")) > len(_a.get("value", "")):
                     _a["value"] = _b["value"]
                 _a["hits"] = int(_a.get("hits", 1)) + int(_b.get("hits", 1))
@@ -416,7 +503,8 @@ def consolidate(uid):
     _r["updated"] = time.time()
     _save()
     # 归档成知识文件(带 TRIGGER, 可被 RAG 检索; 用专属词避免和每轮直注重复)
-    _txt = profile_block(uid)
+    _txt = profile_block(uid, max_chars=100000)
+    _archived = False
     if _txt:
         try:
             _KNOW_DIR.mkdir(parents=True, exist_ok=True)
@@ -425,9 +513,11 @@ def consolidate(uid):
                      f"# fasi 习惯画像 · uid {uid}\n> 更新: {time.strftime('%Y-%m-%d %H:%M')}\n\n"
                      + _txt.replace("===fasi 学习模式 · 主人习惯画像(自动学习, 持续更新)===", "").strip())
             _p.write_text(_body + "\n", encoding="utf-8")
+            _archived = True
         except Exception as _e:
             print(f"[fasi] 归档失败: {_e}", flush=True)
-    return f"整理完成: 合并 {_merged} 条, 当前 {len(_r.get('habits') or {})} 条, 已归档到 knowledge/self_learned/"
+    return (f"整理完成: 合并 {_merged} 条, 当前 {len(_r.get('habits') or {})} 条, "
+            + ("已归档到 knowledge/self_learned/" if _archived else "归档失败(见日志)"))
 
 
 def stats(uid):

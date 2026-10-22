@@ -688,7 +688,7 @@ def _learn_ctx(uid, text):
         except Exception:
             import learning_mode as lm
         lm.set_owner(_OWNER_ID)
-        if not lm.is_on(uid):
+        if uid not in _ADMINS or not lm.is_on(uid):
             return ""
         if text:
             lm.observe(uid, text)

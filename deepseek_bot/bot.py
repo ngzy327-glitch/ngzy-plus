@@ -761,6 +761,9 @@ if os.environ.get("USE_ALT_BOT_FLAG") or os.path.exists("/opt/deepseek-bot/.alt_
             print("[bot] 备用bot身份已启用 (@YOUR_ACCOUNT)", flush=True)
     except Exception as _te9:
         print(f"[bot] 备用token读取失败: {_te9}", flush=True)
+# 2026-10-22 修: TOKEN 可能被 .alt_bot_flag 切换到备用号, BOT_API 必须同步重建,
+#   否则 Telethon 用备用号、Bot API(sendMessage等)还在用主号 token。
+BOT_API = f"https://api.telegram.org/bot{TOKEN}"
 API = os.getenv("DEEPSEEK_API","https://api.deepseek.com/v1")
 MODEL = os.getenv("DSB_MODEL_MAIN", "deepseek-flash")  # 2026-09-11 官方现名(/models 只列 deepseek-flash 与 deepseek-v4-pro; 旧名 deepseek-v4-flash 会被转接到它)
 # 2026-09-11 ⚠️ 内测名 deepseek-v4.1-flash-expires-on-0910 已到期(9/10), 过渡期被拒过一次
@@ -2672,7 +2675,8 @@ def emoji_describe(emoji_ids):
                             fr = hc.post(f"{BOT_API}/getFile", json={"file_id": st.get("file_id", "")})
                             fp = (fr.json().get("result") or {}).get("file_path", "")
                             if fp:
-                                raw = hc.get(f"https://api.telegram.org/file/bot{BOT_TOKEN}/{fp}").content
+                                _btok = BOT_API.rsplit("/bot", 1)[-1]  # 2026-10-22 修: BOT_TOKEN 未定义 → 从 BOT_API 取实际 token(兼容备用号)
+                                raw = hc.get(f"https://api.telegram.org/file/bot{_btok}/{fp}").content
                                 import io as _io2
                                 from PIL import Image as _PIM
                                 desc = _vision_describe_emoji(_PIM.open(_io2.BytesIO(raw)).convert("RGB"))
@@ -13240,7 +13244,7 @@ async def main():
         # 2026-10-22 学习模式: 从主人这条消息里抽习惯/偏好(纯规则统计, 不额外调模型)
         try:
             if learn.is_on(u):
-                learn.observe(u, e.text or "", bool(e.is_group))
+                await asyncio.to_thread(learn.observe, u, e.text or "", bool(e.is_group))
         except Exception as _loe:
             print(f"[fasi] observe 失败: {_loe}", flush=True)
         # 并发锁: 按 uid+chat(+话题) 粒度（私聊与各群独立, 各话题也各自独立可并行），超过10分钟视为过期
@@ -14702,6 +14706,7 @@ async def main():
             # 后台计时器：API调用期间每2s刷新心跳(typing循环也刷新, 双保险)
             api_done=False
             async def _timer():
+                nonlocal api_done  # 2026-10-22 修: 下面有 api_done=True 赋值, 不加 nonlocal 会变成局部变量 → 首次 while 就 UnboundLocalError, 心跳计时器直接死
                 while not api_done and not _typing_stop:
                     await asyncio.sleep(2.0)
                     if _stopped.get(_stk,False):
@@ -15694,8 +15699,10 @@ async def main():
             #   只有两条路不能原地改: ①真富文本 sendRichMessage(markdown 块) ②dt 动态时间实体 ——
             #   它们必须新发一条, 所以那两种情况下才把流式那条删掉。
             try:
-                _will_rich = bool(re.search(r'\n\s*\|[\s\-:|]{3,}\|', _out_text or "")) or len(re.findall(r'```', _out_text or "")) >= 4
-                _will_dt = ("(dt:" in (_out_text or "") and len(_out_text or "") < 3900)
+                # 2026-10-22 修: 这里原来用 _out_text(下面才赋值) → UnboundLocalError 被吞, 富文本/dt 场景
+                #   永远不删流式占位消息, 用户会看到重复。检测用原始 rp 即可。
+                _will_rich = bool(re.search(r'\n\s*\|[\s\-:|]{3,}\|', rp or "")) or len(re.findall(r'```', rp or "")) >= 4
+                _will_dt = ("(dt:" in (rp or "") and len(rp or "") < 3900)
                 if bs is not None and (_will_rich or _will_dt):
                     try: await bs.delete()
                     except Exception: pass
