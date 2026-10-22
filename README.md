@@ -86,6 +86,7 @@ AI 能读出消息上的按钮布局并按下指定按钮:
 - 命令：`/fasi on|off|status|profile|list|add 内容|forget 序号|consolidate|autonomy high|normal`
 - 工具：`learn act=status/profile/list/add/forget/consolidate/on/off/autonomy`（管理员）
 - 存储：`fasi_learning.json`（按 uid 隔离）；群聊里喊 `fasi` / `法西` 也会触发
+- 三端共用同一份档案：Telegram 对话、网页 Mini App、OpenAI 兼容 API（`assistant_api.py` 的 `learn` 工具）
 - 主人默认开启；其他管理员需手动 `/fasi on`
 
 ## 定制点

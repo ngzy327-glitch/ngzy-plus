@@ -1174,6 +1174,19 @@ async def _run_chat(job_id, text, uid, rounds=500, session=_TG_SID, topic=0, att
     try:
         _ctx = _sess_msgs(uid, session, limit=40)
         _msgs = [{"role": "system", "content": _web_sys()}]
+        # 2026-10-22 学习模式: 网页面板与 TG 共用 fasi 画像/自主权, 并把本轮习惯记下来
+        try:
+            _lm = getattr(B, "learn", None)
+            if _lm and _lm.is_on(uid):
+                _lm.observe(uid, text)
+                _lp = _lm.profile_block(uid)
+                if _lp:
+                    _msgs.append({"role": "system", "content": _lp})
+                _la = _lm.autonomy_block(uid)
+                if _la:
+                    _msgs.append({"role": "system", "content": _la})
+        except Exception as _le:
+            print(f"[miniapp] 学习模式注入失败: {_le}", flush=True)
         # 2026-09-20 老板「网页版记性不行啊 不知道他都提出了 我回复 他不知道」根因(实测):
         #   ① 历史被**压成一条 user 文本**塞进去, 不是真正的多轮 —— 模型把它当"参考资料", 不承接;
         #   ② 每条还硬砍到 600 字: 大肥鱼上一轮那份长报告(编号清单/结论都在后半段)被削掉尾巴,

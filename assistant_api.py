@@ -51,6 +51,7 @@ TOOLS_WHALE = [
  {"type":"function","function":{"name":"coin","description":"Crypto price","parameters":{"type":"object","properties":{"coin":{"type":"string"}},"required":["coin"]}}},
  {"type":"function","function":{"name":"data","description":"Bot data:users/profiles/memory, stats/扫描/漏洞库","parameters":{"type":"object","properties":{"act":{"type":"string"}},"required":["act"]}}},
  {"type":"function","function":{"name":"memory","description":"长期记忆:add添加事实/search语义搜索/stats统计/pref设置偏好","parameters":{"type":"object","properties":{"act":{"type":"string","enum":["add","search","stats","pref"]},"key":{"type":"string"},"value":{"type":"string"}},"required":["act"]}}},
+ {"type":"function","function":{"name":"learn","description":"学习模式(fasi 特助): 记录/查看主人习惯, 调整自主权。act=status/profile/list/add/forget/consolidate/on/off/autonomy; add需value,kind=rule|fact|lesson; autonomy需level=high|normal","parameters":{"type":"object","properties":{"act":{"type":"string","enum":["status","profile","list","add","forget","consolidate","on","off","autonomy"]},"key":{"type":"string"},"value":{"type":"string"},"kind":{"type":"string","enum":["rule","fact","lesson"]},"target":{"type":"string"},"level":{"type":"string","enum":["high","normal"]}},"required":["act"]}}},
  {"type":"function","function":{"name":"img","description":"Image OCR","parameters":{"type":"object","properties":{"act":{"type":"string"},"path":{"type":"string"}},"required":["act"]}}},
  {"type":"function","function":{"name":"shot","description":"Screenshot URL","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}},
  {"type":"function","function":{"name":"pdf","description":"Create/read PDF (act=read读文本/create生成)","parameters":{"type":"object","properties":{"act":{"type":"string"},"path":{"type":"string"},"text":{"type":"string"}},"required":["act"]}}},
@@ -445,6 +446,40 @@ def _exec_tool(name: str, args: dict, uid: int = 0) -> str:
             if act == "add":
                 return add_fact(uid, a.get("key", ""), a.get("value", ""))
             return get_memory_stats()
+        if name == "learn":
+            # 2026-10-22 学习模式: 与 bot 共用同一份习惯档案
+            _syspath()
+            try:
+                from deepseek_bot import learning_mode as lm
+            except Exception:
+                import learning_mode as lm
+            lm.set_owner(_OWNER_ID)
+            if uid not in _ADMINS:
+                return "❌ 学习模式仅管理员可用"
+            act = str(a.get("act") or "status").lower()
+            if act == "on":
+                lm.set_on(uid, True); return "✅ fasi 学习模式已开启"
+            if act == "off":
+                lm.set_on(uid, False); return "✅ fasi 学习模式已关闭(已学内容保留)"
+            if act == "add":
+                _it = lm.add(uid, str(a.get("value") or a.get("key") or ""),
+                             kind=str(a.get("kind") or "rule"), key=str(a.get("key") or ""))
+                return (f"✅ 已记入习惯: {_it['value']}" if _it else "❌ 内容为空, 没记")
+            if act == "forget":
+                _n = lm.forget(uid, a.get("target") or a.get("value") or "")
+                return f"✅ 已删除 {_n} 条" if _n else "❌ 没找到对应习惯"
+            if act == "consolidate":
+                return "✅ " + lm.consolidate(uid)
+            if act == "autonomy":
+                _lv = str(a.get("level") or "").lower()
+                if _lv in ("high", "normal"):
+                    lm.set_autonomy(uid, _lv); return f"✅ 自主权已设为 {_lv}"
+                return "用法: act=autonomy level=high|normal"
+            if act == "profile":
+                return lm.profile_block(uid) or "学习模式未开启, 没有画像"
+            if act == "list":
+                return lm.list_text(uid)
+            return lm.status_text(uid)
     except Exception as e:
         return f"[工具错误] {type(e).__name__}: {str(e)[:300]}"
     return f"[未知工具 {name}]"
@@ -644,6 +679,24 @@ def _memory_ctx(uid, text):
         return ""
 
 
+def _learn_ctx(uid, text):
+    """2026-10-22 学习模式: 与 bot 共用 fasi 习惯档案 — 注入画像+自主权, 并记录本轮习惯"""
+    try:
+        _syspath()
+        try:
+            from deepseek_bot import learning_mode as lm
+        except Exception:
+            import learning_mode as lm
+        lm.set_owner(_OWNER_ID)
+        if not lm.is_on(uid):
+            return ""
+        if text:
+            lm.observe(uid, text)
+        return "\n".join(x for x in (lm.profile_block(uid), lm.autonomy_block(uid)) if x)
+    except Exception:
+        return ""
+
+
 def _history_ctx(uid):
     """bot 历史对话回溯(history.json 按 uid:chat 前缀): 注入最近话题链, 让API接得上"继续XX" """
     try:
@@ -777,8 +830,10 @@ async def chat(request: Request):
     _hnote = await asyncio.to_thread(_history_ctx, uid)
     _pnote = await asyncio.to_thread(_proj_ctx, uid)
     _knote = await asyncio.to_thread(_kb_ctx, _last_u + " " + _hnote)
+    _lnote = await asyncio.to_thread(_learn_ctx, uid, _last_u)
     sysmsg = [{"role": "system", "content": SYSTEM_PROMPT
                + (("\n===用户记忆===\n" + _qnote) if _qnote else "")
+               + (("\n" + _lnote) if _lnote else "")
                + (("\n===历史话题(接续用)===\n" + _hnote) if _hnote else "")
                + (("\n===项目现场===\n" + _pnote) if _pnote else "")
                + (("\n===知识库TRIGGER(命中技能卡, 就用它干活)===\n" + _knote) if _knote else "")}]
