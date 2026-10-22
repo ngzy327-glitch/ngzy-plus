@@ -314,7 +314,9 @@ def forget(uid, target):
     _list = sorted(_r.get("habits", {}).values(), key=_sort_key)
     _t = str(target or "").strip()
     _del = []
-    if _t.isdigit():
+    if _t and _t in _r.get("habits", {}):
+        _del = [_t]          # 先按 id 精确匹配, 避免纯数字 id 被当成序号误删
+    elif _t.isdigit():
         _i = int(_t) - 1
         if 0 <= _i < len(_list):
             _del = [_list[_i]["id"]]
@@ -450,6 +452,28 @@ def autonomy_block(uid):
         return ("===fasi 特助 · 自主权(常规)===\n按常规流程执行; 写入类/不可逆操作先向主人确认。")
     except Exception:
         return ""
+
+
+def snapshot(uid):
+    """结构化状态: 给网页端/API 用, 不返回提示词, 只返回可展示的数据"""
+    try:
+        _r = _rec(uid) or {}
+        _h = sorted((_r.get("habits") or {}).values(), key=_sort_key)
+        return {
+            "on": bool(is_on(uid)),
+            "autonomy": autonomy(uid),
+            "count": len(_h),
+            "turns": int(_r.get("turns") or 0),
+            "last_active": float(_r.get("last_active") or 0),
+            "intents": dict(_r.get("intents") or {}),
+            "habits": [{"id": str(x.get("id") or ""), "kind": str(x.get("kind") or "rule"),
+                        "value": str(x.get("value") or ""), "hits": int(x.get("hits") or 1),
+                        "updated": float(x.get("updated") or 0)} for x in _h[:120]],
+        }
+    except Exception as _e:
+        print(f"[fasi] snapshot 失败: {_e}", flush=True)
+        return {"on": False, "autonomy": "normal", "count": 0, "turns": 0,
+                "last_active": 0, "intents": {}, "habits": []}
 
 
 def status_text(uid):

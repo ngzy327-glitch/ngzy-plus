@@ -59,7 +59,13 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export type Step = { rnd: number; think?: string; note?: string; from?: number; to?: number }
 export type ToolEvent = { tool: string; args: string; status: 'run' | 'ok' | 'err'; ms?: number; out?: string; urls?: string[] }
 
-export type Session = { id: string; title: string; created: number; n: number; cur: boolean; tg: boolean }
+export type LearnHabit = { id: string; kind: 'rule' | 'fact' | 'lesson' | string; value: string; hits: number; updated: number }
+/** fasi 学习模式: 网页端与 TG / OpenAI API 共用同一份习惯档案 */
+export type LearnState = {
+  ok: boolean; msg?: string; on: boolean; autonomy: 'high' | 'normal' | string
+  count: number; turns: number; last_active: number
+  intents: Record<string, number>; habits: LearnHabit[]
+}
 
 export const api = {
   state: (topic = 0) => req<State>('/api/state', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ topic }) }),
@@ -87,6 +93,8 @@ export const api = {
     req<{ ok: boolean; model: any }>('/api/model', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) }),
   setSwitch: (name: string, value: boolean) =>
     req<{ ok: boolean; switches: Switches }>('/api/switch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, value }) }),
+  learn: (p: { act: string; value?: string; kind?: string; target?: string; level?: string }) =>
+    req<LearnState>('/api/learn', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p) }),
   watch: (act: string, wid: string) =>
     req<{ ok: boolean; watch: Watch[] }>('/api/watch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ act, wid }) }),
   topics: () => req<{ ok: boolean; topics: Topic[] }>('/api/topic/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }).catch(() => ({ ok: false, topics: [] as Topic[] })),

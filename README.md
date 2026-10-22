@@ -84,6 +84,7 @@ AI 能读出消息上的按钮布局并按下指定按钮:
 - 画像注入：每轮把习惯画像 + 高频场景注入系统提示，AI 默认照做，不用反复交代
 - 自主权：低风险/可逆操作直接执行、少反问、主动推进；对外发送/删除/踢人/付款等不可逆操作仍确认一次
 - 命令：`/fasi on|off|status|profile|list|add 内容|forget 序号|consolidate|autonomy high|normal`
+- 网页端：Mini App「设置 → fasi 学习模式」可开关、调自主权、删规矩、整理归档（`POST /api/learn`）
 - 工具：`learn act=status/profile/list/add/forget/consolidate/on/off/autonomy`（管理员）
 - 存储：`fasi_learning.json`（按 uid 隔离）；群聊里喊 `fasi` / `法西` 也会触发
 - 三端共用同一份档案：Telegram 对话、网页 Mini App、OpenAI 兼容 API（`assistant_api.py` 的 `learn` 工具）

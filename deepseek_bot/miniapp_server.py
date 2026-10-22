@@ -505,6 +505,61 @@ async def model_set(request: Request):
     return {"ok": True, "model": _cfg}
 
 
+# ==================== fasi 学习模式 ====================
+@app.post("/api/learn")
+async def learn_api(request: Request):
+    """网页端管理 fasi 学习模式: 状态/开关/自主权/习惯增删/整理。仅管理员。"""
+    _a = await _require_admin(request)
+    uid = _a["uid"]
+    B = _b()
+    _lm = getattr(B, "learn", None)
+    if _lm is None:
+        return JSONResponse({"ok": False, "msg": "学习模式模块未加载"}, status_code=503)
+    try:
+        _d = await request.json()
+    except Exception:
+        _d = {}
+    _d = _d if isinstance(_d, dict) else {}
+    _act = str(_d.get("act") or "status").lower()
+
+    def _run():
+        # 全部走 learning_mode 的公开接口, 不在这里重复实现业务
+        if _act == "on":
+            _lm.set_on(uid, True)
+            return "学习模式已开启"
+        if _act == "off":
+            _lm.set_on(uid, False)
+            return "学习模式已关闭(已学内容保留)"
+        if _act == "autonomy":
+            _lv = str(_d.get("level") or "").lower()
+            if _lv not in ("high", "normal"):
+                return "自主权只能是 high / normal"
+            _lm.set_autonomy(uid, _lv)
+            return f"自主权已设为 {'高' if _lv == 'high' else '常规'}"
+        if _act == "add":
+            _it = _lm.add(uid, str(_d.get("value") or ""), kind=str(_d.get("kind") or "rule"))
+            return f"已记入: {_it['value']}" if _it else "内容为空, 没有记"
+        if _act == "forget":
+            _n = _lm.forget(uid, str(_d.get("target") or ""))
+            return f"已删除 {_n} 条" if _n else "没找到对应的习惯"
+        if _act == "consolidate":
+            return _lm.consolidate(uid)
+        if _act == "profile":
+            return _lm.profile_block(uid) or "学习模式未开启, 暂无画像"
+        if _act == "list":
+            return _lm.list_text(uid)
+        return ""
+
+    try:
+        _msg = await asyncio.to_thread(_run)
+        _st = await asyncio.to_thread(_lm.snapshot, uid)
+    except Exception as _e:
+        print(f"[miniapp] learn 失败 act={_act}: {_e}", flush=True)
+        return JSONResponse({"ok": False, "msg": f"操作失败: {_e}"}, status_code=500)
+    print(f"[miniapp] learn act={_act} uid={uid}: {_msg}", flush=True)
+    return {"ok": True, "msg": _msg, **(_st or {})}
+
+
 @app.post("/api/switch")
 async def switch_set(request: Request):
     _a = await _require_admin(request)

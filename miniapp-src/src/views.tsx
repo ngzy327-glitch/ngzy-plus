@@ -1,7 +1,7 @@
 /** 八个板块: 概览 / 任务 / 对话 / 工作台 / 值守 / 设置 / 文件 / 账单 */
 import * as React from 'react'
 import { Paperclip, Send, Square, Play, Pause, Trash, Upload, Download, RefreshCw, MessageSquare, Terminal, Eye, Settings2, Folder, CreditCard, Plus, Undo2, Zap, ListChecks, Check, Circle, Loader2, Brain, Megaphone, Globe, Search, FileText, FilePen, Image as ImageIcon, CircleDollarSign, Bell, Users, Send as SendIcon, Target, Bot, Shield, BarChart3, KeyRound, Link2, X, Activity } from 'lucide-react'
-import { api, fmt, ME, BOT_AVATAR, type Session, type State, type Step, type ToolEvent } from './api'
+import { api, fmt, ME, BOT_AVATAR, type Session, type State, type Step, type ToolEvent, type LearnState } from './api'
 import { Markdown } from './md'
 import { M, I } from './morph'
 import { DisclosureRow } from './dsh/DisclosureRow'
@@ -1088,8 +1088,55 @@ export function Settings({ S, reload, toast }: Ctx) {
   ]
   const setM = async (patch: any) => { try { await api.setModel(patch); toast('已切换'); await reload(true) } catch (e: any) { toast(e.message) } }
   const setS = async (n: string, v: boolean) => { try { await api.setSwitch(n, v); await reload(true) } catch (e: any) { toast(e.message) } }
+  // 2026-10-22 fasi 学习模式: 网页端直接管理, 和 TG / API 共用同一份档案
+  const [L, setL] = React.useState<LearnState | null>(null)
+  const [learnBusy, setLearnBusy] = React.useState(false)
+  const loadL = () => { api.learn({ act: 'status' }).then(setL).catch(() => {}) }
+  React.useEffect(loadL, [])
+  const setLr = async (p: { act: string; value?: string; kind?: string; target?: string; level?: string }) => {
+    if (learnBusy) return
+    setLearnBusy(true)
+    try { const r = await api.learn(p); setL(r); toast(r.msg || '已更新') } catch (e: any) { toast(e.message) } finally { setLearnBusy(false) }
+  }
   return (
     <>
+      <Card title="fasi 学习模式">
+        {!L ? <div className="py-2 text-[13px] text-fg3">加载中…</div> : <>
+          <div className="flex items-center gap-3 border-b border-lineweak py-2.5">
+            <div className="min-w-0 flex-1">
+              <div className="text-[14px]">学习主人习惯</div>
+              <div className="text-[12px] text-fg3">
+                {L.on ? `已学 ${L.count} 条 · 互动 ${L.turns} 轮` : '关闭后停止学习与注入，已学内容保留'}
+              </div>
+            </div>
+            <Switch checked={!!L.on} onChange={(v) => setLr({ act: v ? 'on' : 'off' })} />
+          </div>
+          <div className="flex items-center gap-3 py-2.5">
+            <div className="min-w-0 flex-1">
+              <div className="text-[14px]">自主权</div>
+              <div className="text-[12px] text-fg3">高 = 少反问、主动推进；不可逆操作仍确认</div>
+            </div>
+            <Select value={L.autonomy === 'high' ? 'high' : 'normal'} onChange={(v) => setLr({ act: 'autonomy', level: v })}>
+              <option value="high">高</option>
+              <option value="normal">常规</option>
+            </Select>
+          </div>
+          {L.habits.length > 0 && (
+            <div className="border-t border-lineweak pt-2">
+              <div className="mb-1 flex items-center justify-between">
+                <span className="text-[12px] text-fg3">最近的规矩</span>
+                <button className="text-[12px] text-fg3 hover:text-fg" onClick={() => setLr({ act: 'consolidate' })}>整理归档</button>
+              </div>
+              {L.habits.filter((h) => h.kind === 'rule').slice(0, 6).map((h) => (
+                <div key={h.id} className="flex items-start gap-2 py-1.5">
+                  <div className="min-w-0 flex-1 text-[13px]">{h.value}{h.hits > 1 ? <span className="ml-1 text-[11px] text-fg3">×{h.hits}</span> : null}</div>
+                  <button className="mt-0.5 shrink-0 text-fg3 hover:text-red-400" onClick={() => setLr({ act: 'forget', target: h.id })}><X size={13} /></button>
+                </div>
+              ))}
+            </div>
+          )}
+        </>}
+      </Card>
       <Card title="模型">
         <div className="py-1">
           <div className="mb-1.5 text-[13px] text-fg3">模型档位</div>
