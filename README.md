@@ -36,14 +36,13 @@ mkdir -p sessions && .venv/bin/python -m deepseek_bot.run
 - 健康检查: `.venv/bin/python selftest.py`
 - 管理命令: `/start` 菜单 → 🧠模型/推理 · 📋后台任务 · /bg · /watch · /model
 
-## ⚠️ 必改(不改跑不起来 / 没有管理员)
-```python
-deepseek_bot/bot.py      OK = {None, None}          → OK = {你的TG_ID}
-deepseek_bot/bot.py      _handle_queued(None, ...)  → _handle_queued(你的TG_ID, ...)
-assistant_api.py         _ADMINS = {None, None}     → _ADMINS = {你的TG_ID}
-tg_user.py               ACCOUNTS 里的 "tg_id": None → 你的账号 TG ID
+## ⚠️ 必改（不改跑不起来 / 没有管理员）
+```bash
+cp .env.example .env
+# 必填: DEEPSEEK_API_KEY / DEEPSEEK_BOT_TOKEN / TG_API_ID / TG_API_HASH / OWNER_ID
+# OWNER_ID = 你的 Telegram 数字 ID; 不填则无人拥有管理权限
 ```
-`None` 永不等于任何真实 chat_id, 忘了改也不会把管理权限误给陌生人。
+`OWNER_ID` 不再写死在代码里，统一由 `.env` 注入；额外管理员用 `/grant` 提权并落盘到 `ok_ids.json`。
 查自己的 ID: 找任意 userinfo bot, 或看机器人启动日志里的 `chat_id`。
 
 ## 操作护栏(内置)

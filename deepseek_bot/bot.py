@@ -1236,7 +1236,12 @@ try:  # 2026-09-05: 长会话提醒状态持久化(重启不丢, 不再每次重
     if _cwf.exists():
         globals()['_clear_warned'].update(json.loads(_cwf.read_text(encoding="utf-8")))
 except Exception: pass
-_OWNER_ID = int(os.getenv("OWNER_ID", "8229799375"))  # 主人(唯一可提权/降权的人), 可环境变量覆盖
+try:
+    _OWNER_ID = int(os.getenv("OWNER_ID", "0") or 0)  # 主人(唯一可提权/降权的人), 部署时必须用环境变量注入
+except ValueError:
+    _OWNER_ID = 0
+if not _OWNER_ID:
+    print("[warn] 未配置 OWNER_ID: 当前无人拥有管理权限, 请在 .env 填入你的 Telegram 数字 ID", flush=True)
 try:
     learn.set_owner(_OWNER_ID)   # 学习模式: 主人默认开启
 except Exception:
