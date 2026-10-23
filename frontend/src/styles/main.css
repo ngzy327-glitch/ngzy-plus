@@ -1,0 +1,62 @@
+:root {
+  --app-gap: 16px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  height: 100%;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
+    Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+body {
+  background: var(--el-bg-color-page);
+  color: var(--el-text-color-primary);
+  overflow-x: hidden;
+}
+
+/* 移动端基础适配：防止横向溢出导致整体放大，根字号稍缩小 */
+@media (max-width: 768px) {
+  html {
+    font-size: 15px;
+  }
+  .el-card {
+    --el-card-padding: 16px;
+  }
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* 细滚动条 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.25);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.45);
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* 等宽数字：表格中的计数/金额/耗时对齐更稳 */
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
