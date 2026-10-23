@@ -1,7 +1,7 @@
 """数据库表模型。"""
 from datetime import datetime
 
-from sqlalchemy import (
+from sqlalchemy import (JSON,
     BigInteger,
     Boolean,
     DateTime,
@@ -203,4 +203,45 @@ class GrabRecord(Base):
     winner: Mapped[str | None] = mapped_column(String(16), nullable=True)
     total_s: Mapped[float | None] = mapped_column(Float, nullable=True)
     report: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ThinkpacketTrigger(Base):
+    """fasi AI 触发过的 captcha 红包记录（分流器存，前端展示）。"""
+    __tablename__ = "thinkpacket_triggers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True)
+    account_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    chat_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    msg_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    original_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    buttons_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    ai_reasoning: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ai_decision: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    result_msg: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class FingerprintLog(Base):
+    """每个账号的红包领取日志（含指纹/代理/路径等）。"""
+    __tablename__ = "fingerprint_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True)
+    chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    chat_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    wallet: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    amount: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    ok: Mapped[bool] = mapped_column(Boolean, default=False)
+    result_msg: Mapped[str | None] = mapped_column(Text, nullable=True)
+    path: Mapped[str | None] = mapped_column(String(8), nullable=True)  # FAST / AI
+    fingerprint_used: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    proxy_used: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

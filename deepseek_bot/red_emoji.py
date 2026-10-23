@@ -26,7 +26,7 @@ from telethon.tl.types import MessageEntityCustomEmoji
 
 from deepseek_bot import red_cache as cache
 from deepseek_bot.red_config import config as app_config
-from deepseek_bot.red_notifier import broadcast_channel  # TODO: notifier 待搬后启用
+from core.notifier import broadcast_channel
 
 log = logging.getLogger("core.emoji_decoder")
 
