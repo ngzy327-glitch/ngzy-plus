@@ -1,0 +1,128 @@
+"""OKPay 验证码识别 - 标签匹配策略。
+
+核心思路：
+- 验证码本质是"字形匹配"：在 12 格码池里找出与 3 个目标字相同的字
+- 给每个码池格子注入可见编号标签 → AI 无需数格子，直接报编号
+- AI 只负责识别匹配，代码按 data-index 点击（免疫 reflow 重排）
+"""
+import base64
+import json
+import logging
+import re
+
+from openai import AsyncOpenAI
+
+from deepseek_bot.red_config import config
+
+logger = logging.getLogger("core.vision")
+
+# 在码池格子注入编号标签的 JS（top-left 蓝色小角标）
+INJECT_LABELS_JS = """
+() => {
+  document.querySelectorAll('.char-box').forEach(b => {
+    const i = parseInt(b.getAttribute('data-index'), 10) + 1;
+    if (b.querySelector('.ai-idx')) return;
+    const d = document.createElement('div');
+    d.className = 'ai-idx';
+    d.textContent = i;
+    d.style.cssText = 'position:absolute;top:0;left:0;background:#0040ff;color:#fff;font-size:16px;font-weight:900;padding:1px 4px;border-radius:4px;z-index:99999;line-height:1.3;font-family:Arial,sans-serif;letter-spacing:0.5px;text-shadow:0 0 2px #000;';
+    b.style.position = 'relative';
+    b.appendChild(d);
+  });
+}
+"""
+
+PROMPT = """图片是汉字点选验证码，分两区：
+上区：3个目标汉字，红色标签01/02/03表示点击顺序。
+下区：12个码格，每格一个汉字，格子左上角的蓝色数字是该格编号；格内贯穿的粗黑直线是干扰线，不是笔画，比对时忽略。
+请对01、02、03每个目标字，在码格中找到同一个字，读取其蓝色编号。
+禁止输出任何分析或解释，只输出一行JSON：{"order":["字","字","字"],"clicks":[编号,编号,编号]}"""
+
+
+class CaptchaSolver:
+    def __init__(self, api_key: str | None = None, base_url: str | None = None,
+                 model: str | None = None):
+        self.model = model or config.vision_model
+        self.default_key = api_key if api_key is not None else config.vision_api_key
+        self.default_base = base_url or config.vision_base_url
+        # 多厂商客户端池：(api_key, base_url) → AsyncOpenAI
+        # 每个厂商独立连接，避免单厂商限流和跨厂商 base_url 切换开销
+        self._clients: dict[tuple[str, str], AsyncOpenAI] = {}
+        if self.default_key:
+            self._clients[(self.default_key, self.default_base)] = AsyncOpenAI(
+                api_key=self.default_key, base_url=self.default_base, timeout=15.0)
+            logger.debug(f"视觉API(默认): {self.model} @ {self.default_base}")
+        else:
+            logger.warning("未配置 VISION_API_KEY（默认厂商）")
+
+    def _get_client(self, api_key: str | None, base_url: str | None) -> AsyncOpenAI | None:
+        """按 (api_key, base_url) 复用客户端；缺省回退到默认厂商。"""
+        key = api_key or self.default_key
+        base = base_url or self.default_base
+        if not key:
+            return None
+        ck = (key, base)
+        if ck not in self._clients:
+            self._clients[ck] = AsyncOpenAI(api_key=key, base_url=base, timeout=15.0)
+            logger.debug(f"视觉API(新厂商): {base}")
+        return self._clients[ck]
+
+    async def solve(self, image_data: bytes, model: str | None = None,
+                    api_key: str | None = None, base_url: str | None = None) -> list[int] | None:
+        """识别已注入编号标签的验证码截图，返回 3 个要点击的 data-index。
+        model/api_key/base_url 可指定具体厂商（多厂商并发），缺省用本实例配置。"""
+        client = self._get_client(api_key, base_url)
+        if not client:
+            return None
+
+        model = model or self.model
+        img_b64 = base64.b64encode(image_data).decode()
+        try:
+            # extra_body 禁用 thinking（qwen3.6+ 默认开启会输出长篇分析拖慢响应）
+            # 非通义厂商会忽略 extra_body，不影响
+            resp = await client.chat.completions.create(
+                model=model,
+                messages=[{
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img_b64}"}},
+                        {"type": "text", "text": PROMPT},
+                    ],
+                }],
+                max_tokens=200,
+                temperature=0.0,
+                extra_body={"enable_thinking": False},
+            )
+            text = resp.choices[0].message.content.strip()
+            return self._parse(text, model)
+        except Exception as e:
+            logger.error(f"[{model}] 识别失败: {e}")
+            return None
+
+    def _parse(self, text: str, model: str = "") -> list[int] | None:
+        text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+        text = re.sub(r"```json\s*", "", text)
+        text = re.sub(r"```\s*$", "", text)
+        m = re.search(r"\{.*\}", text, re.DOTALL)
+        if not m:
+            logger.error(f"无JSON: {text[:120]}")
+            return None
+        try:
+            data = json.loads(m.group())
+        except json.JSONDecodeError:
+            logger.error(f"JSON解析失败: {text[:120]}")
+            return None
+
+        order = data.get("order", [])
+        clicks = data.get("clicks", [])
+
+        # AI 返回 1-12（与注入的可见编号一致），转为 data-index 0-11
+        if len(clicks) != 3 or any(not isinstance(c, int) or not (1 <= c <= 12) for c in clicks):
+            logger.error(f"[{model}] clicks非法: order={order} clicks={clicks}")
+            return None
+        if len(set(clicks)) != 3:
+            logger.warning(f"[{model}] clicks有重复: {clicks}")
+
+        indices = [c - 1 for c in clicks]
+        logger.info(f"[{model}] 识别: {order} → 编号 {clicks} → data-index {indices}")
+        return indices
