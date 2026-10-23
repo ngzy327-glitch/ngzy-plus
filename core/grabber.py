@@ -200,14 +200,19 @@ class OKPayGrabber:
             await self.notifier.bind(self.client, self.me)
         except Exception as e:
             log.debug(f"通知绑定失败: {e}")
-        try:
-            self._browser, self._browser_close = await launch_browser(self.run.chrome_path)
-            self._webapp = WebappClaimer(self.client, self.solver, self._browser,
-                                          models=self.run.vision_models,
-                                          providers=self.run.vision_providers)
-            log.debug(f"🟢 就绪（模块: {self.run.modules}）")
-        except Exception as e:
-            log.warning(f"浏览器启动失败（webapp 模块不可用）: {e}")
+        # 仅 webapp 模块开启时才启动浏览器（每号独立实例，指纹/profile 不共享）
+        # 关闭 webapp 的号只走 Telegram 快路径，省下 ~360MB/号
+        if (self.run.modules or {}).get("webapp"):
+            try:
+                self._browser, self._browser_close = await launch_browser(self.run.chrome_path)
+                self._webapp = WebappClaimer(self.client, self.solver, self._browser,
+                                              models=self.run.vision_models,
+                                              providers=self.run.vision_providers)
+                log.debug(f"🟢 就绪（模块: {self.run.modules}，浏览器已启动）")
+            except Exception as e:
+                log.warning(f"浏览器启动失败（webapp 模块不可用）: {e}")
+        else:
+            log.debug(f"🟢 就绪（模块: {self.run.modules}，webapp 关闭 → 不启动浏览器）")
         await self._list_groups()
 
     async def stop(self):
@@ -785,6 +790,9 @@ class OKPayGrabber:
                     break
                 r = await self._fulilai.claim(msg, rp.fulilai_hash, tm, startapp=rp.fulilai_startapp)
             else:
+                if not self._webapp:
+                    log.debug("webapp 模块未开启，跳过")
+                    break
                 r = await self._webapp.claim(msg, rp.start_param, tm, bot_username=rp.webapp_bot)
             tm["done"] = time.time()
 
