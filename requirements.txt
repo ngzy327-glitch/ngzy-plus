@@ -29,3 +29,12 @@ python-multipart>=0.0.9
 # jieba>=0.42              # 中文分词(RAG 检索用)
 # websocket-client>=1.7    # WebSocket 客户端
 # googlesearch-python      # 已含在主依赖(Google 搜索通道)
+
+# === redpacket / fasi-hongbao 融合依赖 (2026-10-23) ===
+sqlalchemy[asyncio]>=2.0.30
+asyncpg>=0.29.0
+redis>=5.0.0
+python-socks[asyncio]>=2.4.0
+openai>=1.40.0
+pydantic>=2.7.0
+playwright>=1.44.0          # webapp claimer 可选, 不装也能跑 direct/captcha/dm
