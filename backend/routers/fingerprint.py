@@ -71,10 +71,10 @@ async def list_accounts(_=Depends(get_current_user)):
 
 # === PUT /api/fingerprint/{account_id} ===
 @router.put("/{account_id}")
-async def update_account(aid: int, body: FingerprintUpdate, _=Depends(get_current_user)):
+async def update_account(account_id: int, body: FingerprintUpdate, _=Depends(get_current_user)):
     """更新账号指纹配置（开关 / 设备 / 代理 / AI 路径）。"""
     async with SessionLocal() as s:
-        acc = await s.get(Account, aid)
+        acc = await s.get(Account, account_id)
         if not acc:
             raise HTTPException(404, "账号不存在")
         for field in ("device_json", "fingerprint_enabled", "web_profile",
@@ -89,26 +89,26 @@ async def update_account(aid: int, body: FingerprintUpdate, _=Depends(get_curren
 
 # === POST /api/fingerprint/{account_id}/toggle ===
 @router.post("/{account_id}/toggle")
-async def toggle_account(aid: int, enabled: bool, _=Depends(get_current_user)):
+async def toggle_account(account_id: int, enabled: bool, _=Depends(get_current_user)):
     """快捷开关指纹启用（开/关）。"""
     async with SessionLocal() as s:
-        acc = await s.get(Account, aid)
+        acc = await s.get(Account, account_id)
         if not acc:
             raise HTTPException(404, "账号不存在")
         acc.fingerprint_enabled = enabled
         await s.commit()
-    return {"account_id": aid, "fingerprint_enabled": enabled}
+    return {"account_id": account_id, "fingerprint_enabled": enabled}
 
 
 # === GET /api/fingerprint/{account_id}/ip ===
 @router.get("/{account_id}/ip")
-async def check_ip(aid: int, _=Depends(get_current_user)):
+async def check_ip(account_id: int, _=Depends(get_current_user)):
     """用账号代理查出口 IP（httpx 走 proxy）。"""
     import httpx, asyncio
-    from .accounts import _parse_proxy
+    from core.grabber import _parse_proxy
 
     async with SessionLocal() as s:
-        acc = await s.get(Account, aid)
+        acc = await s.get(Account, account_id)
         if not acc:
             raise HTTPException(404, "账号不存在")
         proxy = getattr(acc, "proxy", None)
@@ -129,21 +129,21 @@ async def check_ip(aid: int, _=Depends(get_current_user)):
 
 # === GET /api/fingerprint/{account_id}/test ===
 @router.get("/{account_id}/test")
-async def test_fingerprint(aid: int, _=Depends(get_current_user)):
+async def test_fingerprint(account_id: int, _=Depends(get_current_user)):
     """指纹匹配度检测（需要账号运行中，否则返回 idle）。"""
     from ..runner import runner
-    info = runner.is_running(aid)
-    return {"account_id": aid, "running": info, "note": "指纹匹配度 = Telethon 自动处理, 无量化指标"}
+    info = runner.is_running(account_id)
+    return {"account_id": account_id, "running": info, "note": "指纹匹配度 = Telethon 自动处理, 无量化指标"}
 
 
 # === GET /api/fingerprint/{account_id}/logs ===
 @router.get("/{account_id}/logs")
-async def account_logs(aid: int, limit: int = 50, _=Depends(get_current_user)):
+async def account_logs(account_id: int, limit: int = 50, _=Depends(get_current_user)):
     """该账号最近 N 条领取日志（含指纹/代理/路径）。"""
     async with SessionLocal() as s:
         rows = (await s.execute(
             select(FingerprintLog)
-            .where(FingerprintLog.account_id == aid)
+            .where(FingerprintLog.account_id == account_id)
             .order_by(desc(FingerprintLog.created_at))
             .limit(limit)
         )).scalars().all()
