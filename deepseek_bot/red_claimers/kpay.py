@@ -225,25 +225,30 @@ class KpayClaimer:
 
     # ── 私聊真人验证 ──
 
-    async def _latest_quiz(self, bot, timeout: float = 8.0):
-        """取最新且尚未通过的验证题（bot 同一时间只保留一道待答题）。"""
+    async def _latest_quiz(self, bot, timeout: float = 10.0):
+        """取最新且未作答的验证题（必须还有 envelope_global_human_verify 按钮）。"""
         deadline = time.monotonic() + timeout
         while True:
             try:
-                msgs = await self.client.get_messages(bot, limit=15)
+                msgs = await self.client.get_messages(bot, limit=20)
             except Exception as e:
                 log.debug(f"拉取 @kpay 消息失败: {e}")
                 return None
-            passed_after = False
             for m in msgs:  # 新 → 旧
                 t = m.raw_text or ""
                 if any(k in t for k in PASS_KW):
-                    passed_after = True
-                    continue
+                    continue  # 已通过的题跳过
                 if any(k in t for k in QUIZ_TITLE_KW):
-                    if not passed_after:
+                    # 必须还有验证选项按钮才算未作答
+                    has_btn = False
+                    for btn in iter_buttons(m):
+                        d = cb_data(btn)
+                        if d and d.startswith(VERIFY_PREFIX):
+                            has_btn = True
+                            break
+                    if has_btn:
                         return m
-                    break  # 最新一题已答过 → 等新题
+                    # 有标题但无按钮 → 已作答过，继续找更旧的
             if time.monotonic() >= deadline:
                 return None
             await asyncio.sleep(1.0)
@@ -300,14 +305,17 @@ class KpayClaimer:
                     return "pass"
                 if any(k in cb_text for k in WRONG_KW):
                     return "wrong"
+                # 私聊验证题场景下，callback 返回「请前往验证」= 答错/题已失效
+                if any(k in cb_text for k in ASK_VERIFY_KW):
+                    return "wrong"
         except Exception as e:
             log.debug(f"提交验证答案异常: {e}")
             return ""
 
-        deadline = time.monotonic() + 6.0
+        # 点击后快速检查题目消息是否被编辑（通过=✅验证已通过，答错=换题/按钮消失）
+        deadline = time.monotonic() + 4.0
         while time.monotonic() < deadline:
-            await asyncio.sleep(1.0)
-            # bot 会把验证题消息原地编辑成「✅ 验证已通过」（同一条消息，id 不变）
+            await asyncio.sleep(0.8)
             try:
                 cur = await self.client.get_messages(bot, ids=quiz.id)
             except Exception:
@@ -318,8 +326,17 @@ class KpayClaimer:
                     return "pass"
                 if any(k in t for k in WRONG_KW):
                     return "wrong"
+                # 题目还在但按钮消失了 → 已作答（答错）
+                if any(k in t for k in QUIZ_TITLE_KW):
+                    still_has_btn = any(
+                        cb_data(b) and cb_data(b).startswith(VERIFY_PREFIX)
+                        for b in iter_buttons(cur)
+                    )
+                    if not still_has_btn:
+                        return "wrong"
+            # 检查是否有新消息（新题=上题答错）
             try:
-                msgs = await self.client.get_messages(bot, limit=3)
+                msgs = await self.client.get_messages(bot, limit=5)
             except Exception:
                 continue
             for m in msgs:
