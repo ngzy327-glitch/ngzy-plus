@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -19,18 +20,31 @@ _KEY_LEN = 32
 
 
 def _get_key() -> bytes | None:
+    """解析加密密钥。
+
+    支持三种写法：64 位 hex、32 字节的 base64、任意字符串（SHA-256 派生）。
+    这样配置里填一个普通口令也能正常工作，不会因格式不合法而崩。
+    """
     from .config import config
-    raw = config.session_encrypt_key
+    raw = (config.session_encrypt_key or "").strip()
     if not raw:
         return None
-    try:
-        key = bytes.fromhex(raw)
-    except ValueError:
-        key = base64.b64decode(raw)
-    if len(key) != _KEY_LEN:
-        raise ValueError(
-            f"SESSION_ENCRYPT_KEY 必须是 {_KEY_LEN} 字节"
-            f"（64 位 hex 或等长 base64），当前 {len(key)} 字节")
+
+    key: bytes | None = None
+    if len(raw) == _KEY_LEN * 2:
+        try:
+            key = bytes.fromhex(raw)
+        except ValueError:
+            key = None
+    if key is None:
+        try:
+            decoded = base64.b64decode(raw, validate=True)
+        except Exception:
+            decoded = b""
+        if len(decoded) == _KEY_LEN:
+            key = decoded
+    if key is None:
+        key = hashlib.sha256(raw.encode()).digest()
     return key
 
 
