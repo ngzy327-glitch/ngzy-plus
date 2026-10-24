@@ -124,7 +124,11 @@ async function onPhone() {
     const r = await api.loginStart(fullPhone())
     phone.codeType = r.code_type || ""
     phone.step = "code"
-    if (phone.codeType === "app") {
+    if (phone.codeType === "fragmentsms") {
+      ElMessage.warning(
+        "该匿名号码的验证码由 Fragment 发送，请用购买它的 Ton 钱包登录 fragment.com 查看"
+      )
+    } else if (phone.codeType === "app") {
       ElMessage.warning(
         "验证码已发送到该号码已登录的 Telegram 客户端（App 内消息），不会发短信"
       )
@@ -337,7 +341,12 @@ onUnmounted(stopQrPoll)
               @keyup.enter="phone.code && onCode()"
             />
             <div class="field-hint">
-              <template v-if="phone.codeType === 'app'">
+              <template v-if="phone.codeType === 'fragmentsms'">
+                该匿名号码的验证码由 <b>Fragment</b> 发送。<br />
+                请用购买该号码的 Ton 钱包登录 <b>fragment.com</b>，在
+                「My anonymous numbers」里查看验证码。
+              </template>
+              <template v-else-if="phone.codeType === 'app'">
                 验证码已发到该号码已登录的 Telegram 客户端（App 内消息），<b>不会发短信</b>。<br />
                 请打开手机 Telegram，在「Telegram」官方服务号里查看。
               </template>
