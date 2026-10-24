@@ -100,22 +100,35 @@ def _expr_text(msg, decoded: dict[int, str]) -> tuple[str, list[str]]:
 
 
 def _solve(expr: str) -> int | None:
+    """求解算式，支持多操作数连续运算（如 a+b+c+d+e）。"""
     s = unicodedata.normalize("NFKC", expr).replace(" ", "").replace("−", "-")
     s = s.split("=")[0].rstrip("?")
-    # 行首可能带装饰 emoji（如 🔐），从第一个完整算式开始取
-    m = re.search(r"(-?\d+)([+\-×xX*÷/])(-?\d+)", s)
-    if not m:
+    # 提取所有数字和运算符，支持连续加减乘除
+    tokens = re.findall(r"-?\d+|[+\-×xX*÷/]", s)
+    if not tokens:
         return None
-    a, op, b = int(m.group(1)), m.group(2), int(m.group(3))
-    if op == "+":
-        return a + b
-    if op == "-":
-        return a - b
-    if op in "×xX*":
-        return a * b
-    if op in "÷/":
-        return int(a / b) if b else None
-    return None
+    # 第一个 token 必须是数字
+    if not re.match(r"-?\d+", tokens[0]):
+        return None
+    result = int(tokens[0])
+    i = 1
+    while i < len(tokens) - 1:
+        op = tokens[i]
+        num = int(tokens[i + 1])
+        if op == "+":
+            result += num
+        elif op == "-":
+            result -= num
+        elif op in "×xX*":
+            result *= num
+        elif op in "÷/":
+            if num == 0:
+                return None
+            result = int(result / num)
+        else:
+            return None
+        i += 2
+    return result
 
 
 class KpayClaimer:
@@ -278,8 +291,15 @@ class KpayClaimer:
             return ""
 
         try:
-            await self.client(functions.messages.GetBotCallbackAnswerRequest(
+            res = await self.client(functions.messages.GetBotCallbackAnswerRequest(
                 peer=bot, msg_id=quiz.id, data=target_data))
+            cb_text = (getattr(res, "message", None) or "").strip()
+            if cb_text:
+                log.info(f"📩 验证回执(callback): {cb_text[:80]}")
+                if any(k in cb_text for k in PASS_KW):
+                    return "pass"
+                if any(k in cb_text for k in WRONG_KW):
+                    return "wrong"
         except Exception as e:
             log.debug(f"提交验证答案异常: {e}")
             return ""
