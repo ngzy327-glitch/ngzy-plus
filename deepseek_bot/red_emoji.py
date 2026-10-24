@@ -31,12 +31,28 @@ from core.notifier import broadcast_channel
 log = logging.getLogger("core.emoji_decoder")
 
 
+def _prep_image(thumb_bytes: bytes, size: int = 512) -> bytes:
+    """放大缩略图并铺白底，提升 AI 识别率。"""
+    try:
+        from PIL import Image
+        import io
+        im = Image.open(io.BytesIO(thumb_bytes)).convert("RGBA")
+        bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
+        bg.alpha_composite(im)
+        bg = bg.convert("RGB")
+        if bg.size[0] < size:
+            bg = bg.resize((size, size), Image.LANCZOS)
+        buf = io.BytesIO()
+        bg.save(buf, format="PNG")
+        return buf.getvalue()
+    except Exception:
+        return thumb_bytes
+
+
 async def _ai_identify(thumb_bytes: bytes, want_digit: bool | None = None,
                        vision_config: dict | None = None) -> str:
     """用视觉 AI 识别缩略图上的字母/数字。
-    want_digit: True=只可能是数字 / False=只可能是字母 / None=未知。
-    传入类型可大幅提升识别准确率（约束输出空间，避免 1↔4、0↔Ø 等混淆）。
-    vision_config: 可选的模块级视觉 API 配置覆盖。"""
+    放大图片 + 3 次识别取多数票，提升准确率。结果会被缓存，只首次多花时间。"""
     vc = vision_config or {}
     api_key = vc.get("vision_api_key") or app_config.vision_api_key
     base_url = vc.get("vision_base_url") or app_config.vision_base_url
@@ -49,38 +65,55 @@ async def _ai_identify(thumb_bytes: bytes, want_digit: bool | None = None,
         prompt = "图片上是一个英文大写字母（A到Z之间）。只回答这一个字母，不要任何其他内容。"
     else:
         prompt = "图片上是什么字母或数字？只回答一个字符。"
-    b64 = base64.b64encode(thumb_bytes).decode()
-    try:
-        async with httpx.AsyncClient(timeout=10) as http:
-            resp = await http.post(
-                f"{base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}"},
-                json={
-                    "model": model,
-                    "max_tokens": 10,
-                    "messages": [{
-                        "role": "user",
-                        "content": [
-                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                            {"type": "text", "text": prompt},
-                        ],
-                    }],
-                },
-            )
-            if resp.status_code == 200:
-                answer = resp.json()["choices"][0]["message"]["content"].strip().upper()
-                # 按类型过滤：数字只留 0-9，字母只留 A-Z
-                if want_digit is True:
-                    ch = "".join(c for c in answer if c.isdigit())
-                elif want_digit is False:
-                    ch = "".join(c for c in answer if c.isascii() and c.isalpha())
-                else:
-                    ch = "".join(c for c in answer if c.isascii() and c.isalnum())
-                if ch and len(ch) <= 2:
-                    return ch
-    except Exception as e:
-        log.debug(f"AI 识别失败: {e}")
-    return ""
+
+    img_bytes = _prep_image(thumb_bytes)
+    b64 = base64.b64encode(img_bytes).decode()
+
+    async def _one_call() -> str:
+        try:
+            async with httpx.AsyncClient(timeout=10) as http:
+                resp = await http.post(
+                    f"{base_url}/chat/completions",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    json={
+                        "model": model,
+                        "max_tokens": 10,
+                        "messages": [{
+                            "role": "user",
+                            "content": [
+                                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                                {"type": "text", "text": prompt},
+                            ],
+                        }],
+                    },
+                )
+                if resp.status_code == 200:
+                    answer = resp.json()["choices"][0]["message"]["content"].strip().upper()
+                    if want_digit is True:
+                        ch = "".join(c for c in answer if c.isdigit())
+                    elif want_digit is False:
+                        ch = "".join(c for c in answer if c.isascii() and c.isalpha())
+                    else:
+                        ch = "".join(c for c in answer if c.isascii() and c.isalnum())
+                    if ch and len(ch) <= 2:
+                        return ch
+        except Exception as e:
+            log.debug(f"AI 识别失败: {e}")
+        return ""
+
+    # 3 次识别取多数票
+    results = await asyncio.gather(*[_one_call() for _ in range(3)])
+    results = [r for r in results if r]
+    if not results:
+        return ""
+    # 统计频次
+    from collections import Counter
+    cnt = Counter(results)
+    best, n = cnt.most_common(1)[0]
+    if n >= 2:
+        return best
+    # 3 次都不同，取第一个
+    return results[0]
 
 
 async def _download_thumb(client: TelegramClient, doc) -> tuple[int, str | None, bytes | None]:

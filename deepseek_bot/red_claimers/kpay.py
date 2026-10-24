@@ -356,9 +356,8 @@ class KpayClaimer:
                     return "wrong"
         return ""
 
-    async def _ensure_unlocked(self, bot=None, max_tries: int = 9) -> bool:
-        """拉最新的待答验证题并作答。
-        策略：在同一道题上逐个点击 0~8，点到正确答案即通过。"""
+    async def _ensure_unlocked(self, bot=None, max_tries: int = 2) -> bool:
+        """拉最新的待答验证题并作答（仅用 AI 答案，答错不暴力枚举）。"""
         if bot is None:
             try:
                 bot = await self.client.get_input_entity(KPAY_BOT)
@@ -366,67 +365,48 @@ class KpayClaimer:
                 log.debug(f"定位 @kpay 失败: {e}")
                 return False
 
-        quiz = await self._latest_quiz(bot)
-        if quiz is None:
-            log.info("⏳ 未取到 @kpay 验证题（可能已解锁）")
-            return False
+        for attempt in range(1, max_tries + 1):
+            quiz = await self._latest_quiz(bot)
+            if quiz is None:
+                log.info("⏳ 未取到 @kpay 验证题（可能已解锁）")
+                return False
 
-        # 收集选项按钮
-        slot_buttons: dict[int, bytes] = {}
-        for btn in iter_buttons(quiz):
-            data = cb_data(btn)
-            if data and data.startswith(VERIFY_PREFIX):
-                m = re.match(r"^o(\d+)$", data.decode().rsplit("_", 1)[-1])
-                if m:
-                    slot_buttons[int(m.group(1))] = data
-        if not slot_buttons:
-            log.warning("⚠️ 验证题无选项按钮")
-            return False
+            answer, chars = await self._decode(quiz)
+            if answer is None:
+                log.warning(f"⚠️ @kpay 验证题解码失败: {chars}")
+                return False
 
-        # 先用 AI 算的答案排到前面，再依次试 0~8
-        ai_answer = None
-        try:
-            ai_answer, _ = await self._decode(quiz)
-        except Exception:
-            pass
-        order = []
-        if ai_answer is not None and 0 <= ai_answer < len(slot_buttons):
-            order.append(ai_answer)
-        for i in range(len(slot_buttons)):
-            if i not in order:
-                order.append(i)
+            # 收集选项按钮
+            slot_buttons: dict[int, bytes] = {}
+            for btn in iter_buttons(quiz):
+                data = cb_data(btn)
+                if data and data.startswith(VERIFY_PREFIX):
+                    m = re.match(r"^o(\d+)$", data.decode().rsplit("_", 1)[-1])
+                    if m:
+                        slot_buttons[int(m.group(1))] = data
+            if not slot_buttons:
+                log.warning("⚠️ 验证题无选项按钮")
+                return False
 
-        qid = quiz.id
-        for ans in order:
-            target = slot_buttons.get(ans)
+            n = len(slot_buttons)
+            final = answer % n if answer >= n or answer < 0 else answer
+            if final != answer:
+                log.info(f"🧮 @kpay 验证题 → {answer}（超出 0~{n-1}，取模 → {final}）")
+            else:
+                log.info(f"🧮 @kpay 验证题 → {answer}（选项 {final}/{n}）")
+
+            target = slot_buttons.get(final)
             if not target:
-                continue
-            # 每个选项最多点 2 次（防止被 bot 忽略导致空回调）
-            for _ in range(2):
-                passed = False
-                try:
-                    res = await self.client(functions.messages.GetBotCallbackAnswerRequest(
-                        peer=bot, msg_id=qid, data=target))
-                    cb_text = (getattr(res, "message", None) or "").strip()
-                    if any(k in cb_text for k in PASS_KW):
-                        passed = True
-                    elif any(k in cb_text for k in ASK_VERIFY_KW):
-                        break  # 明确答错，换下一个选项
-                except Exception as e:
-                    log.debug(f"点击验证选项 {ans} 异常: {e}")
-                if not passed:
-                    try:
-                        cur = await self.client.get_messages(bot, ids=qid)
-                        if cur and any(k in (cur.raw_text or "") for k in PASS_KW):
-                            passed = True
-                    except Exception:
-                        pass
-                if passed:
-                    log.info(f"✅ KPay 验证通过（答案 {ans}，AI={'命中' if ans == ai_answer else '枚举'}）")
-                    return True
-                await asyncio.sleep(1.8)
+                log.warning(f"⚠️ 选项 {final} 不存在")
+                return False
 
-        log.warning("❌ KPay 验证题 0~8 全部未通过")
+            verdict = await self._answer_quiz(bot, quiz, forced_answer=final)
+            if verdict == "pass":
+                log.info(f"✅ KPay 真人验证已通过（答案 {final}）")
+                return True
+            log.warning(f"❌ KPay 验证题答错（第 {attempt}/{max_tries} 次）")
+
+        log.warning("❌ KPay 真人验证失败")
         return False
 
     # ── 领取 ──
