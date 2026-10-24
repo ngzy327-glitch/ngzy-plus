@@ -135,6 +135,9 @@ class OKPayGrabber:
             StringSession(self.run.session), self.run.api_id, self.run.api_hash,
             proxy=proxy,
             **device_kw)
+        # FloodWait 自动退避阈值（秒）：Telethon 内部碰到 FloodWait 会 sleep 到这个值
+        # 设 15s 是因为大阈值（60/120s）会静默卡死整个事件循环
+        self.client.flood_sleep_threshold = 15
         self.solver = CaptchaSolver(
             self.run.vision_api_key, self.run.vision_base_url, self.run.vision_model)
         self.notifier = Notifier(self.run.notify_bot_token)
@@ -225,25 +228,45 @@ class OKPayGrabber:
                 await self.client.disconnect()
 
     async def _list_groups(self):
-        try:
-            groups: list[dict] = []
-            async for d in self.client.iter_dialogs():
-                if d.is_group or d.is_channel:
-                    ent = d.entity
-                    # 广播频道: is_channel=True 且 is_group=False；超级群/普通群归为 group
-                    chat_type = "channel" if (d.is_channel and not d.is_group) else "group"
-                    groups.append({
-                        "chat_id": d.id,
-                        "title": getattr(ent, "title", None) or d.name or "",
-                        "username": getattr(ent, "username", None) or "",
-                        "members_count": getattr(ent, "participants_count", None),
-                        "chat_type": chat_type,
-                    })
-            self.groups = groups
-            self.groups_count = len(groups)
-            log.debug(f"📋 可监听 {len(groups)} 个群组/频道")
-        except Exception as e:
-            log.debug(f"列群失败: {e}")
+        """预热：拉取账号的 dialog 列表并缓存。
+
+        用 iter_dialogs（Telethon 批量 API，一次拿全部对话），比逐个 get_entity 省配额。
+        加 FloodWait 指数退避重试（2→4→8→16s），避免首次启动被限流直接报废。
+        """
+        from telethon.errors import FloodWaitError
+        import asyncio as _aio
+        backoff = 2
+        for attempt in range(5):
+            try:
+                groups: list[dict] = []
+                async for d in self.client.iter_dialogs():
+                    if d.is_group or d.is_channel:
+                        ent = d.entity
+                        chat_type = "channel" if (d.is_channel and not d.is_group) else "group"
+                        groups.append({
+                            "chat_id": d.id,
+                            "title": getattr(ent, "title", None) or d.name or "",
+                            "username": getattr(ent, "username", None) or "",
+                            "members_count": getattr(ent, "participants_count", None),
+                            "chat_type": chat_type,
+                        })
+                self.groups = groups
+                self.groups_count = len(groups)
+                if attempt > 0:
+                    log.info(f"📋 预热成功（重试 {attempt} 次）：{len(groups)} 个群组/频道")
+                else:
+                    log.debug(f"📋 预热完成：{len(groups)} 个群组/频道")
+                return
+            except FloodWaitError as e:
+                wait = int(getattr(e, "seconds", backoff))
+                wait = min(max(wait, backoff), 60)  # 截断到 2~60s
+                log.warning(f"FloodWait: dialogs 预热被限，等待 {wait}s（第 {attempt+1} 次）")
+                await _aio.sleep(wait)
+                backoff *= 2
+            except Exception as e:
+                log.debug(f"列群失败: {e}")
+                return
+        log.error("dialogs 预热连续 5 次 FloodWait 失败，跳过（事件仍正常监听）")
 
     async def scan_groups(self) -> list[dict]:
         """实时扫描当前账号的群组/频道列表（供 Web 端汇总）。"""

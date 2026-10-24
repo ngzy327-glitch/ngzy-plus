@@ -31,8 +31,13 @@ _KIND_LABEL = KIND_LABELS  # 唯一文案来源在 detector.KIND_LABELS
 
 
 class Runner:
+    # 每账号启动间隔秒数：避免多个 Telethon 客户端同时 connect/get_dialogs 触发 FloodWait
+    _START_GAP = 3.0
+
     def __init__(self):
         self._runs: dict[int, dict] = {}  # account_id -> {grabber, task}
+        self._start_lock = asyncio.Lock()  # 启动节流器
+        self._last_start_ts = 0.0  # 上一个账号启动时间戳
 
     def is_running(self, account_id: int) -> bool:
         r = self._runs.get(account_id)
@@ -259,6 +264,16 @@ class Runner:
         async with SessionLocal() as s:
             run = await build_runconfig(s, account)
         aid = account.id
+
+        # 启动节流：确保多个账号不会同时 connect() 触发 FloodWait
+        async with self._start_lock:
+            now = time.time()
+            delta = now - self._last_start_ts
+            if delta < self._START_GAP:
+                wait = self._START_GAP - delta
+                log.info(f"账号 {aid} 启动排队，等待 {wait:.1f}s（节流）")
+                await asyncio.sleep(wait)
+            self._last_start_ts = time.time()
 
         async def on_record(rec: dict):
             async with SessionLocal() as s:
