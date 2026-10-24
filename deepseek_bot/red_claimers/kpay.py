@@ -13,12 +13,15 @@
 import asyncio
 import json
 import logging
+import re
 import time
+import unicodedata
 
 from telethon.tl import functions
 from telethon.tl.types import MessageEntityCustomEmoji
 
 from deepseek_bot.red_buttons import btn_text, cb_data, iter_buttons
+from deepseek_bot.red_charset import normalize_operand
 from deepseek_bot.red_emoji import decode_custom_emoji
 
 from .base import (
@@ -59,39 +62,60 @@ def _expr_line(raw: str) -> str | None:
     return None
 
 
-def _expr_emoji_chars(msg, decoded: dict[int, str]) -> list[str]:
-    """表达式行内的 custom emoji 字符（按出现顺序）。"""
+# 算式：操作数可以是普通数字或单个 emoji（解码后替换成数字）
+
+
+def _expr_text(msg, decoded: dict[int, str]) -> tuple[str, list[str]]:
+    """把表达式行的 Custom Emoji 替换成解码出的数字，返回 (算式文本, 用到的字符)。
+    兼容「两个 emoji」和「数字+emoji」两种出题方式（如 16-💫=?）。"""
     raw = getattr(msg, "raw_text", None) or ""
     line = _expr_line(raw)
     if not line:
-        return []
+        return "", []
     start = raw.rfind(line)
     if start < 0:
-        return []
-    end = start + len(line)
+        return "", []
+
+    # raw 每个 Python 字符的 UTF-16 起始偏移 → Python 索引
+    offs: list[int] = []
     pos = 0
-    offsets: list[int] = []
     for ch in raw:
-        offsets.append(pos)
+        offs.append(pos)
         pos += 2 if ord(ch) > 0xFFFF else 1
-    s16 = offsets[start] if start < len(offsets) else pos
-    e16 = offsets[end] if end < len(offsets) else pos
-    chars = []
+    idx_of = {p: i for i, p in enumerate(offs)}
+
+    chars = list(line)
+    used: list[str] = []
     for e in (getattr(msg, "entities", None) or []):
-        if isinstance(e, MessageEntityCustomEmoji) and s16 <= e.offset < e16:
-            ch = decoded.get(e.document_id)
-            if ch:
-                chars.append(ch)
-    return chars
+        if not isinstance(e, MessageEntityCustomEmoji):
+            continue
+        i = idx_of.get(e.offset)
+        if i is None or i < start or i >= start + len(line):
+            continue
+        ch = decoded.get(e.document_id)
+        if ch:
+            chars[i - start] = ch
+            used.append(ch)
+    return "".join(chars), used
 
 
-def _solve(chars: list[str], line: str) -> int | None:
-    if len(chars) < 2 or not chars[0].isdigit() or not chars[1].isdigit():
+def _solve(expr: str) -> int | None:
+    s = unicodedata.normalize("NFKC", expr).replace(" ", "").replace("−", "-")
+    s = s.split("=")[0].rstrip("?")
+    # 行首可能带装饰 emoji（如 🔐），从第一个完整算式开始取
+    m = re.search(r"(-?\d+)([+\-×xX*÷/])(-?\d+)", s)
+    if not m:
         return None
-    a, b = int(chars[0]), int(chars[1])
-    if "-" in line and "+" not in line:
+    a, op, b = int(m.group(1)), m.group(2), int(m.group(3))
+    if op == "+":
+        return a + b
+    if op == "-":
         return a - b
-    return a + b
+    if op in "×xX*":
+        return a * b
+    if op in "÷/":
+        return int(a / b) if b else None
+    return None
 
 
 class KpayClaimer:
@@ -105,20 +129,38 @@ class KpayClaimer:
         vc = (getattr(self.run, "module_configs", None) or {}).get("captcha") or {}
         return vc if vc.get("vision_api_key") else None
 
-    async def _decode(self, msg) -> tuple[int | None, list[str]]:
+    def _expr_doc_ids(self, msg) -> list[int]:
+        """只取表达式行内的 custom emoji（标题/赔率/装饰 emoji 不解码，省时间也防干扰）。"""
         ents = [
             e for e in (getattr(msg, "entities", None) or [])
             if isinstance(e, MessageEntityCustomEmoji)
         ]
-        if len(ents) < 2:
-            return None, []
-        dec = await decode_custom_emoji(
-            self.client, [e.document_id for e in ents], want_digit=True,
-            vision_config=self._vision_cfg(),
-        )
-        chars = _expr_emoji_chars(msg, dec)
-        line = _expr_line(getattr(msg, "raw_text", None) or "") or ""
-        return _solve(chars, line), chars
+        raw = getattr(msg, "raw_text", None) or ""
+        line = _expr_line(raw)
+        if line and ents:
+            start = raw.rfind(line)
+            offsets: list[int] = []
+            pos = 0
+            for ch in raw:
+                offsets.append(pos)
+                pos += 2 if ord(ch) > 0xFFFF else 1
+            s16 = offsets[start] if start < len(offsets) else pos
+            e16 = offsets[start + len(line)] if start + len(line) < len(offsets) else pos
+            picked = [e.document_id for e in ents if s16 <= e.offset < e16]
+            if picked:
+                return list(dict.fromkeys(picked))
+        return list(dict.fromkeys(e.document_id for e in ents))
+
+    async def _decode(self, msg) -> tuple[int | None, list[str]]:
+        doc_ids = self._expr_doc_ids(msg)
+        dec: dict[int, str] = {}
+        if doc_ids:
+            dec = await decode_custom_emoji(
+                self.client, doc_ids, want_digit=True,
+                vision_config=self._vision_cfg(),
+            )
+        expr, used = _expr_text(msg, dec)
+        return _solve(expr), used
 
     # ── 槽位映射持久化 ──
 
@@ -143,8 +185,10 @@ class KpayClaimer:
         return {}
 
     async def _save_slot(self, answer: int, data: bytes, label: str):
+        # 只存槽位后缀（o0~o5），包ID 每题都变，存完整 data 无法跨包复用
+        suffix = data.decode().rsplit("_", 1)[-1]
         slots = await self._load_slots()
-        slots[str(answer)] = {"slot": data.decode(), "label": label}
+        slots[str(answer)] = {"slot": suffix, "label": label}
         payload = json.dumps(slots, ensure_ascii=False)
         from core import cache
         try:
@@ -168,59 +212,110 @@ class KpayClaimer:
 
     # ── 私聊真人验证 ──
 
-    async def _ensure_unlocked(self) -> bool:
-        """拉 @kpay 最新验证题并作答，返回是否通过。"""
-        try:
-            bot = await self.client.get_entity(KPAY_BOT)
-        except Exception as e:
-            log.debug(f"定位 @kpay 失败: {e}")
-            return False
-
-        quiz = None
-        try:
-            for m in await self.client.get_messages(bot, limit=6):
+    async def _latest_quiz(self, bot, timeout: float = 8.0):
+        """取最新且尚未通过的验证题（bot 同一时间只保留一道待答题）。"""
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                msgs = await self.client.get_messages(bot, limit=15)
+            except Exception as e:
+                log.debug(f"拉取 @kpay 消息失败: {e}")
+                return None
+            passed_after = False
+            for m in msgs:  # 新 → 旧
                 t = m.raw_text or ""
+                if any(k in t for k in PASS_KW):
+                    passed_after = True
+                    continue
                 if any(k in t for k in QUIZ_TITLE_KW):
-                    quiz = m
-                    break
-        except Exception as e:
-            log.debug(f"拉取 @kpay 消息失败: {e}")
-            return False
-        if quiz is None:
-            log.info("⏳ 未取到 @kpay 验证题（可能已解锁或题目未刷新）")
-            return False
+                    if not passed_after:
+                        return m
+                    break  # 最新一题已答过 → 等新题
+            if time.monotonic() >= deadline:
+                return None
+            await asyncio.sleep(1.0)
 
+    async def _answer_quiz(self, bot, quiz) -> str:
+        """作答一道题。返回 'pass' / 'wrong' / ''（未知）。"""
         answer, chars = await self._decode(quiz)
         if answer is None:
             log.warning(f"⚠️ @kpay 验证题解码失败: {chars}")
-            return False
+            return ""
         log.info(f"🧮 @kpay 验证题 → {answer}")
 
-        target = None
+        want = str(answer)
+        candidates: list[bytes] = []
         for btn in iter_buttons(quiz):
             data = cb_data(btn)
-            if data and data.startswith(VERIFY_PREFIX) and btn_text(btn).strip() == str(answer):
-                target = data
-                break
-        if target is None:
+            if not data or not data.startswith(VERIFY_PREFIX):
+                continue
+            label = normalize_operand((btn_text(btn) or "").strip())
+            m = re.match(r"^(-?\d+)", label)
+            if label == want or (m and int(m.group(1)) == answer):
+                candidates.append(data)
+        if not candidates:
             log.warning(f"⚠️ @kpay 验证题无数字选项匹配答案 {answer}")
-            return False
+            return ""
 
         try:
             await self.client(functions.messages.GetBotCallbackAnswerRequest(
-                peer=bot, msg_id=quiz.id, data=target))
+                peer=bot, msg_id=quiz.id, data=candidates[0]))
         except Exception as e:
             log.debug(f"提交验证答案异常: {e}")
-            return False
+            return ""
 
-        await asyncio.sleep(2)
-        try:
-            for m in await self.client.get_messages(bot, limit=3):
-                if any(k in (m.raw_text or "") for k in PASS_KW):
-                    log.info("✅ KPay 真人验证已通过")
-                    return True
-        except Exception:
-            pass
+        deadline = time.monotonic() + 6.0
+        while time.monotonic() < deadline:
+            await asyncio.sleep(1.0)
+            # bot 会把验证题消息原地编辑成「✅ 验证已通过」（同一条消息，id 不变）
+            try:
+                cur = await self.client.get_messages(bot, ids=quiz.id)
+            except Exception:
+                cur = None
+            if cur:
+                t = cur.raw_text or ""
+                if any(k in t for k in PASS_KW):
+                    return "pass"
+                if any(k in t for k in WRONG_KW):
+                    return "wrong"
+            try:
+                msgs = await self.client.get_messages(bot, limit=3)
+            except Exception:
+                continue
+            for m in msgs:
+                if m.id <= quiz.id:
+                    continue
+                t = m.raw_text or ""
+                if any(k in t for k in PASS_KW):
+                    return "pass"
+                if any(k in t for k in QUIZ_TITLE_KW):
+                    return "wrong"  # 直接换了新题 → 上一题答错
+                if any(k in t for k in WRONG_KW):
+                    return "wrong"
+        return ""
+
+    async def _ensure_unlocked(self, bot=None, max_tries: int = 5) -> bool:
+        """拉最新的待答验证题并作答（答错自动换新题，最多 5 次）。"""
+        if bot is None:
+            try:
+                bot = await self.client.get_input_entity(KPAY_BOT)
+            except Exception as e:
+                log.debug(f"定位 @kpay 失败: {e}")
+                return False
+
+        for attempt in range(1, max_tries + 1):
+            quiz = await self._latest_quiz(bot)
+            if quiz is None:
+                log.info("⏳ 未取到 @kpay 验证题（可能已解锁或题目未刷新）")
+                return False
+            verdict = await self._answer_quiz(bot, quiz)
+            if verdict == "pass":
+                log.info("✅ KPay 真人验证已通过")
+                return True
+            if not verdict:
+                log.info("⏳ 验证结果未知（无回执）")
+                return False
+            log.warning(f"❌ KPay 验证题答错（第 {attempt}/{max_tries} 次），等待新题")
         return False
 
     # ── 领取 ──
@@ -245,7 +340,7 @@ class KpayClaimer:
         order: list[tuple[str, bytes]] = []
         if known:
             for label, data in buttons:
-                if data.decode() == known:
+                if data.decode().rsplit("_", 1)[-1] == known:
                     order.append((label, data))
                     break
         for item in buttons:
@@ -254,6 +349,8 @@ class KpayClaimer:
 
         peer = await self.client.get_input_entity(chat_id)
         unlocked_once = False
+        log.info(f"🎯 KPay 领取开始 answer={answer} 已知槽位={known or '-'} "
+                 f"顺序={[label for label, _ in order]}")
 
         for label, data in order:
             try:
