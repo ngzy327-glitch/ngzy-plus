@@ -66,7 +66,7 @@ const NAV = [
   { index: "/webapp-logs", label: "WebApp 日志", icon: Monitor, adminOnly: false },
   { index: "/users", label: "用户管理", icon: UserFilled, adminOnly: true },
   { index: "/settings", label: "系统配置", icon: Setting, adminOnly: true },
-  { index: "/fingerprint", label: "指纹状态", icon: Connection },
+  // { index: "/fingerprint", label: "指纹状态", icon: Connection },  // 暂时移出
   { index: "/thinkpacket", label: "思考红包", icon: ChatDotRound },
 ]
 
