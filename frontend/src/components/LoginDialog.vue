@@ -39,6 +39,7 @@ const phone = reactive({
   code: "",
   pw: "",
   loading: false,
+  codeType: "" as string,  // 验证码投递渠道：sms / app / call / flash_call
 })
 const fullPhone = () => `+${phone.dial}${phone.local.replace(/\D/g, "")}`
 // 锁定 tab 切换：手机号流程进入到 code/password 后不允许切 tab
@@ -120,9 +121,18 @@ async function onPhone() {
   }
   phone.loading = true
   try {
-    await api.loginStart(fullPhone())
+    const r = await api.loginStart(fullPhone())
+    phone.codeType = r.code_type || ""
     phone.step = "code"
-    ElMessage.info("验证码已发送，请查收 Telegram 登录验证码")
+    if (phone.codeType === "app") {
+      ElMessage.warning(
+        "验证码已发送到该号码已登录的 Telegram 客户端（App 内消息），不会发短信"
+      )
+    } else if (phone.codeType === "call" || phone.codeType === "flash_call") {
+      ElMessage.info("Telegram 会通过电话/闪信告知验证码")
+    } else {
+      ElMessage.info("验证码已发送，请查收 Telegram 登录验证码")
+    }
   } catch (e) {
     ElMessage.error((e as Error).message)
   } finally {
@@ -327,7 +337,16 @@ onUnmounted(stopQrPoll)
               @keyup.enter="phone.code && onCode()"
             />
             <div class="field-hint">
-              已向 <span class="mono">{{ fullPhone() }}</span> 发送登录验证码。
+              <template v-if="phone.codeType === 'app'">
+                验证码已发到该号码已登录的 Telegram 客户端（App 内消息），<b>不会发短信</b>。<br />
+                请打开手机 Telegram，在「Telegram」官方服务号里查看。
+              </template>
+              <template v-else-if="phone.codeType === 'call' || phone.codeType === 'flash_call'">
+                Telegram 会通过电话/闪信告知验证码。
+              </template>
+              <template v-else>
+                已向 <span class="mono">{{ fullPhone() }}</span> 发送登录验证码。
+              </template>
             </div>
           </template>
 

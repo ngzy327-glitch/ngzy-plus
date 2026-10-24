@@ -264,8 +264,13 @@ async def login_start(body: LoginStart, user: User = Depends(get_current_user)):
         await client.disconnect()
         raise HTTPException(400, f"发送验证码失败: {e}")
     _pending[phone] = {"client": client, "hash": sent.phone_code_hash}
-    log.info("login/start: phone=%s hash=%s", phone, sent.phone_code_hash[:8])
-    return {"phone": phone, "needs_code": True}
+    # 验证码投递渠道：sms/app/call/flash_call 等。+888 匿名号只支持 app（发到已登录设备）
+    code_type = type(sent.type).__name__.replace("SentCodeType", "").lower()
+    log.info("login/start: phone=%s type=%s next=%s hash=%s",
+             phone, code_type,
+             type(getattr(sent, "next_type", None)).__name__,
+             sent.phone_code_hash[:8])
+    return {"phone": phone, "needs_code": True, "code_type": code_type}
 
 
 @router.post("/login/code")

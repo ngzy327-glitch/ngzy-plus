@@ -63,9 +63,12 @@ export const api = {
   listAccounts: () => http.get<Account[]>("/accounts").then((r) => r.data),
   loginStart: (phone: string) =>
     http
-      .post<{ phone: string; needs_code: boolean }>("/accounts/login/start", {
-        phone,
-      })
+      .post<{ phone: string; needs_code: boolean; code_type?: string }>(
+        "/accounts/login/start",
+        {
+          phone,
+        }
+      )
       .then((r) => r.data),
   loginCode: (phone: string, code: string) =>
     http
