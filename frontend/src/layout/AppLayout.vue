@@ -112,7 +112,7 @@ usePolling(loadStatus, 10000)
           <el-icon :size="20"><Present /></el-icon>
         </div>
         <div v-if="!collapsed" class="brand-text">
-          <span class="brand-name">浅秋科技v1</span>
+          <span class="brand-name">浅秋科技2.0</span>
           <span class="brand-sub">红包系统</span>
         </div>
       </div>
