@@ -358,6 +358,10 @@ class KpayClaimer:
         tm["answer"] = answer
 
         slots = await self._load_slots()
+        # 群红包 6 个槽位（o0~o5），答案超出范围取模
+        if answer is not None and answer >= len(buttons):
+            log.info(f"🧮 群红包答案 {answer} 超出槽位数({len(buttons)})，取模 → {answer % len(buttons)}")
+            answer = answer % len(buttons)
         known = (slots.get(str(answer)) or {}).get("slot") if answer is not None else None
 
         order: list[tuple[str, bytes]] = []
@@ -375,16 +379,17 @@ class KpayClaimer:
         log.info(f"🎯 KPay 领取开始 answer={answer} 已知槽位={known or '-'} "
                  f"顺序={[label for label, _ in order]}")
 
-        for label, data in order:
+        for i, (label, data) in enumerate(order):
             try:
                 res = await self.client(functions.messages.GetBotCallbackAnswerRequest(
                     peer=peer, msg_id=msg_id, data=data))
                 text = (res.message or "").strip()
             except Exception as e:
-                log.debug(f"KPay 点击异常: {e}")
+                log.info(f"⚠️ 槽位 {label}({i+1}/{len(order)}) 点击异常: {e}")
                 continue
 
             tm["feedback"] = text
+            log.info(f"👆 槽位 {label}({i+1}/{len(order)}) 返回: {text[:80]}")
 
             if any(k in text for k in ASK_VERIFY_KW):
                 if unlocked_once:
@@ -398,9 +403,11 @@ class KpayClaimer:
                     res = await self.client(functions.messages.GetBotCallbackAnswerRequest(
                         peer=peer, msg_id=msg_id, data=data))
                     text = (res.message or "").strip()
-                except Exception:
+                except Exception as e:
+                    log.info(f"⚠️ 解锁后重试槽位 {label} 异常: {e}")
                     return ClaimResult(False, retryable=True)
                 tm["feedback"] = text
+                log.info(f"👆 解锁后重试槽位 {label} 返回: {text[:80]}")
 
             if any(k in text for k in WRONG_KW):
                 log.info(f"❌ 槽位 {label} 答案错误，换下一个")
@@ -422,4 +429,5 @@ class KpayClaimer:
                 log.info(f"💰 {text}")
                 return ClaimResult(True, amount, "kpay", retryable=False)
 
+        log.info("⚠️ 所有槽位均未命中")
         return ClaimResult(False, retryable=False)
