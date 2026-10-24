@@ -83,6 +83,7 @@ _CB_WALLET_PREFIXES: list[tuple[str, str]] = [
 WALLET_LABELS: dict[str, str] = {
     "okpay": "OKPay钱包", "kkpay": "KKPay钱包", "wlqb": "未来钱包",
     "dlqb": "达利钱包", "fllqb": "福利来钱包", "tcqb": "汤臣钱包",
+    "kpay": "KPay钱包",
     "unknown": "未知钱包",
 }
 

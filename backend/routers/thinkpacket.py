@@ -1,4 +1,4 @@
-"""思考红包路由：AI 路径触发的 captcha 红包列表/回放/重试"""
+"""思考红包路由：AI 路径触发的 captcha 红包列表/回放/重试 + 独立屏蔽策略"""
 import logging
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -8,9 +8,47 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth import get_current_user
 from ..db import SessionLocal
 from ..models import Account, ThinkpacketTrigger
+from ..runner import runner
+from ..settings_store import (get_settings, parse_think_settings,
+                              update_settings)
 
 log = logging.getLogger("backend.thinkpacket")
 router = APIRouter(prefix="/api/thinkpacket", tags=["thinkpacket"])
+
+
+class ThinkConfig(BaseModel):
+    enabled: bool
+    wallet_whitelist: str = "kpay"
+    min_per_packet: str = "kpay:10"
+
+
+# === GET /api/thinkpacket/config （必须先于 /{tid} 注册）===
+@router.get("/config")
+async def read_config(_=Depends(get_current_user)):
+    """思考红包独立策略：开关 / 接管钱包 / 单包最低金额。"""
+    async with SessionLocal() as s:
+        st = await get_settings(s)
+    return {
+        "enabled": parse_think_settings(st)["think_filter_enabled"],
+        "wallet_whitelist": st.get("think_wallet_whitelist") or "",
+        "min_per_packet": st.get("think_min_per_packet") or "",
+    }
+
+
+# === PUT /api/thinkpacket/config ===
+@router.put("/config")
+async def write_config(body: ThinkConfig, _=Depends(get_current_user)):
+    """保存后立即热推送到运行中的 grabber，无需重启。"""
+    async with SessionLocal() as s:
+        await update_settings(s, {
+            "think_filter_enabled": "1" if body.enabled else "0",
+            "think_wallet_whitelist": body.wallet_whitelist,
+            "think_min_per_packet": body.min_per_packet,
+        })
+        st = await get_settings(s)
+    runner.hot_reload_settings(**parse_think_settings(st))
+    return {"ok": True, **parse_think_settings(st)}
+
 
 
 # === GET /api/thinkpacket/triggers ===

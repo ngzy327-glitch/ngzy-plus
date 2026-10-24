@@ -11,13 +11,31 @@ const triggers = ref<Trigger[]>([])
 const loading = ref(true)
 const expanded = ref<number | null>(null)
 
+// 思考红包独立策略
+const cfg = ref({ enabled: false, wallet_whitelist: "kpay", min_per_packet: "kpay:10" })
+const saving = ref(false)
+
+async function loadCfg() {
+  try { cfg.value = await thinkpacket.config() }
+  catch (e) { ElMessage.error((e as Error).message) }
+}
+
+async function saveCfg() {
+  saving.value = true
+  try {
+    await thinkpacket.saveConfig(cfg.value)
+    ElMessage.success("已保存，运行中的账号即时生效")
+  } catch (e) { ElMessage.error((e as Error).message) }
+  finally { saving.value = false }
+}
+
 async function load() {
   loading.value = true
   try { triggers.value = await thinkpacket.triggers(100) }
   catch (e) { ElMessage.error((e as Error).message) }
   finally { loading.value = false }
 }
-onMounted(load)
+onMounted(() => { load(); loadCfg() })
 
 function expand(id: number) {
   expanded.value = expanded.value === id ? null : id
@@ -46,6 +64,28 @@ function statusTag(s: string) {
   <el-alert type="info" :closable="false" show-icon class="mb-4">
     <b>工作流:</b> 红包进来 → red captcha claimer 尝试解题 → <b>解不出</b>（单 emoji / 常识题 / 多步验证）→ fasi AI 思考 → 产出 <code>button_index</code> → red 快路径点按钮领取。点 <b>展开</b> 看 AI 完整思考过程。
   </el-alert>
+
+  <el-card class="mb-4" shadow="never">
+    <template #header>
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <b>思考红包独立策略</b>
+        <div style="display:flex;align-items:center;gap:12px">
+          <el-switch v-model="cfg.enabled" active-text="启用" />
+          <el-button type="primary" size="small" :loading="saving" @click="saveCfg">保存</el-button>
+        </div>
+      </div>
+    </template>
+    <el-form label-width="120px" :disabled="!cfg.enabled">
+      <el-form-item label="接管钱包">
+        <el-input v-model="cfg.wallet_whitelist" placeholder="kpay" />
+        <div class="cfg-hint">命中这些钱包的红包<b>完全绕过主屏蔽策略</b>（关键词/币种/金额/钱包黑名单/条件全部不生效），由思考红包独占处理。逗号分隔，小写。</div>
+      </el-form-item>
+      <el-form-item label="单包最低金额">
+        <el-input v-model="cfg.min_per_packet" placeholder="kpay:10" />
+        <div class="cfg-hint">格式 <code>钱包:金额</code>，单个红包 = 总金额 ÷ 份数，低于该值不抢。多个用逗号分隔，如 <code>kpay:10,okpay:5</code>。</div>
+      </el-form-item>
+    </el-form>
+  </el-card>
 
   <el-table :data="triggers" v-loading="loading" stripe>
     <el-table-column label="展开" width="70" align="center">
@@ -89,3 +129,12 @@ function statusTag(s: string) {
     </el-table-column>
   </el-table>
 </template>
+
+<style scoped>
+.cfg-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.6;
+}
+</style>

@@ -164,6 +164,12 @@ class RunConfig:
     filter_skip_conditions: set = None   # 跳过的条件类型 {premium,group,user,turnover,winloss}
     filter_block_wallets: set = None     # 钱包黑名单（识别即拦，屏蔽策略至上）
     filter_block_tokens: set = None      # 币种/代币关键词黑名单（扫描整条消息文本）
+    # —— 思考红包独立策略（fasi 2026-10-24）——
+    # 命中 think_wallet_whitelist 的钱包完全绕过上面的主过滤策略，
+    # 只按「单个红包金额」下限判断：总金额 ÷ 份数 < 门槛 → 跳过。
+    think_filter_enabled: bool = False   # 思考红包独立策略开关
+    think_wallet_whitelist: set = None   # 思考红包接管的钱包（小写，如 kpay）
+    think_min_per_packet: dict = None    # 钱包→单个红包最低金额 {"kpay": 10}
     # —— 钱包白名单（控制台可配、保存即热更新）——
     # 仅影响「识别放行」：白名单内 bot 的 URL/小程序红包按已知钱包处理。
     # 屏蔽策略（block_rules/block_private）、钱包黑名单、币种/份数过滤仍然至上，
@@ -201,6 +207,10 @@ class RunConfig:
             self.filter_block_wallets = set()
         if self.filter_block_tokens is None:
             self.filter_block_tokens = set()
+        if self.think_wallet_whitelist is None:
+            self.think_wallet_whitelist = set()
+        if self.think_min_per_packet is None:
+            self.think_min_per_packet = {}
         if self.wallet_whitelist is None:
             self.wallet_whitelist = set()
         if self.blocked_chat_ids is None:

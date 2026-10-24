@@ -13,6 +13,12 @@ export interface ThinkpacketTrigger {
   created_at: string
 }
 
+export interface ThinkConfig {
+  enabled: boolean
+  wallet_whitelist: string
+  min_per_packet: string
+}
+
 export function thinkpacketApi(http: AxiosInstance) {
   return {
     triggers: (limit = 50, status?: string) =>
@@ -21,5 +27,9 @@ export function thinkpacketApi(http: AxiosInstance) {
       http.get<ThinkpacketTrigger & { buttons_json?: any[] }>(`/thinkpacket/${id}`).then((r) => r.data),
     retry: (id: number) =>
       http.post(`/thinkpacket/${id}/retry`).then((r) => r.data),
+    config: () =>
+      http.get<ThinkConfig>("/thinkpacket/config").then((r) => r.data),
+    saveConfig: (body: ThinkConfig) =>
+      http.put("/thinkpacket/config", body).then((r) => r.data),
   }
 }

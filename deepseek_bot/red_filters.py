@@ -35,6 +35,19 @@ def parse_amount(amount_text: str | None) -> tuple[float | None, str | None]:
     return value, currency
 
 
+def per_packet_amount(value: float | None, count_text: str | None) -> float | None:
+    """总金额 ÷ 份数得到单个红包金额；任一解析不出 → None。"""
+    if value is None:
+        return None
+    try:
+        count = int(str(count_text).strip())
+    except (TypeError, ValueError):
+        return None
+    if count <= 0:
+        return None
+    return value / count
+
+
 def check_filters(rp, text: str, run) -> str | None:
     """按 RunConfig 中的领取策略检查红包。返回跳过原因（中文），None=放行。
 
@@ -42,9 +55,23 @@ def check_filters(rp, text: str, run) -> str | None:
     text: 消息文本（关键词/币种关键词匹配用）
     run:  RunConfig（filter_* 字段）
     """
+    # ── 思考红包独立策略：命中白名单钱包 → 完全绕过下方所有主策略，
+    #    只按「单个红包金额」下限判断（总金额 ÷ 份数），低于门槛才跳过。
+    #    解析不出金额/份数 → 放行（沿用"识别不出不拦"原则）。
+    think_on = bool(getattr(run, "think_filter_enabled", False))
+    think_wallets: set = getattr(run, "think_wallet_whitelist", None) or set()
+    wallet = getattr(rp, "wallet", None)
+    if think_on and wallet and wallet in think_wallets:
+        value, _ = parse_amount(getattr(rp, "amount_text", None))
+        per = per_packet_amount(value, getattr(rp, "total_count", None))
+        limits: dict = getattr(run, "think_min_per_packet", None) or {}
+        limit = limits.get(wallet)
+        if per is not None and limit is not None and per < float(limit):
+            return f"思考红包：单包 {per:g} 低于 {float(limit):g}"
+        return None
+
     # 0) 钱包黑名单：按已识别的钱包直接拦（最稳，不依赖文案/金额解析）
     block_wallets: set = getattr(run, "filter_block_wallets", None) or set()
-    wallet = getattr(rp, "wallet", None)
     if wallet and wallet in block_wallets:
         from deepseek_bot.red_detector import WALLET_LABELS
         return f"钱包 {WALLET_LABELS.get(wallet, wallet)} 在黑名单"

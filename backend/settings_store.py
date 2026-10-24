@@ -23,6 +23,8 @@ SETTING_KEYS = ["vision_api_key", "vision_base_url", "vision_model",
                 "filter_block_wallets", "filter_block_tokens",
                 # 钱包白名单（识别放行；屏蔽策略/过滤仍然至上）
                 "wallet_whitelist",
+                # 思考红包独立策略（命中白名单钱包绕过主过滤，只判单包金额）
+                "think_filter_enabled", "think_wallet_whitelist", "think_min_per_packet",
                 # 屏蔽：私信总开关（群/频道/用户/机器人走 block_rules 表）
                 "block_private"]
 
@@ -100,6 +102,10 @@ def _defaults() -> dict:
         "filter_block_wallets": "",   # 逗号分隔钱包标识 kkpay,dlqb,...
         "filter_block_tokens": "",    # 逗号分隔币种/代币关键词 kkcoin,kk币,...
         "wallet_whitelist": _DEFAULT_WALLET_WHITELIST,  # 钱包白名单（逗号分隔 bot username）
+        # 思考红包独立策略：命中白名单钱包完全绕过主过滤，只判单个红包金额
+        "think_filter_enabled": "0",   # "1" 开
+        "think_wallet_whitelist": "kpay",   # 逗号分隔，小写
+        "think_min_per_packet": "kpay:10",  # 钱包:单包最低金额，逗号分隔
         "block_private": "0",         # 屏蔽所有私信红包（"1" 开）
     }
 
@@ -173,6 +179,39 @@ def parse_wallet_whitelist(s: dict) -> set:
     return {u.strip().lstrip("@").lower()
             for u in (s.get("wallet_whitelist") or "").replace("\n", ",").split(",")
             if u.strip()}
+
+
+def parse_think_settings(s: dict) -> dict:
+    """思考红包独立策略：开关 / 接管钱包白名单 / 单包最低金额。
+
+    think_min_per_packet 格式：``kpay:10,okpay:5``（钱包:单个红包最低金额）。
+    坏数据一律忽略，不影响其余配置生效。"""
+    enabled = (s.get("think_filter_enabled") or "0").strip().lower() in (
+        "1", "true", "on", "yes")
+
+    wallets = {w.strip().lstrip("@").lower()
+               for w in (s.get("think_wallet_whitelist") or "kpay")
+               .replace("\n", ",").split(",") if w.strip()}
+
+    mins: dict[str, float] = {}
+    for part in (s.get("think_min_per_packet") or "").replace("\n", ",").split(","):
+        part = part.strip()
+        if not part or ":" not in part:
+            continue
+        w, _, v = part.partition(":")
+        w = w.strip().lstrip("@").lower()
+        if not w:
+            continue
+        try:
+            mins[w] = float(v.strip())
+        except (TypeError, ValueError):
+            log.warning("think_min_per_packet 项非法，已忽略: %r", part)
+
+    return {
+        "think_filter_enabled": enabled,
+        "think_wallet_whitelist": wallets,
+        "think_min_per_packet": mins,
+    }
 
 
 async def seed_defaults(session):
@@ -433,4 +472,5 @@ async def build_runconfig(session, account) -> RunConfig:
         blocked_sender_ids=blocked_senders,
         block_private=(s.get("block_private") or "0") == "1",
         **parse_filter_settings(s),
+        **parse_think_settings(s),
     )
