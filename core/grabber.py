@@ -18,6 +18,7 @@ from .browser import launch_browser
 from .claimers.base import BLOCKED_KW, ClaimResult, derive_error_reason
 from .claimers.captcha import CaptchaClaimer
 from .claimers.direct import DirectClaimer
+from .claimers.kpay import KpayClaimer
 from .claimers.dm_captcha import DmCaptchaClaimer
 from .claimers.fulilai import FulilaiClaimer
 from .claimers.webapp import WebappClaimer
@@ -151,6 +152,7 @@ class OKPayGrabber:
         self._browser_close = None
         self._direct: DirectClaimer | None = None
         self._captcha: CaptchaClaimer | None = None
+        self._kpay: KpayClaimer | None = None
         self._dm_captcha: DmCaptchaClaimer | None = None
         self._webapp: WebappClaimer | None = None
         self._fulilai: FulilaiClaimer | None = None
@@ -176,6 +178,7 @@ class OKPayGrabber:
         self.client.add_event_handler(self._on_message, events.MessageEdited())
         self._direct = DirectClaimer(self.client)
         self._captcha = CaptchaClaimer(self.client)
+        self._kpay = KpayClaimer(self.client, self.run)
         self._dm_captcha = DmCaptchaClaimer(self.client)
         if self.run.capmonster_key:
             fulilai_cfg = self.run.module_configs.get("fulilai", {})
@@ -805,6 +808,8 @@ class OKPayGrabber:
             elif rp.kind == "captcha":
                 r = await self._captcha.claim(event, msg, rp.captcha_expr, rp.captcha_buttons, tm,
                                               emoji_answer=rp.emoji_answer)
+            elif rp.kind == "kpay":
+                r = await self._kpay.claim(msg.chat_id, msg.id, msg, tm)
             elif rp.kind == "dm_captcha":
                 r = await self._dm_captcha.claim(rp.webapp_bot, rp.start_param, tm)
             elif rp.kind == "fulilai":

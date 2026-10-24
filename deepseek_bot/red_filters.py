@@ -61,11 +61,17 @@ def check_filters(rp, text: str, run) -> str | None:
     think_on = bool(getattr(run, "think_filter_enabled", False))
     think_wallets: set = getattr(run, "think_wallet_whitelist", None) or set()
     wallet = getattr(rp, "wallet", None)
-    if think_on and wallet and wallet in think_wallets:
+    # KPay 红包按 kind 直接归入思考红包（群内红包由用户转发，via_bot 常识别不出钱包名）
+    think_key = None
+    if wallet and wallet in think_wallets:
+        think_key = wallet
+    elif getattr(rp, "kind", "") == "kpay" and "kpay" in think_wallets:
+        think_key = "kpay"
+    if think_on and think_key:
         value, _ = parse_amount(getattr(rp, "amount_text", None))
         per = per_packet_amount(value, getattr(rp, "total_count", None))
         limits: dict = getattr(run, "think_min_per_packet", None) or {}
-        limit = limits.get(wallet)
+        limit = limits.get(think_key)
         if per is not None and limit is not None and per < float(limit):
             return f"思考红包：单包 {per:g} 低于 {float(limit):g}"
         return None

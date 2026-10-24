@@ -39,6 +39,7 @@ _ZERO_WIDTH = "\u200b\u200c\u200d\ufeff\u2060"
 KIND_LABELS: dict[str, str] = {
     "direct": "关键词领取",
     "captcha": "窗口验证码",
+    "kpay": "KPay红包",
     "dm_captcha": "私信验证",
     "webapp": "网页验证",
     "fulilai": "福利来红包",
@@ -798,6 +799,12 @@ def classify(msg, direct_keywords: list[str] | None = None,
     data = find_direct_claim(msg, direct_keywords)
     if data:
         return _wrap(RedPacket("direct", direct_data=data))
+
+    # 1.5) KPay 红包：envelope_verify_<包ID>_oN 六固定槽位 + @kpay 私聊真人验证
+    from .red_claimers.kpay import is_kpay_packet
+    kpay_buttons = is_kpay_packet(msg)
+    if kpay_buttons:
+        return _wrap(RedPacket("kpay", captcha_buttons=kpay_buttons))
 
     # 2) 窗口验证码（群内算式或明文验证码 + callback 选项按钮）
     quiz = find_captcha_quiz(msg, decoded_text)
