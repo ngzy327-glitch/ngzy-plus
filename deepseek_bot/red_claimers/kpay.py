@@ -11,18 +11,23 @@
 未命中映射时按 o0→o5 顺序穷举（点错只提示「答案错误」，不锁号）。
 """
 import asyncio
+import base64
+import io
 import json
 import logging
 import re
 import time
 import unicodedata
 
+import httpx
 from telethon.tl import functions
+from telethon.tl.functions.messages import GetCustomEmojiDocumentsRequest
 from telethon.tl.types import MessageEntityCustomEmoji
 
 from deepseek_bot.red_buttons import btn_text, cb_data, iter_buttons
 from deepseek_bot.red_charset import normalize_operand
-from deepseek_bot.red_emoji import decode_custom_emoji
+from deepseek_bot.red_config import config as app_config
+from deepseek_bot.red_emoji import _download_thumb, decode_custom_emoji
 
 from .base import (
     BLOCKED_KW,
@@ -167,6 +172,159 @@ class KpayClaimer:
                 return list(dict.fromkeys(picked))
         return list(dict.fromkeys(e.document_id for e in ents))
 
+    async def _render_expr_image(self, msg) -> bytes | None:
+        """把表达式行渲染成一张完整的算式图（emoji 图 + 运算符文字）。
+        让视觉模型直接看整道题，比逐个 emoji 识别更有上下文、更准确。"""
+        from PIL import Image, ImageDraw, ImageFont
+
+        raw = getattr(msg, "raw_text", None) or ""
+        line = _expr_line(raw)
+        if not line:
+            return None
+        start = raw.rfind(line)
+        if start < 0:
+            return None
+
+        # UTF-16 偏移 → Python 索引
+        offs: list[int] = []
+        pos = 0
+        for ch in raw:
+            offs.append(pos)
+            pos += 2 if ord(ch) > 0xFFFF else 1
+        idx_of = {p: i for i, p in enumerate(offs)}
+
+        # 找表达式行内的 emoji 及其位置
+        emoji_at_pos: dict[int, int] = {}
+        for e in (getattr(msg, "entities", None) or []):
+            if not isinstance(e, MessageEntityCustomEmoji):
+                continue
+            i = idx_of.get(e.offset)
+            if i is None or i < start or i >= start + len(line):
+                continue
+            emoji_at_pos[i - start] = e.document_id
+        if not emoji_at_pos:
+            return None
+
+        # 下载并渲染所有 emoji
+        doc_ids = list(dict.fromkeys(emoji_at_pos.values()))
+        try:
+            docs = await self.client(GetCustomEmojiDocumentsRequest(document_id=doc_ids))
+        except Exception:
+            return None
+        emoji_imgs: dict[int, Image.Image] = {}
+        for doc in docs:
+            _, _, b = await _download_thumb(self.client, doc)
+            if b:
+                try:
+                    emoji_imgs[doc.id] = Image.open(io.BytesIO(b)).convert("RGBA")
+                except Exception:
+                    pass
+        if not emoji_imgs:
+            return None
+
+        # 拼接元素：emoji 用渲染图，其他字符用文字
+        EMOJI_SIZE = 160
+        PAD = 12
+        try:
+            font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 96)
+        except Exception:
+            font = ImageFont.load_default()
+
+        elements: list[tuple[str, object]] = []
+        i = 0
+        while i < len(line):
+            if i in emoji_at_pos and emoji_at_pos[i] in emoji_imgs:
+                elements.append(("e", emoji_at_pos[i]))
+                i += 1
+            else:
+                j = i
+                while j < len(line) and j not in emoji_at_pos:
+                    j += 1
+                text = line[i:j]
+                if text.strip():
+                    elements.append(("t", text))
+                i = j
+
+        # 计算总宽高
+        total_w = PAD
+        for typ, c in elements:
+            if typ == "e":
+                total_w += EMOJI_SIZE + PAD
+            else:
+                bb = font.getbbox(str(c))
+                total_w += (bb[2] - bb[0]) + PAD
+        canvas = Image.new("RGB", (total_w, EMOJI_SIZE + PAD * 2), (255, 255, 255))
+        draw = ImageDraw.Draw(canvas)
+
+        x = PAD
+        for typ, c in elements:
+            if typ == "e":
+                img = emoji_imgs[c].resize((EMOJI_SIZE, EMOJI_SIZE), Image.LANCZOS)
+                canvas.paste(img, (x, PAD), img)
+                x += EMOJI_SIZE + PAD
+            else:
+                bb = font.getbbox(str(c))
+                y = (EMOJI_SIZE - (bb[3] - bb[1])) // 2 + PAD - bb[1]
+                draw.text((x, y), str(c), fill=(0, 0, 0), font=font)
+                x += (bb[2] - bb[0]) + PAD
+
+        buf = io.BytesIO()
+        canvas.save(buf, format="PNG")
+        return buf.getvalue()
+
+    async def _decode_by_image(self, msg) -> int | None:
+        """整图识别：把算式渲染成图，让视觉模型直接计算答案。
+        5 次投票，≥3 票一致才采纳，否则返回 None（放弃）。"""
+        img_bytes = await self._render_expr_image(msg)
+        if not img_bytes:
+            return None
+        vc = self._vision_cfg() or {}
+        api_key = vc.get("vision_api_key") or app_config.vision_api_key
+        base_url = vc.get("vision_base_url") or app_config.vision_base_url
+        model = vc.get("vision_model") or app_config.vision_model
+        if not api_key:
+            return None
+
+        prompt = ("这是一个数学算式，其中用 emoji 艺术字表示数字。"
+                  "请先辨认每个 emoji 代表的数字，然后计算整个算式的结果。"
+                  "只回答最终的数字结果，不要任何解释或其他文字。")
+        b64 = base64.b64encode(img_bytes).decode()
+
+        async def _one():
+            try:
+                async with httpx.AsyncClient(timeout=20) as http:
+                    resp = await http.post(
+                        f"{base_url}/chat/completions",
+                        headers={"Authorization": f"Bearer {api_key}"},
+                        json={
+                            "model": model, "max_tokens": 30,
+                            "messages": [{"role": "user", "content": [
+                                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                                {"type": "text", "text": prompt},
+                            ]}],
+                        },
+                    )
+                    if resp.status_code == 200:
+                        text = resp.json()["choices"][0]["message"]["content"].strip()
+                        nums = re.findall(r"-?\d+", text)
+                        if nums:
+                            return int(nums[-1])
+            except Exception:
+                pass
+            return None
+
+        results = [r for r in await asyncio.gather(*[_one() for _ in range(5)]) if r is not None]
+        if not results:
+            return None
+        from collections import Counter
+        cnt = Counter(results)
+        best, n = cnt.most_common(1)[0]
+        if n >= 3:
+            log.info(f"🖼️ 整图识别答案: {best}（{dict(cnt)}）")
+            return best
+        log.info(f"🖼️ 整图识别分歧放弃: {dict(cnt)}")
+        return None
+
     async def _decode(self, msg) -> tuple[int | None, list[str]]:
         doc_ids = self._expr_doc_ids(msg)
         dec: dict[int, str] = {}
@@ -175,13 +333,19 @@ class KpayClaimer:
                 self.client, doc_ids, want_digit=True,
                 vision_config=self._vision_cfg(),
             )
-        # 严格：表达式行有任何 emoji 未解码 → 放弃（绝不带未知字符硬算，避免答错）
-        if len(dec) < len(doc_ids):
-            missing = [d for d in doc_ids if d not in dec]
-            log.warning(f"⚠️ {len(missing)} 个 emoji 未解码（doc_ids={missing}），放弃作答")
-            return None, []
-        expr, used = _expr_text(msg, dec)
-        return _solve(expr), used
+        # 逐个 emoji 全部解码成功 → 用逐个识别结果（快）
+        if len(dec) == len(doc_ids):
+            expr, used = _expr_text(msg, dec)
+            return _solve(expr), used
+
+        # 有 emoji 无法确定 → 用整图识别兜底（让 AI 看完整算式）
+        log.info("🖼️ 逐个 emoji 识别有不确定项，切换整图识别...")
+        answer = await self._decode_by_image(msg)
+        if answer is not None:
+            return answer, []
+        # 整图也不行 → 放弃（不点按钮，绝不答错）
+        log.warning("⚠️ @kpay 验证题解码失败（逐个+整图均无法确定），放弃作答")
+        return None, []
 
     # ── 槽位映射持久化 ──
 
