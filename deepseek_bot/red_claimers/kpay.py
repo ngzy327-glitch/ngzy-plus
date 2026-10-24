@@ -100,15 +100,18 @@ def _expr_text(msg, decoded: dict[int, str]) -> tuple[str, list[str]]:
 
 
 def _solve(expr: str) -> int | None:
-    """求解算式，支持多操作数连续运算（如 a+b+c+d+e）。"""
+    """求解算式，支持多操作数连续运算（如 a+b+c+d+e、10-x）。"""
     s = unicodedata.normalize("NFKC", expr).replace(" ", "").replace("−", "-")
     s = s.split("=")[0].rstrip("?")
-    # 提取所有数字和运算符，支持连续加减乘除
-    tokens = re.findall(r"-?\d+|[+\-×xX*÷/]", s)
+    # 数字不带负号（避免 10-2 被解析成 [10, -2] 吞掉减号），开头负号单独处理
+    tokens = re.findall(r"\d+|[+\-×xX*÷/]", s)
     if not tokens:
         return None
-    # 第一个 token 必须是数字
-    if not re.match(r"-?\d+", tokens[0]):
+    # 开头负号："-5+3" → ["-5", "+", "3"]
+    if tokens[0] == "-" and len(tokens) > 1 and tokens[1].isdigit():
+        tokens[0] = "-" + tokens[1]
+        tokens.pop(1)
+    if not tokens or not re.match(r"-?\d+$", tokens[0]):
         return None
     result = int(tokens[0])
     i = 1
@@ -356,8 +359,8 @@ class KpayClaimer:
                     return "wrong"
         return ""
 
-    async def _ensure_unlocked(self, bot=None, max_tries: int = 2) -> bool:
-        """拉最新的待答验证题并作答（仅用 AI 答案，答错不暴力枚举）。"""
+    async def _ensure_unlocked(self, bot=None, max_tries: int = 1) -> bool:
+        """拉最新的待答验证题并作答（仅用 AI 答案，答错不重试——错一次会换题重来）。"""
         if bot is None:
             try:
                 bot = await self.client.get_input_entity(KPAY_BOT)

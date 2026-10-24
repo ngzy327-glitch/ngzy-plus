@@ -60,11 +60,19 @@ async def _ai_identify(thumb_bytes: bytes, want_digit: bool | None = None,
     if not thumb_bytes or not api_key:
         return ""
     if want_digit is True:
-        prompt = "图片上是一个阿拉伯数字（0到9之间）。只回答这一个数字，不要任何其他内容。"
+        prompt = ("这是一个数字贴纸，上面显示一个阿拉伯数字（0 到 9）。"
+                  "数字可能带有描边、发光或彩色装饰效果。"
+                  "如果看到多个数字，只取最左边第一个。"
+                  "如果看起来像字母，请判断它最像哪个数字。"
+                  "只回答一个数字字符，不要任何其他内容。")
     elif want_digit is False:
-        prompt = "图片上是一个英文大写字母（A到Z之间）。只回答这一个字母，不要任何其他内容。"
+        prompt = ("这是 Telegram 动画贴纸的一帧，上面有一个英文大写字母（A 到 Z）。"
+                  "字母可能带有描边、发光或彩色装饰效果，请忽略装饰只识别字母本身。"
+                  "只回答这一个字母，不要任何其他内容。")
     else:
-        prompt = "图片上是什么字母或数字？只回答一个字符。"
+        prompt = ("这是 Telegram 动画贴纸的一帧，上面有一个字母或数字。"
+                  "字符可能带有描边、发光或彩色装饰效果，请忽略装饰只识别字符本身。"
+                  "只回答一个字符，不要任何其他内容。")
 
     img_bytes = _prep_image(thumb_bytes)
     b64 = base64.b64encode(img_bytes).decode()
@@ -90,30 +98,33 @@ async def _ai_identify(thumb_bytes: bytes, want_digit: bool | None = None,
                 if resp.status_code == 200:
                     answer = resp.json()["choices"][0]["message"]["content"].strip().upper()
                     if want_digit is True:
-                        ch = "".join(c for c in answer if c.isdigit())
+                        # 只取第一个数字（贴纸可能显示多个数字，取最左）
+                        digs = "".join(c for c in answer if c.isdigit())
+                        ch = digs[0] if digs else ""
                     elif want_digit is False:
                         ch = "".join(c for c in answer if c.isascii() and c.isalpha())
+                        ch = ch[0] if ch else ""
                     else:
                         ch = "".join(c for c in answer if c.isascii() and c.isalnum())
-                    if ch and len(ch) <= 2:
+                        ch = ch[0] if ch else ""
+                    if ch:
                         return ch
         except Exception as e:
             log.debug(f"AI 识别失败: {e}")
         return ""
 
-    # 3 次识别取多数票
-    results = await asyncio.gather(*[_one_call() for _ in range(3)])
+    # 5 次识别取多数票（≥3 票才算通过，否则返回空表示不确定）
+    results = await asyncio.gather(*[_one_call() for _ in range(5)])
     results = [r for r in results if r]
     if not results:
         return ""
-    # 统计频次
     from collections import Counter
     cnt = Counter(results)
     best, n = cnt.most_common(1)[0]
-    if n >= 2:
+    if n >= 3:
         return best
-    # 3 次都不同，取第一个
-    return results[0]
+    # 票数分散，无法确定，返回空让上层处理
+    return ""
 
 
 def _extract_webm_frame(webm_bytes: bytes, t: float = 0.3) -> bytes | None:
@@ -131,12 +142,41 @@ def _extract_webm_frame(webm_bytes: bytes, t: float = 0.3) -> bytes | None:
     return None
 
 
+def _render_tgs(tgs_bytes: bytes) -> bytes | None:
+    """用 lottie + cairosvg 把 TGS(Lottie) 贴纸渲染成高清 PNG。
+    比 Telegram 缩略图更清晰，AI 识别率更高。"""
+    try:
+        import io
+        from lottie.parsers.tgs import parse_tgs
+        from lottie.exporters.cairo import export_svg
+        import cairosvg
+        anim = parse_tgs(io.BytesIO(tgs_bytes))
+        svg_buf = io.StringIO()
+        export_svg(anim, svg_buf)
+        png = cairosvg.svg2png(bytestring=svg_buf.getvalue().encode("utf-8"),
+                               output_width=512, output_height=512)
+        return png
+    except Exception as e:
+        log.debug(f"TGS 渲染失败: {e}")
+        return None
+
+
 async def _download_thumb(client: TelegramClient, doc) -> tuple[int, str | None, bytes | None]:
     """下载单个缩略图并算 MD5，返回 (doc_id, hash, bytes)。
-    对 WebM 动画贴纸提取中间帧，避免缩略图抓到数字不清晰的帧。"""
+    TGS → lottie 渲染高清 PNG；WebM → 提取帧；其他 → 最大缩略图。"""
     if not doc.thumbs:
         return doc.id, None, None
     mime = getattr(doc, "mime_type", "")
+    # TGS (Lottie) 动画贴纸：渲染高清 PNG
+    if mime == "application/x-tgsticker":
+        try:
+            full = await client.download_media(doc, file=bytes)
+            if full:
+                png = _render_tgs(full)
+                if png:
+                    return doc.id, hashlib.md5(png).hexdigest(), png
+        except Exception as e:
+            log.debug(f"渲染 TGS {doc.id} 失败: {e}")
     # WebM 动画贴纸：下载完整文件 + 提取中间帧
     if mime == "video/webm":
         try:
