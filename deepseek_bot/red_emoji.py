@@ -77,53 +77,62 @@ async def _ai_identify(thumb_bytes: bytes, want_digit: bool | None = None,
     img_bytes = _prep_image(thumb_bytes)
     b64 = base64.b64encode(img_bytes).decode()
 
-    async def _one_call() -> str:
-        try:
-            async with httpx.AsyncClient(timeout=10) as http:
-                resp = await http.post(
-                    f"{base_url}/chat/completions",
-                    headers={"Authorization": f"Bearer {api_key}"},
-                    json={
-                        "model": model,
-                        "max_tokens": 10,
-                        "messages": [{
-                            "role": "user",
-                            "content": [
-                                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
-                                {"type": "text", "text": prompt},
-                            ],
-                        }],
-                    },
-                )
-                if resp.status_code == 200:
-                    answer = resp.json()["choices"][0]["message"]["content"].strip().upper()
-                    if want_digit is True:
-                        # 只取第一个数字（贴纸可能显示多个数字，取最左）
-                        digs = "".join(c for c in answer if c.isdigit())
-                        ch = digs[0] if digs else ""
-                    elif want_digit is False:
-                        ch = "".join(c for c in answer if c.isascii() and c.isalpha())
-                        ch = ch[0] if ch else ""
-                    else:
-                        ch = "".join(c for c in answer if c.isascii() and c.isalnum())
-                        ch = ch[0] if ch else ""
-                    if ch:
-                        return ch
-        except Exception as e:
-            log.debug(f"AI 识别失败: {e}")
-        return ""
+    # 限制并发为 3，避免 10 个并发请求触发 API 限流导致空结果
+    sem = asyncio.Semaphore(3)
 
-    # 5 次识别取多数票（≥3 票才算通过，否则返回空表示不确定）
-    results = await asyncio.gather(*[_one_call() for _ in range(5)])
+    async def _one_call() -> str:
+        async with sem:
+            try:
+                async with httpx.AsyncClient(timeout=15) as http:
+                    resp = await http.post(
+                        f"{base_url}/chat/completions",
+                        headers={"Authorization": f"Bearer {api_key}"},
+                        json={
+                            "model": model,
+                            "max_tokens": 10,
+                            "messages": [{
+                                "role": "user",
+                                "content": [
+                                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                                    {"type": "text", "text": prompt},
+                                ],
+                            }],
+                        },
+                    )
+                    if resp.status_code == 200:
+                        answer = resp.json()["choices"][0]["message"]["content"].strip().upper()
+                        if want_digit is True:
+                            # 只取第一个数字（贴纸可能显示多个数字，取最左）
+                            digs = "".join(c for c in answer if c.isdigit())
+                            ch = digs[0] if digs else ""
+                        elif want_digit is False:
+                            ch = "".join(c for c in answer if c.isascii() and c.isalpha())
+                            ch = ch[0] if ch else ""
+                        else:
+                            ch = "".join(c for c in answer if c.isascii() and c.isalnum())
+                            ch = ch[0] if ch else ""
+                        if ch:
+                            return ch
+                        log.debug(f"AI 回答无有效字符: {answer!r}")
+                    else:
+                        log.debug(f"AI HTTP {resp.status_code}: {resp.text[:80]}")
+            except Exception as e:
+                log.debug(f"AI 识别失败: {e}")
+            return ""
+
+    # 10 次识别：空结果不参与投票，非空结果 ≥6 次且全票一致才采纳，有分歧则放弃
+    # 用户明确要求：私聊验证不能错，错一次所有流程要重新再来
+    results = await asyncio.gather(*[_one_call() for _ in range(10)])
     results = [r for r in results if r]
-    if not results:
-        return ""
+    if len(results) < 6:
+        return ""  # 有效结果不足，不可靠
     from collections import Counter
     cnt = Counter(results)
     best, n = cnt.most_common(1)[0]
-    if n >= 3:
-        return best
-    # 票数分散，无法确定，返回空让上层处理
+    if len(cnt) == 1:
+        return best  # 所有有效结果一致
+    # 有任何分歧 → 不确定，返回空让上层放弃（不点按钮）
+    log.info(f"🤔 emoji 识别分歧放弃: {dict(cnt)}")
     return ""
 
 

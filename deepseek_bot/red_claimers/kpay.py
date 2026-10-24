@@ -175,6 +175,11 @@ class KpayClaimer:
                 self.client, doc_ids, want_digit=True,
                 vision_config=self._vision_cfg(),
             )
+        # 严格：表达式行有任何 emoji 未解码 → 放弃（绝不带未知字符硬算，避免答错）
+        if len(dec) < len(doc_ids):
+            missing = [d for d in doc_ids if d not in dec]
+            log.warning(f"⚠️ {len(missing)} 个 emoji 未解码（doc_ids={missing}），放弃作答")
+            return None, []
         expr, used = _expr_text(msg, dec)
         return _solve(expr), used
 
