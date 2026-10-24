@@ -116,10 +116,38 @@ async def _ai_identify(thumb_bytes: bytes, want_digit: bool | None = None,
     return results[0]
 
 
+def _extract_webm_frame(webm_bytes: bytes, t: float = 0.3) -> bytes | None:
+    """从 WebM 动画贴纸提取指定时间的帧（PNG）。"""
+    try:
+        import subprocess
+        p = subprocess.run(
+            ["ffmpeg", "-i", "pipe:0", "-ss", str(t), "-frames:v", "1",
+             "-f", "image2", "-vcodec", "png", "pipe:1"],
+            input=webm_bytes, capture_output=True, timeout=10)
+        if p.returncode == 0 and p.stdout:
+            return p.stdout
+    except Exception as e:
+        log.debug(f"ffmpeg 提取帧失败: {e}")
+    return None
+
+
 async def _download_thumb(client: TelegramClient, doc) -> tuple[int, str | None, bytes | None]:
-    """下载单个缩略图并算 MD5，返回 (doc_id, hash, bytes)。"""
+    """下载单个缩略图并算 MD5，返回 (doc_id, hash, bytes)。
+    对 WebM 动画贴纸提取中间帧，避免缩略图抓到数字不清晰的帧。"""
     if not doc.thumbs:
         return doc.id, None, None
+    mime = getattr(doc, "mime_type", "")
+    # WebM 动画贴纸：下载完整文件 + 提取中间帧
+    if mime == "video/webm":
+        try:
+            full = await client.download_media(doc, file=bytes)
+            if full:
+                frame = _extract_webm_frame(full, 0.3)
+                if frame:
+                    return doc.id, hashlib.md5(frame).hexdigest(), frame
+        except Exception as e:
+            log.debug(f"下载 WebM {doc.id} 失败: {e}")
+    # TGS/其他：用最大的缩略图
     try:
         thumb = await client.download_media(doc, file=bytes, thumb=-1)
         if thumb:
