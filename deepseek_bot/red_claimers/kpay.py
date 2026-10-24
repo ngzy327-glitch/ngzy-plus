@@ -235,31 +235,51 @@ class KpayClaimer:
                 return None
             await asyncio.sleep(1.0)
 
-    async def _answer_quiz(self, bot, quiz) -> str:
-        """作答一道题。返回 'pass' / 'wrong' / ''（未知）。"""
+    async def _answer_quiz(self, bot, quiz, force_reidentify: bool = False) -> str:
+        """作答一道题。返回 'pass' / 'wrong' / ''（未知）。
+        force_reidentify=True 时忽略缓存，强制重新 AI 识别 emoji。"""
+        if force_reidentify:
+            doc_ids = self._expr_doc_ids(quiz)
+            if doc_ids:
+                from deepseek_bot.red_emoji import reidentify_docs
+                await reidentify_docs(self.client, doc_ids, want_digit=True,
+                                      vision_config=self._vision_cfg())
         answer, chars = await self._decode(quiz)
         if answer is None:
             log.warning(f"⚠️ @kpay 验证题解码失败: {chars}")
             return ""
-        log.info(f"🧮 @kpay 验证题 → {answer}")
 
-        want = str(answer)
-        candidates: list[bytes] = []
+        # 收集所有选项按钮，按 data 后缀索引（o0~o8 → 0~8）
+        slot_buttons: dict[int, bytes] = {}
         for btn in iter_buttons(quiz):
             data = cb_data(btn)
             if not data or not data.startswith(VERIFY_PREFIX):
                 continue
-            label = normalize_operand((btn_text(btn) or "").strip())
-            m = re.match(r"^(-?\d+)", label)
-            if label == want or (m and int(m.group(1)) == answer):
-                candidates.append(data)
-        if not candidates:
-            log.warning(f"⚠️ @kpay 验证题无数字选项匹配答案 {answer}")
+            suffix = data.decode().rsplit("_", 1)[-1]
+            m = re.match(r"^o(\d+)$", suffix)
+            if m:
+                slot_buttons[int(m.group(1))] = data
+        if not slot_buttons:
+            log.warning("⚠️ @kpay 验证题无选项按钮")
+            return ""
+        n_slots = max(slot_buttons) + 1  # 选项数量（通常 9，索引 0~8）
+
+        # 答案映射到选项范围：超出则取模（9 个选项 → 答案 mod 9）
+        final = answer
+        if final >= n_slots or final < 0:
+            final = final % n_slots
+            log.info(f"🧮 @kpay 验证题 → {answer}（超出 0~{n_slots-1}，取模 → {final}）")
+        else:
+            log.info(f"🧮 @kpay 验证题 → {answer}（选项 {final}/{n_slots}）")
+
+        target_data = slot_buttons.get(final)
+        if not target_data:
+            log.warning(f"⚠️ 选项 {final} 不存在，可用: {sorted(slot_buttons)}")
             return ""
 
         try:
             await self.client(functions.messages.GetBotCallbackAnswerRequest(
-                peer=bot, msg_id=quiz.id, data=candidates[0]))
+                peer=bot, msg_id=quiz.id, data=target_data))
         except Exception as e:
             log.debug(f"提交验证答案异常: {e}")
             return ""
@@ -308,14 +328,17 @@ class KpayClaimer:
             if quiz is None:
                 log.info("⏳ 未取到 @kpay 验证题（可能已解锁或题目未刷新）")
                 return False
-            verdict = await self._answer_quiz(bot, quiz)
+            # 第 2 次起强制重新识别 emoji（缓存可能有误）
+            verdict = await self._answer_quiz(bot, quiz, force_reidentify=(attempt > 1))
             if verdict == "pass":
                 log.info("✅ KPay 真人验证已通过")
                 return True
-            if not verdict:
-                log.info("⏳ 验证结果未知（无回执）")
-                return False
-            log.warning(f"❌ KPay 验证题答错（第 {attempt}/{max_tries} 次），等待新题")
+            if verdict == "wrong":
+                log.warning(f"❌ KPay 验证题答错（第 {attempt}/{max_tries} 次），重识别后重试")
+                continue
+            # verdict == ""：无匹配或无回执，也重试
+            log.info(f"⏳ 验证无结果（第 {attempt}/{max_tries} 次），重识别后重试")
+        log.warning("❌ KPay 真人验证多次失败")
         return False
 
     # ── 领取 ──
