@@ -401,24 +401,30 @@ class KpayClaimer:
             target = slot_buttons.get(ans)
             if not target:
                 continue
-            try:
-                res = await self.client(functions.messages.GetBotCallbackAnswerRequest(
-                    peer=bot, msg_id=qid, data=target))
-                cb_text = (getattr(res, "message", None) or "").strip()
-                if any(k in cb_text for k in PASS_KW):
+            # 每个选项最多点 2 次（防止被 bot 忽略导致空回调）
+            for _ in range(2):
+                passed = False
+                try:
+                    res = await self.client(functions.messages.GetBotCallbackAnswerRequest(
+                        peer=bot, msg_id=qid, data=target))
+                    cb_text = (getattr(res, "message", None) or "").strip()
+                    if any(k in cb_text for k in PASS_KW):
+                        passed = True
+                    elif any(k in cb_text for k in ASK_VERIFY_KW):
+                        break  # 明确答错，换下一个选项
+                except Exception as e:
+                    log.debug(f"点击验证选项 {ans} 异常: {e}")
+                if not passed:
+                    try:
+                        cur = await self.client.get_messages(bot, ids=qid)
+                        if cur and any(k in (cur.raw_text or "") for k in PASS_KW):
+                            passed = True
+                    except Exception:
+                        pass
+                if passed:
                     log.info(f"✅ KPay 验证通过（答案 {ans}，AI={'命中' if ans == ai_answer else '枚举'}）")
                     return True
-            except Exception as e:
-                log.debug(f"点击验证选项 {ans} 异常: {e}")
-            # 检查题目是否被编辑为通过
-            try:
-                cur = await self.client.get_messages(bot, ids=qid)
-                if cur and any(k in (cur.raw_text or "") for k in PASS_KW):
-                    log.info(f"✅ KPay 验证通过（答案 {ans}，AI={'命中' if ans == ai_answer else '枚举'}）")
-                    return True
-            except Exception:
-                pass
-            await asyncio.sleep(0.3)
+                await asyncio.sleep(1.8)
 
         log.warning("❌ KPay 验证题 0~8 全部未通过")
         return False
