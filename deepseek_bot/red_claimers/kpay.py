@@ -253,19 +253,24 @@ class KpayClaimer:
                 return None
             await asyncio.sleep(1.0)
 
-    async def _answer_quiz(self, bot, quiz, force_reidentify: bool = False) -> str:
+    async def _answer_quiz(self, bot, quiz, force_reidentify: bool = False,
+                           forced_answer: int | None = None) -> str:
         """作答一道题。返回 'pass' / 'wrong' / ''（未知）。
-        force_reidentify=True 时忽略缓存，强制重新 AI 识别 emoji。"""
-        if force_reidentify:
-            doc_ids = self._expr_doc_ids(quiz)
-            if doc_ids:
-                from deepseek_bot.red_emoji import reidentify_docs
-                await reidentify_docs(self.client, doc_ids, want_digit=True,
-                                      vision_config=self._vision_cfg())
-        answer, chars = await self._decode(quiz)
-        if answer is None:
-            log.warning(f"⚠️ @kpay 验证题解码失败: {chars}")
-            return ""
+        forced_answer 不为 None 时跳过 AI 解码，直接点该选项（暴力枚举用）。"""
+        if forced_answer is not None:
+            answer = forced_answer
+            chars = [str(forced_answer)]
+        else:
+            if force_reidentify:
+                doc_ids = self._expr_doc_ids(quiz)
+                if doc_ids:
+                    from deepseek_bot.red_emoji import reidentify_docs
+                    await reidentify_docs(self.client, doc_ids, want_digit=True,
+                                          vision_config=self._vision_cfg())
+            answer, chars = await self._decode(quiz)
+            if answer is None:
+                log.warning(f"⚠️ @kpay 验证题解码失败: {chars}")
+                return ""
 
         # 收集所有选项按钮，按 data 后缀索引（o0~o8 → 0~8）
         slot_buttons: dict[int, bytes] = {}
@@ -313,7 +318,7 @@ class KpayClaimer:
             return ""
 
         # 点击后快速检查题目消息是否被编辑（通过=✅验证已通过，答错=换题/按钮消失）
-        deadline = time.monotonic() + 4.0
+        deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline:
             await asyncio.sleep(0.8)
             try:
@@ -351,8 +356,9 @@ class KpayClaimer:
                     return "wrong"
         return ""
 
-    async def _ensure_unlocked(self, bot=None, max_tries: int = 5) -> bool:
-        """拉最新的待答验证题并作答（答错自动换新题，最多 5 次）。"""
+    async def _ensure_unlocked(self, bot=None, max_tries: int = 9) -> bool:
+        """拉最新的待答验证题并作答。
+        策略：先试 AI 解码答案，再暴力枚举 0~8（选项固定 9 个，必中）。"""
         if bot is None:
             try:
                 bot = await self.client.get_input_entity(KPAY_BOT)
@@ -360,22 +366,30 @@ class KpayClaimer:
                 log.debug(f"定位 @kpay 失败: {e}")
                 return False
 
-        for attempt in range(1, max_tries + 1):
+        # 第一轮：AI 解码
+        quiz = await self._latest_quiz(bot)
+        if quiz is None:
+            log.info("⏳ 未取到 @kpay 验证题（可能已解锁）")
+            return False
+        verdict = await self._answer_quiz(bot, quiz)
+        if verdict == "pass":
+            log.info("✅ KPay 真人验证已通过（AI 命中）")
+            return True
+
+        # AI 没中 → 暴力枚举 0~8
+        log.info("🔄 AI 未命中，切换暴力枚举 0~8")
+        tried = set()
+        for ans in range(9):
             quiz = await self._latest_quiz(bot)
             if quiz is None:
-                log.info("⏳ 未取到 @kpay 验证题（可能已解锁或题目未刷新）")
+                log.info("⏳ 未取到 @kpay 验证题（可能已解锁）")
                 return False
-            # 第 2 次起强制重新识别 emoji（缓存可能有误）
-            verdict = await self._answer_quiz(bot, quiz, force_reidentify=(attempt > 1))
+            verdict = await self._answer_quiz(bot, quiz, forced_answer=ans)
             if verdict == "pass":
-                log.info("✅ KPay 真人验证已通过")
+                log.info(f"✅ KPay 真人验证已通过（暴力枚举命中 {ans}）")
                 return True
-            if verdict == "wrong":
-                log.warning(f"❌ KPay 验证题答错（第 {attempt}/{max_tries} 次），重识别后重试")
-                continue
-            # verdict == ""：无匹配或无回执，也重试
-            log.info(f"⏳ 验证无结果（第 {attempt}/{max_tries} 次），重识别后重试")
-        log.warning("❌ KPay 真人验证多次失败")
+            log.info(f"❌ 暴力枚举 {ans} 未中，换下一题")
+        log.warning("❌ KPay 真人验证枚举失败（0~8 全部未中）")
         return False
 
     # ── 领取 ──
