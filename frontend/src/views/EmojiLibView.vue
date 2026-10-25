@@ -19,14 +19,14 @@ const list = ref<EmojiItem[]>([])
 const loading = ref(true)
 const submitting = ref(false)
 
-// A 框：会员 emoji 的 doc_id（每行一个）
-// B 框：对应的字符（每行一个）
+// A 框：会员 emoji 的 doc_id（用空格或换行分隔）
+// B 框：对应的字符（用空格或换行分隔）
 const boxA = ref("")
 const boxB = ref("")
 
 const pairs = computed(() => {
-  const aLines = boxA.value.split("\n").map((s) => s.trim()).filter((s) => s)
-  const bLines = boxB.value.split("\n").map((s) => s.trim()).filter((s) => s)
+  const aLines = boxA.value.split(/[\s]+/).map((s) => s.trim()).filter((s) => s)
+  const bLines = boxB.value.split(/[\s]+/).map((s) => s.trim()).filter((s) => s)
   const n = Math.min(aLines.length, bLines.length)
   const out: Array<{ doc_id: number; character: string; ok: boolean }> = []
   for (let i = 0; i < n; i++) {
@@ -95,7 +95,7 @@ onMounted(load)
         <div class="card-title">
           <el-icon><Plus /></el-icon>
           <span>添加映射</span>
-          <span class="hint">A 框填会员 emoji 的 doc_id，B 框填对应字符，按行一一对应</span>
+          <span class="hint">A 框填会员 emoji 的 doc_id，B 框填对应字符，按顺序一一对应（空格或换行分隔）</span>
         </div>
       </template>
 
@@ -106,7 +106,7 @@ onMounted(load)
             v-model="boxA"
             type="textarea"
             :rows="10"
-            placeholder="每行一个 doc_id&#10;例如：&#10;6152014286098009010&#10;6150197523521734773"
+            placeholder="用空格或换行分隔&#10;例如：&#10;6152014286098009010 6150197523521734773"
           />
         </div>
         <div class="box-arrow">=</div>
@@ -116,7 +116,7 @@ onMounted(load)
             v-model="boxB"
             type="textarea"
             :rows="10"
-            placeholder="每行一个字符（字母或数字）&#10;例如：&#10;0&#10;2"
+            placeholder="用空格或换行分隔&#10;例如：&#10;0 2"
           />
         </div>
       </div>
