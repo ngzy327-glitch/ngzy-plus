@@ -78,6 +78,12 @@ export const router = createRouter({
           component: () => import("@/views/ThinkpacketView.vue"),
         },
         {
+          path: "emoji-lib",
+          name: "emoji-lib",
+          meta: { title: "Emoji 映射库" },
+          component: () => import("@/views/EmojiLibView.vue"),
+        },
+        {
           path: "users",
           name: "users",
           meta: { title: "用户管理", admin: true },

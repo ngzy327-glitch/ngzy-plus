@@ -250,6 +250,14 @@ export const api = {
       .then((r) => r.data),
   deleteUser: (id: number) =>
     http.delete<{ ok: boolean }>(`/auth/users/${id}`).then((r) => r.data),
+  listEmojiManual: () =>
+    http.get<Array<{ doc_id: number; character: string; native_emoji: string | null; note: string | null; source: string; created_at: string; updated_at: string }>>(
+      "/emoji/manual"
+    ).then((r) => r.data),
+  importEmojiManual: (items: Array<{ doc_id: number; character: string; native_emoji?: string | null; note?: string | null }>) =>
+    http.post<{ imported: number }>("/emoji/manual", { items }).then((r) => r.data),
+  deleteEmojiManual: (doc_id: number) =>
+    http.delete<{ deleted: number }>(`/emoji/manual/${doc_id}`).then((r) => r.data),
 }
 
 

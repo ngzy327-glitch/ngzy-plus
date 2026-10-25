@@ -4,6 +4,7 @@ import { useRoute, useRouter } from "vue-router"
 import {
   ChatLineSquare,
   CircleClose,
+  Collection,
   DataLine,
   Expand,
   Fold,
@@ -68,6 +69,7 @@ const NAV = [
   { index: "/settings", label: "系统配置", icon: Setting, adminOnly: true },
   // { index: "/fingerprint", label: "指纹状态", icon: Connection },  // 暂时移出
   { index: "/thinkpacket", label: "思考红包", icon: ChatDotRound },
+  { index: "/emoji-lib", label: "Emoji 映射库", icon: Collection },
 ]
 
 const visibleNav = computed(() =>
