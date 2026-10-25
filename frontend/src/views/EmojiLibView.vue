@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue"
-import { Delete, Plus, Refresh } from "@element-plus/icons-vue"
+import { Delete, Plus, Refresh, Download } from "@element-plus/icons-vue"
 
 import { api } from "@/api"
 import PageHeader from "@/components/PageHeader.vue"
@@ -15,12 +15,74 @@ interface EmojiItem {
   updated_at: string
 }
 
+interface SetEmoji {
+  doc_id: number
+  alt: string
+  thumb_b64: string
+  character: string
+}
+
 const list = ref<EmojiItem[]>([])
 const loading = ref(true)
 const submitting = ref(false)
 
-// A 框：会员 emoji 的 doc_id（用空格或换行分隔）
-// B 框：对应的字符（用空格或换行分隔）
+// ── 方式一：从 emoji 包链接导入 ──
+const setUrl = ref("")
+const setLoading = ref(false)
+const setEmojis = ref<SetEmoji[]>([])
+
+async function fetchSet() {
+  if (!setUrl.value.trim()) {
+    ElMessage.warning("请输入 emoji 包链接或名称")
+    return
+  }
+  setLoading.value = true
+  try {
+    const data = await api.fetchEmojiSet(setUrl.value.trim())
+    setEmojis.value = data.map((d) => ({ ...d, character: d.alt || "" }))
+    if (!setEmojis.value.length) {
+      ElMessage.warning("该 emoji 包为空或未找到")
+    } else {
+      ElMessage.success(`已拉取 ${setEmojis.value.length} 个 emoji，请在右侧填入对应字符`)
+    }
+  } catch (e) {
+    ElMessage.error("拉取失败：" + (e as Error).message)
+  } finally {
+    setLoading.value = false
+  }
+}
+
+const setFilledCount = computed(() =>
+  setEmojis.value.filter((e) => e.character.trim()).length
+)
+
+async function submitSet() {
+  const items = setEmojis.value
+    .filter((e) => e.character.trim())
+    .map((e) => ({
+      doc_id: e.doc_id,
+      character: e.character.trim(),
+      native_emoji: e.alt || null,
+    }))
+  if (!items.length) {
+    ElMessage.warning("请先在 emoji 右侧填入对应字符")
+    return
+  }
+  submitting.value = true
+  try {
+    const res = await api.importEmojiManual(items)
+    ElMessage.success(`已导入 ${res.imported} 条映射`)
+    setEmojis.value = []
+    setUrl.value = ""
+    await load()
+  } catch (e) {
+    ElMessage.error("导入失败：" + (e as Error).message)
+  } finally {
+    submitting.value = false
+  }
+}
+
+// ── 方式二：A/B 框手动输入 ──
 const boxA = ref("")
 const boxB = ref("")
 
@@ -39,18 +101,7 @@ const pairs = computed(() => {
 
 const validCount = computed(() => pairs.value.filter((p) => p.ok).length)
 
-async function load() {
-  loading.value = true
-  try {
-    list.value = await api.listEmojiManual()
-  } catch (e) {
-    ElMessage.error("加载映射库失败：" + (e as Error).message)
-  } finally {
-    loading.value = false
-  }
-}
-
-async function submit() {
+async function submitManual() {
   const items = pairs.value.filter((p) => p.ok)
   if (!items.length) {
     ElMessage.warning("请先在 A/B 框填入有效的 doc_id 和字符")
@@ -72,6 +123,17 @@ async function submit() {
   }
 }
 
+async function load() {
+  loading.value = true
+  try {
+    list.value = await api.listEmojiManual()
+  } catch (e) {
+    ElMessage.error("加载映射库失败：" + (e as Error).message)
+  } finally {
+    loading.value = false
+  }
+}
+
 async function remove(docId: number) {
   try {
     await api.deleteEmojiManual(docId)
@@ -89,13 +151,66 @@ onMounted(load)
   <div class="emoji-lib">
     <PageHeader title="Emoji 映射库" desc="会员符号 doc_id → 字符。解码时优先命中此库，不走 AI。" />
 
-    <!-- 输入区：A 框 + B 框 -->
+    <!-- 方式一：从 emoji 包链接导入 -->
+    <el-card class="card-set" shadow="never">
+      <template #header>
+        <div class="card-title">
+          <el-icon><Download /></el-icon>
+          <span>从 emoji 包导入（推荐）</span>
+          <span class="hint">粘贴 t.me/addemoji/XXX 链接，拉取所有 emoji 后填入对应字符</span>
+        </div>
+      </template>
+
+      <div class="set-input">
+        <el-input
+          v-model="setUrl"
+          placeholder="例如：https://t.me/addemoji/FlowersFontEmoji 或 FlowersFontEmoji"
+          clearable
+          @keyup.enter="fetchSet"
+        />
+        <el-button type="primary" :icon="Download" :loading="setLoading" @click="fetchSet">
+          拉取
+        </el-button>
+      </div>
+
+      <div v-if="setEmojis.length" class="set-grid">
+        <div v-for="em in setEmojis" :key="em.doc_id" class="emoji-card">
+          <div class="emoji-thumb">
+            <img
+              v-if="em.thumb_b64"
+              :src="`data:image/png;base64,${em.thumb_b64}`"
+              alt="emoji"
+            />
+            <span v-else class="alt-fallback">{{ em.alt || "?" }}</span>
+          </div>
+          <div class="emoji-meta">
+            <div class="emoji-alt" :title="em.alt">{{ em.alt || "—" }}</div>
+            <div class="emoji-doc">{{ em.doc_id }}</div>
+          </div>
+          <el-input
+            v-model="em.character"
+            class="char-input"
+            placeholder="字符"
+            size="small"
+            maxlength="4"
+          />
+        </div>
+      </div>
+
+      <div v-if="setEmojis.length" class="actions">
+        <el-button type="primary" :icon="Plus" :loading="submitting" @click="submitSet">
+          导入已填字符的 {{ setFilledCount }} 个
+        </el-button>
+      </div>
+    </el-card>
+
+    <!-- 方式二：A/B 框手动输入 -->
     <el-card class="card-import" shadow="never">
       <template #header>
         <div class="card-title">
           <el-icon><Plus /></el-icon>
-          <span>添加映射</span>
-          <span class="hint">A 框填会员 emoji 的 doc_id，B 框填对应字符，按顺序一一对应（空格或换行分隔）</span>
+          <span>手动输入 doc_id</span>
+          <span class="hint">A 框填 doc_id，B 框填字符，按顺序一一对应（空格或换行分隔）</span>
         </div>
       </template>
 
@@ -105,8 +220,8 @@ onMounted(load)
           <el-input
             v-model="boxA"
             type="textarea"
-            :rows="10"
-            placeholder="用空格或换行分隔&#10;例如：&#10;6152014286098009010 6150197523521734773"
+            :rows="6"
+            placeholder="用空格或换行分隔&#10;例如：6152014286098009010 6150197523521734773"
           />
         </div>
         <div class="box-arrow">=</div>
@@ -115,8 +230,8 @@ onMounted(load)
           <el-input
             v-model="boxB"
             type="textarea"
-            :rows="10"
-            placeholder="用空格或换行分隔&#10;例如：&#10;0 2"
+            :rows="6"
+            placeholder="用空格或换行分隔&#10;例如：0 2"
           />
         </div>
       </div>
@@ -136,7 +251,7 @@ onMounted(load)
       </div>
 
       <div class="actions">
-        <el-button type="primary" :icon="Plus" :loading="submitting" @click="submit">
+        <el-button type="primary" :icon="Plus" :loading="submitting" @click="submitManual">
           添加到库
         </el-button>
       </div>
@@ -196,6 +311,72 @@ onMounted(load)
   font-weight: 400;
   color: var(--el-text-color-secondary);
   margin-left: 8px;
+}
+
+.set-input {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.set-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 12px;
+  max-height: 520px;
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.emoji-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 8px;
+  border: 2px solid #000;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.emoji-thumb {
+  width: 64px;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.emoji-thumb img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.alt-fallback {
+  font-size: 32px;
+}
+
+.emoji-meta {
+  text-align: center;
+  width: 100%;
+}
+
+.emoji-alt {
+  font-size: 14px;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.emoji-doc {
+  font-size: 10px;
+  color: var(--el-text-color-secondary);
+  font-family: monospace;
+  word-break: break-all;
+}
+
+.char-input {
+  width: 100%;
 }
 
 .boxes {

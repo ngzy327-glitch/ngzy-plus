@@ -183,3 +183,15 @@ class EmojiManualOut(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class EmojiSetFetch(BaseModel):
+    """从 emoji 包链接拉取所有 custom emoji。"""
+    short_name: str  # 来自 t.me/addemoji/<short_name>
+
+
+class EmojiSetItem(BaseModel):
+    """emoji 包中的单个 custom emoji。"""
+    doc_id: int
+    alt: str  # 原生 emoji（如 💦）
+    thumb_b64: str  # 缩略图 base64（方便前端展示）

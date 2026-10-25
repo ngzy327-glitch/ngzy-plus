@@ -258,6 +258,10 @@ export const api = {
     http.post<{ imported: number }>("/emoji/manual", { items }).then((r) => r.data),
   deleteEmojiManual: (doc_id: number) =>
     http.delete<{ deleted: number }>(`/emoji/manual/${doc_id}`).then((r) => r.data),
+  fetchEmojiSet: (short_name: string) =>
+    http.post<Array<{ doc_id: number; alt: string; thumb_b64: string }>>(
+      "/emoji/set", { short_name }
+    ).then((r) => r.data),
 }
 
 
