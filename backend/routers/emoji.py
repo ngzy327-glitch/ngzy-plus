@@ -119,7 +119,8 @@ async def fetch_emoji_set(body: EmojiSetFetch,
     try:
         await client.connect()
         result = await client(GetStickerSetRequest(
-            stickerset=InputStickerSetShortName(short_name=short_name)
+            stickerset=InputStickerSetShortName(short_name=short_name),
+            hash=0,
         ))
     except Exception as e:
         raise HTTPException(502, f"拉取 emoji 包失败：{e}")
