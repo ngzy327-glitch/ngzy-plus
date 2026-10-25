@@ -158,3 +158,28 @@ class BlockRuleOut(BaseModel):
 
 class BlockPrivateUpdate(BaseModel):
     enabled: bool
+
+
+class EmojiManualItem(BaseModel):
+    """单条手动映射：会员符号 doc_id → 字符。"""
+    doc_id: int
+    character: str
+    native_emoji: str | None = None
+    note: str | None = None
+
+
+class EmojiManualImport(BaseModel):
+    """批量导入手动映射。"""
+    items: list[EmojiManualItem]
+
+
+class EmojiManualOut(BaseModel):
+    doc_id: int
+    character: str
+    native_emoji: str | None = None
+    note: str | None = None
+    source: str
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}

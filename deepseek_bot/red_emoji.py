@@ -274,10 +274,43 @@ async def decode_custom_emoji(client: TelegramClient, doc_ids: list[int],
     result: dict[int, str] = {}
     missing: list[int] = []
 
+    # 0) 手动映射库优先（用户校准的 doc_id → 字符，绝对准确，不走 AI）
+    manual_keys = [f"emoji:manual:{d}" for d in doc_ids]
+    manual_vals = await cache.mget(manual_keys)
+    manual_miss: list[int] = []
+    for did, val in zip(doc_ids, manual_vals):
+        if val:
+            result[did] = val
+        else:
+            manual_miss.append(did)
+    if manual_miss:
+        # PG 兜底查手动映射
+        from backend.db import SessionLocal
+        from backend.models import EmojiManualMapping
+        from sqlalchemy import select
+        try:
+            async with SessionLocal() as s:
+                rows = (await s.execute(
+                    select(EmojiManualMapping).where(
+                        EmojiManualMapping.doc_id.in_(manual_miss))
+                )).scalars().all()
+                backfill: dict[str, str] = {}
+                for r in rows:
+                    result[r.doc_id] = r.character
+                    backfill[f"emoji:manual:{r.doc_id}"] = r.character
+                if backfill:
+                    await cache.mset(backfill)
+        except Exception:
+            pass
+    # 手动映射命中的不再走后续流程
+    remaining = [d for d in doc_ids if d not in result]
+    if not remaining:
+        return result
+
     # 1) doc 快路径 MGET（一次 Redis 往返取全部 doc_id 缓存）
-    doc_keys = [f"emoji:doc:{d}" for d in doc_ids]
+    doc_keys = [f"emoji:doc:{d}" for d in remaining]
     cached_vals = await cache.mget(doc_keys)
-    for did, val in zip(doc_ids, cached_vals):
+    for did, val in zip(remaining, cached_vals):
         if val:
             result[did] = val
         else:

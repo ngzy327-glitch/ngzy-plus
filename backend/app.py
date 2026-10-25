@@ -18,7 +18,7 @@ from core.config import config
 from .auth import get_current_user, hash_password, make_token, seed_admin_user, verify_password
 from .db import SessionLocal, get_session, init_db
 from .models import Account, User
-from .routers import accounts, blocklist, groups, modules, overview, records, settings, webapp_logs, fingerprint, thinkpacket
+from .routers import accounts, blocklist, emoji, groups, modules, overview, records, settings, webapp_logs, fingerprint, thinkpacket
 from .runner import runner
 from .settings_store import seed_defaults
 
@@ -102,6 +102,7 @@ app.include_router(blocklist.router)
 app.include_router(overview.router)
 app.include_router(fingerprint.router)
 app.include_router(thinkpacket.router)
+app.include_router(emoji.router)
 
 
 _ERR_MAP = {

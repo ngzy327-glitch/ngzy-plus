@@ -99,6 +99,27 @@ class EmojiMapping(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
+class EmojiManualMapping(Base):
+    """手动校准的 Custom Emoji 映射库（以 doc_id 为主键，用户喂入）。
+
+    用户提供「会员符号 doc_id → 字母/数字」的准确映射，解码时优先命中此表，
+    不再依赖 AI 识别，从根本上避免认错。键必须是 custom emoji 的 document_id
+    （会员符号），而非原生 Unicode emoji，因为同一原生符号在不同 emoji 包中
+    可能映射到不同字符。
+    """
+    __tablename__ = "emoji_manual_mappings"
+
+    doc_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    character: Mapped[str] = mapped_column(String(4))
+    native_emoji: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    note: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    source: Mapped[str] = mapped_column(String(32), default="manual")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
 class ChatFilter(Base):
     """群组过滤规则（白名单/黑名单）。已废弃，保留兼容旧数据。"""
     __tablename__ = "chat_filters"
