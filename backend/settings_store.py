@@ -110,7 +110,8 @@ def _defaults() -> dict:
         "think_wallet_whitelist": "kpay",   # 逗号分隔，小写
         "think_min_per_packet": "kpay:10",  # 钱包:单包最低金额，逗号分隔
         # 答题库：每行 `问题关键词=答案1/答案2`，命中直接用答案匹配按钮文字（不走 AI）
-        "captcha_qa_bank": "南宫频道官方用户名=NG99/ng99",
+        "captcha_qa_bank": ("频道官方用户名=NG99/ng99\n"
+                            "合集机器人用户名=heji/HEJI/Heji"),
         "block_private": "0",         # 屏蔽所有私信红包（"1" 开）
     }
 
