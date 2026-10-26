@@ -17,6 +17,7 @@ export interface ThinkConfig {
   enabled: boolean
   wallet_whitelist: string
   min_per_packet: string
+  qa_bank: string
 }
 
 export function thinkpacketApi(http: AxiosInstance) {

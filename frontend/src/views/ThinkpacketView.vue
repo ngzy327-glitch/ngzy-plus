@@ -12,7 +12,7 @@ const loading = ref(true)
 const expanded = ref<number | null>(null)
 
 // 思考红包独立策略
-const cfg = ref({ enabled: false, wallet_whitelist: "kpay", min_per_packet: "kpay:10" })
+const cfg = ref({ enabled: false, wallet_whitelist: "kpay", min_per_packet: "kpay:10", qa_bank: "" })
 const saving = ref(false)
 
 async function loadCfg() {
@@ -83,6 +83,17 @@ function statusTag(s: string) {
       <el-form-item label="单包最低金额">
         <el-input v-model="cfg.min_per_packet" placeholder="kpay:10" />
         <div class="cfg-hint">格式 <code>钱包:金额</code>，单个红包 = 总金额 ÷ 份数，低于该值不抢。多个用逗号分隔，如 <code>kpay:10,okpay:5</code>。</div>
+      </el-form-item>
+      <el-form-item label="答题库">
+        <el-input
+          v-model="cfg.qa_bank"
+          type="textarea"
+          :rows="6"
+          placeholder="南宫频道官方用户名=NG99/ng99"
+        />
+        <div class="cfg-hint">
+          每行一条 <code>问题关键词=答案1/答案2</code>。红包问题里包含该关键词时，直接用答案去匹配按钮文字（忽略大小写/空格/@/括号），<b>命中即点、秒级完成、不调 AI</b>。新增条目直接追加一行即可。
+        </div>
       </el-form-item>
     </el-form>
   </el-card>

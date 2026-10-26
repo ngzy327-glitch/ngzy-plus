@@ -170,6 +170,10 @@ class RunConfig:
     think_filter_enabled: bool = False   # 思考红包独立策略开关
     think_wallet_whitelist: set = None   # 思考红包接管的钱包（小写，如 kpay）
     think_min_per_packet: dict = None    # 钱包→单个红包最低金额 {"kpay": 10}
+    # —— 答题库（captcha 题库，控制台可配、保存即热更新）——
+    # {问题关键词: [答案...]}：红包问题包含关键词 → 直接用答案匹配按钮文字，
+    # 命中即点，秒级完成，完全不调 AI。
+    qa_bank: dict = None
     # —— 钱包白名单（控制台可配、保存即热更新）——
     # 仅影响「识别放行」：白名单内 bot 的 URL/小程序红包按已知钱包处理。
     # 屏蔽策略（block_rules/block_private）、钱包黑名单、币种/份数过滤仍然至上，
@@ -211,6 +215,8 @@ class RunConfig:
             self.think_wallet_whitelist = set()
         if self.think_min_per_packet is None:
             self.think_min_per_packet = {}
+        if self.qa_bank is None:
+            self.qa_bank = {}
         if self.wallet_whitelist is None:
             self.wallet_whitelist = set()
         if self.blocked_chat_ids is None:

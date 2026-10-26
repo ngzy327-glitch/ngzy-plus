@@ -9,7 +9,7 @@ from ..auth import get_current_user
 from ..db import SessionLocal
 from ..models import Account, ThinkpacketTrigger
 from ..runner import runner
-from ..settings_store import (get_settings, parse_think_settings,
+from ..settings_store import (get_settings, parse_qa_bank, parse_think_settings,
                               update_settings)
 
 log = logging.getLogger("backend.thinkpacket")
@@ -20,18 +20,20 @@ class ThinkConfig(BaseModel):
     enabled: bool
     wallet_whitelist: str = "kpay"
     min_per_packet: str = "kpay:10"
+    qa_bank: str = ""
 
 
 # === GET /api/thinkpacket/config （必须先于 /{tid} 注册）===
 @router.get("/config")
 async def read_config(_=Depends(get_current_user)):
-    """思考红包独立策略：开关 / 接管钱包 / 单包最低金额。"""
+    """思考红包独立策略：开关 / 接管钱包 / 单包最低金额 / 答题库。"""
     async with SessionLocal() as s:
         st = await get_settings(s)
     return {
         "enabled": parse_think_settings(st)["think_filter_enabled"],
         "wallet_whitelist": st.get("think_wallet_whitelist") or "",
         "min_per_packet": st.get("think_min_per_packet") or "",
+        "qa_bank": st.get("captcha_qa_bank") or "",
     }
 
 
@@ -44,9 +46,11 @@ async def write_config(body: ThinkConfig, _=Depends(get_current_user)):
             "think_filter_enabled": "1" if body.enabled else "0",
             "think_wallet_whitelist": body.wallet_whitelist,
             "think_min_per_packet": body.min_per_packet,
+            "captcha_qa_bank": body.qa_bank,
         })
         st = await get_settings(s)
-    runner.hot_reload_settings(**parse_think_settings(st))
+    runner.hot_reload_settings(**parse_think_settings(st),
+                              qa_bank=parse_qa_bank(st))
     return {"ok": True, **parse_think_settings(st)}
 
 

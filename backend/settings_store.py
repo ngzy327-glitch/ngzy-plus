@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import re
 
 from sqlalchemy import select
 
@@ -25,6 +26,8 @@ SETTING_KEYS = ["vision_api_key", "vision_base_url", "vision_model",
                 "wallet_whitelist",
                 # 思考红包独立策略（命中白名单钱包绕过主过滤，只判单包金额）
                 "think_filter_enabled", "think_wallet_whitelist", "think_min_per_packet",
+                # 答题库（captcha 题库：问题关键词=答案，命中直接点按钮，不走 AI）
+                "captcha_qa_bank",
                 # 屏蔽：私信总开关（群/频道/用户/机器人走 block_rules 表）
                 "block_private"]
 
@@ -106,6 +109,8 @@ def _defaults() -> dict:
         "think_filter_enabled": "0",   # "1" 开
         "think_wallet_whitelist": "kpay",   # 逗号分隔，小写
         "think_min_per_packet": "kpay:10",  # 钱包:单包最低金额，逗号分隔
+        # 答题库：每行 `问题关键词=答案1/答案2`，命中直接用答案匹配按钮文字（不走 AI）
+        "captcha_qa_bank": "南宫频道官方用户名=NG99/ng99",
         "block_private": "0",         # 屏蔽所有私信红包（"1" 开）
     }
 
@@ -212,6 +217,24 @@ def parse_think_settings(s: dict) -> dict:
         "think_wallet_whitelist": wallets,
         "think_min_per_packet": mins,
     }
+
+
+def parse_qa_bank(s: dict) -> dict[str, list[str]]:
+    """答题库：每行 ``问题关键词=答案1/答案2`` → {关键词: [答案...]}。
+
+    命中逻辑在 deepseek_bot.red_dispatcher：红包问题文本包含关键词时，
+    直接用答案去匹配按钮文字（忽略大小写/空格/装饰符），不走 AI。坏行忽略。"""
+    bank: dict[str, list[str]] = {}
+    for line in (s.get("captcha_qa_bank") or "").replace("\r", "").split("\n"):
+        line = line.strip()
+        if not line or "=" not in line:
+            continue
+        q, _, a = line.partition("=")
+        q = q.strip()
+        answers = [x.strip() for x in re.split(r"[/、,，|]", a) if x.strip()]
+        if q and answers:
+            bank[q] = answers
+    return bank
 
 
 async def seed_defaults(session):
@@ -473,4 +496,5 @@ async def build_runconfig(session, account) -> RunConfig:
         block_private=(s.get("block_private") or "0") == "1",
         **parse_filter_settings(s),
         **parse_think_settings(s),
+        qa_bank=parse_qa_bank(s),
     )
