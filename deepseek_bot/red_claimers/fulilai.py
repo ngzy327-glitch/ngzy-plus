@@ -35,6 +35,20 @@ BOT_ID_STR = "5495837487"
 # CapMonster Cloud（https://dash.capmonster.cloud）JSON API
 CAPMONSTER_API = "https://api.capmonster.cloud"
 
+# ── 打码服务商（均为 createTask/getTaskResult JSON 协议）──
+# CapMonster 已不支持 hCaptcha（实测 ERROR_TASK_NOT_SUPPORTED），故支持多服务商切换：
+# 密钥属于哪家由 getBalance 自动识别，也可在模块配置里用 provider 指定。
+PROVIDERS = {
+    "capmonster": {"api": "https://api.capmonster.cloud",
+                   "types": ["HCaptchaTaskProxyless"]},
+    "capsolver": {"api": "https://api.capsolver.com",
+                  "types": ["HCaptchaTaskProxyLess", "HCaptchaTaskProxyless"]},
+    "yescaptcha": {"api": "https://api.yescaptcha.com",
+                   "types": ["HCaptchaTaskProxyless", "HCaptchaTaskProxyLess"]},
+    "2captcha": {"api": "https://api.2captcha.com",
+                 "types": ["HCaptchaTaskProxyless", "HCaptchaTaskProxyLess"]},
+}
+
 TOKEN_TTL = 115
 POLL_INTERVAL = 5
 MAX_SOLVE_WAIT = 300
@@ -56,9 +70,13 @@ class HCaptchaTokenPool:
     """后台 CapMonster 解题，维持 N 个有效 token 满额循环：
     启动即并发解 N 个；被取走/过期几个，下一轮（3s）立即补几个。"""
 
-    def __init__(self, api_key: str, pool_size: int = 1):
+    def __init__(self, api_key: str, pool_size: int = 1, provider: str = ""):
         self.api_key = api_key
         self.pool_size = max(1, pool_size)
+        self.provider = (provider or "").strip().lower()
+        self._api: str | None = None      # 识别出的服务商 API 根地址
+        self._task_type: str | None = None  # 该服务商可用的 hCaptcha 任务类型
+        self._unsupported = False         # 服务商不支持 hCaptcha（不再重试）
         self._tokens: deque[_CachedToken] = deque()
         self._solving = 0
         self._total_solved = 0
@@ -96,6 +114,8 @@ class HCaptchaTokenPool:
     async def solve_on_demand(self) -> str | None:
         """按需打码：池关闭或为空时，临时解一个 token（不入池）。
         红包抢的是速度，不能因为池关了就放弃。"""
+        if self._unsupported:
+            return None
         if not self._http or self._http.is_closed:
             self._http = httpx.AsyncClient(timeout=30)
         try:
@@ -118,6 +138,10 @@ class HCaptchaTokenPool:
     async def _fill_loop(self):
         """满额循环：缺多少补多少（并发提交），消耗/过期后 3s 内回到满池。"""
         while self._running:
+            if self._unsupported:
+                self._running = False
+                log.warning("⛔ 当前打码服务商不支持 hCaptcha，已停止打码池（换支持 hCaptcha 的 key 后重启即可）")
+                break
             self._purge()
             need = self.pool_size - len(self._tokens) - self._solving
             for _ in range(need):
@@ -141,29 +165,62 @@ class HCaptchaTokenPool:
         finally:
             self._solving -= 1
 
-    async def _do_solve(self) -> str | None:
-        # CapMonster Cloud: createTask（HCaptchaTaskProxyless 免代理）
-        r = await self._http.post(f"{CAPMONSTER_API}/createTask", json={
-            "clientKey": self.api_key,
-            "task": {
-                "type": "HCaptchaTaskProxyless",
-                "websiteURL": HCAPTCHA_PAGE,
-                "websiteKey": HCAPTCHA_SITEKEY,
-            },
-        })
-        resp = r.json()
-        if resp.get("errorId") != 0:
+    async def _ensure_api(self):
+        """确定服务商 API 根地址：优先用配置里的 provider，否则用 getBalance 自动识别。"""
+        if self._api:
+            return
+        names = [self.provider] if self.provider in PROVIDERS else list(PROVIDERS)
+        for name in names:
+            api = PROVIDERS[name]["api"]
+            try:
+                r = await self._http.post(f"{api}/getBalance", json={"clientKey": self.api_key})
+                if r.json().get("errorId") == 0:
+                    self._api = api
+                    self.provider = name
+                    log.info(f"打码服务商识别为 {name}（{api}）")
+                    return
+            except Exception:
+                continue
+        # 都没识别出来 → 按配置或默认 capmonster 继续（后续会明确报错）
+        self.provider = self.provider or "capmonster"
+        self._api = PROVIDERS.get(self.provider, PROVIDERS["capmonster"])["api"]
+
+    async def _create_task(self) -> int | None:
+        """建打码任务，自动试出该服务商可用的 hCaptcha 任务类型；不支持则标记停池。"""
+        await self._ensure_api()
+        types = ([self._task_type] if self._task_type
+                 else PROVIDERS.get(self.provider, PROVIDERS["capmonster"])["types"])
+        for t in types:
+            r = await self._http.post(f"{self._api}/createTask", json={
+                "clientKey": self.api_key,
+                "task": {"type": t, "websiteURL": HCAPTCHA_PAGE, "websiteKey": HCAPTCHA_SITEKEY},
+            })
+            resp = r.json()
+            if resp.get("errorId") == 0:
+                self._task_type = t
+                return resp["taskId"]
+            code = resp.get("errorCode")
+            if code == "ERROR_TASK_NOT_SUPPORTED":
+                continue
             log.warning(f"提交打码失败: {resp.get('errorDescription', resp)}")
             return None
+        self._unsupported = True
+        log.warning(f"⛔ 打码服务商 {self.provider} 不支持 hCaptcha（{HCAPTCHA_SITEKEY}）；"
+                    f"请换 YesCaptcha / Capsolver / 2Captcha 的 key")
+        return None
 
-        task_id = resp["taskId"]
+    async def _do_solve(self) -> str | None:
+        # createTask（各服务商协议一致）
+        task_id = await self._create_task()
+        if task_id is None:
+            return None
         t0 = time.time()
-        log.debug(f"已提交打码任务 #{task_id}")
+        log.debug(f"已提交打码任务 #{task_id}（{self.provider}/{self._task_type}）")
 
         last_log = t0
         while time.time() - t0 < MAX_SOLVE_WAIT:
             await asyncio.sleep(POLL_INTERVAL)
-            r = await self._http.post(f"{CAPMONSTER_API}/getTaskResult", json={
+            r = await self._http.post(f"{self._api}/getTaskResult", json={
                 "clientKey": self.api_key,
                 "taskId": task_id,
             })
@@ -187,12 +244,17 @@ class HCaptchaTokenPool:
 _pool: HCaptchaTokenPool | None = None
 
 
-def get_pool(api_key: str, pool_size: int = 1) -> HCaptchaTokenPool:
+def get_pool(api_key: str, pool_size: int = 1, provider: str = "") -> HCaptchaTokenPool:
     global _pool
     if _pool is None:
-        _pool = HCaptchaTokenPool(api_key, pool_size=pool_size)
+        _pool = HCaptchaTokenPool(api_key, pool_size=pool_size, provider=provider)
     else:
         _pool.pool_size = max(1, pool_size)
+        if provider:
+            _pool.provider = provider.strip().lower()
+            _pool._api = None          # 换服务商后重新识别
+            _pool._task_type = None
+            _pool._unsupported = False
     return _pool
 
 
@@ -231,9 +293,9 @@ def pool_resize(size: int):
 # ── 领取器 ──
 
 class FulilaiClaimer:
-    def __init__(self, client, capmonster_key: str, pool_size: int = 1):
+    def __init__(self, client, capmonster_key: str, pool_size: int = 1, provider: str = ""):
         self.client = client
-        self.pool = get_pool(capmonster_key, pool_size=pool_size)
+        self.pool = get_pool(capmonster_key, pool_size=pool_size, provider=provider)
 
     async def start(self):
         await self.pool.start()

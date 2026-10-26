@@ -62,8 +62,11 @@ MODULE_CONFIG_FIELDS: dict[str, list[dict]] = {
                  "示例见仓库 README 或 vision_providers.json.example。留空则用单厂商配置。"},
     ],
     "fulilai": [
-        {"key": "capmonster_key", "label": "CapMonster API Key", "type": "password",
-         "hint": "福利来红包 hCaptcha 打码服务密钥（capmonster.cloud），不填则模块不生效"},
+        {"key": "capmonster_key", "label": "打码服务 API Key", "type": "password",
+         "hint": "福利来红包 hCaptcha 打码密钥。CapMonster 已不支持 hCaptcha，"
+                 "请用 YesCaptcha / Capsolver / 2Captcha 的 key（不填则模块不生效）"},
+        {"key": "provider", "label": "打码服务商", "type": "text",
+         "hint": "yescaptcha / capsolver / 2captcha / capmonster，留空自动按 key 识别"},
         {"key": "pool_size", "label": "候选 Token 数量", "type": "text",
          "hint": "后台维持的 hCaptcha token 数量（默认 1，越多响应越快但越费钱）"},
         {"key": "pool_enabled", "label": "打码池开关", "type": "switch",

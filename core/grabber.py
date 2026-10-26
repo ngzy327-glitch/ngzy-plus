@@ -166,7 +166,9 @@ class OKPayGrabber:
             fulilai_cfg = self.run.module_configs.get("fulilai", {})
             pool_size = max(1, int(fulilai_cfg.get("pool_size") or "1"))
             pool_enabled = fulilai_cfg.get("pool_enabled", "1") != "0"
-            self._fulilai = FulilaiClaimer(self.client, self.run.capmonster_key, pool_size=pool_size)
+            provider = fulilai_cfg.get("provider") or ""
+            self._fulilai = FulilaiClaimer(self.client, self.run.capmonster_key,
+                                           pool_size=pool_size, provider=provider)
             if pool_enabled:
                 asyncio.create_task(self._fulilai.start())
 
