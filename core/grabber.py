@@ -115,27 +115,9 @@ class OKPayGrabber:
         if self.run.proxy and not proxy:
             log.warning(f"代理格式无法解析，将直连: {self.run.proxy}")
 
-        # fasi 指纹增强：从 RunConfig.device_json 构建 Telethon device 参数
-        device_kw: dict = {}
-        if getattr(self.run, "fingerprint_enabled", False) and self.run.device_json:
-            import json as _json
-            d = self.run.device_json
-            if isinstance(d, str):
-                try: d = _json.loads(d)
-                except: d = {}
-            for key in ("device_model", "system_version", "app_version",
-                        "lang_code", "system_lang_code"):
-                val = d.get(key) if isinstance(d, dict) else None
-                if val:
-                    device_kw[key] = val
-            log.info(f"📱 启用自定义设备指纹: {device_kw.get('device_model','?')} / {device_kw.get('system_version','?')}")
-        else:
-            log.info("📱 使用 Telethon 默认设备指纹")
-
         self.client = TelegramClient(
             StringSession(self.run.session), self.run.api_id, self.run.api_hash,
-            proxy=proxy,
-            **device_kw)
+            proxy=proxy)
         # FloodWait 自动退避阈值（秒）：Telethon 内部碰到 FloodWait 会 sleep 到这个值
         # 设 15s 是因为大阈值（60/120s）会静默卡死整个事件循环
         self.client.flood_sleep_threshold = 15

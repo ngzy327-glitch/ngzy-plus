@@ -180,10 +180,6 @@ class RunConfig:
     # 白名单无法突破——见 grabber._blocked 与 filters.check_filters 的执行顺序。
     wallet_whitelist: set = None         # bot username 集合（小写、不带@）
     # —— 屏蔽规则 + 代理（backend blocklist / 账号代理，保存即热更新）——
-    # === fasi 指纹增强 (2026-10-23) ===
-    device_json: dict | None = None       # {"device_model":"iPhone 15 Pro",...}
-    fingerprint_enabled: bool = False     # False=默认指纹, True=自定义
-    web_profile: str | None = None        # webapp claimer 浏览器 profile
     ai_enabled: bool = True               # 该账号是否启用 AI 路径
     proxy: str | None = None             # 账号代理 socks5://user:pass@host:port（None=直连）
     blocked_chat_ids: set = None         # 屏蔽的群/频道 chat_id

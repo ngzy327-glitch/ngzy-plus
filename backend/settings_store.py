@@ -488,10 +488,6 @@ async def build_runconfig(session, account) -> RunConfig:
             "fulilai": fulilai_cfg,
         },
         proxy=getattr(account, "proxy", None) or None,
-        # fasi 指纹增强 (2026-10-23)
-        device_json=getattr(account, "device_json", None),
-        fingerprint_enabled=getattr(account, "fingerprint_enabled", False),
-        web_profile=getattr(account, "web_profile", None),
         ai_enabled=getattr(account, "ai_enabled", True),
         blocked_chat_ids=blocked_chats,
         blocked_sender_ids=blocked_senders,

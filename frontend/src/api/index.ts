@@ -2,7 +2,6 @@
 import axios, { AxiosError } from "axios"
 
 import { clearAuth, getToken, setToken, setUser, type WebUser } from "@/lib/auth"
-import { fingerprintApi } from "./fingerprint"
 import { thinkpacketApi } from "./thinkpacket"
 
 import type {
@@ -265,5 +264,4 @@ export const api = {
 }
 
 
-export const fingerprint = fingerprintApi(http)
 export const thinkpacket = thinkpacketApi(http)

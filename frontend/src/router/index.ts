@@ -66,12 +66,6 @@ export const router = createRouter({
           component: () => import("@/views/SettingsView.vue"),
         },
         {
-          path: "fingerprint",
-          name: "fingerprint",
-          meta: { title: "指纹状态" },
-          component: () => import("@/views/FingerprintView.vue"),
-        },
-        {
           path: "thinkpacket",
           name: "thinkpacket",
           meta: { title: "思考红包" },

@@ -46,10 +46,6 @@ class Account(Base):
     claim_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     # 账号代理（socks5://user:pass@host:port），空=直连
     proxy: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    # === fasi 指纹增强字段 (2026-10-23) ===
-    device_json: Mapped[dict | None] = mapped_column("device_json", __import__("sqlalchemy").JSON, nullable=True)
-    fingerprint_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
-    web_profile: Mapped[str | None] = mapped_column(String(64), nullable=True)
     ai_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     # Telegram 头像缩略图（data:image/jpeg;base64,...），登录/启动时同步
     avatar_b64: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -245,24 +241,4 @@ class ThinkpacketTrigger(Base):
     ai_decision: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="pending")
     result_msg: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
-class FingerprintLog(Base):
-    """每个账号的红包领取日志（含指纹/代理/路径等）。"""
-    __tablename__ = "fingerprint_logs"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    account_id: Mapped[int | None] = mapped_column(
-        ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True)
-    chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    chat_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    wallet: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    amount: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    ok: Mapped[bool] = mapped_column(Boolean, default=False)
-    result_msg: Mapped[str | None] = mapped_column(Text, nullable=True)
-    path: Mapped[str | None] = mapped_column(String(8), nullable=True)  # FAST / AI
-    fingerprint_used: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    proxy_used: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

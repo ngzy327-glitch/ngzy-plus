@@ -20,9 +20,6 @@ class AccountOut(BaseModel):
     has_session: bool = False
     groups_count: int = 0
     proxy: str | None = None
-    device_json: dict | None = None
-    fingerprint_enabled: bool = False
-    web_profile: str | None = None
     ai_enabled: bool = True
     avatar_url: str | None = None    # 头像端点 URL（懒加载，404=无头像）
     uptime_s: float | None = None    # 本次运行时长（秒），未运行=None
