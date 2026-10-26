@@ -111,7 +111,8 @@ def _defaults() -> dict:
         "think_min_per_packet": "kpay:10",  # 钱包:单包最低金额，逗号分隔
         # 答题库：每行 `问题关键词=答案1/答案2`，命中直接用答案匹配按钮文字（不走 AI）
         "captcha_qa_bank": ("频道官方用户名=NG99/ng99\n"
-                            "合集机器人用户名=heji/HEJI/Heji"),
+                            "合集机器人用户名=heji/nn28\n"
+                            "电子=nn88/ng66/ngyx_bot"),
         "block_private": "0",         # 屏蔽所有私信红包（"1" 开）
     }
 
