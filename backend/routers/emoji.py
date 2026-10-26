@@ -4,10 +4,12 @@
 不再依赖 AI 识别。
 """
 import base64
+import io
+import logging
 import re
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import delete, select
+from sqlalchemy import case, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import TelegramClient
 from telethon.sessions import StringSession
@@ -27,6 +29,21 @@ from core.crypto import decrypt_session
 from deepseek_bot import red_cache as cache
 
 router = APIRouter(prefix="/api/emoji", tags=["emoji"])
+log = logging.getLogger(__name__)
+
+
+def _to_png_b64(raw: bytes) -> str:
+    """统一转成 PNG 再 base64，前端可直接 data:image/png 渲染。"""
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(raw)).convert("RGBA")
+        bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
+        bg.alpha_composite(im)
+        buf = io.BytesIO()
+        bg.convert("RGB").save(buf, format="PNG")
+        return base64.b64encode(buf.getvalue()).decode()
+    except Exception:
+        return base64.b64encode(raw).decode()
 
 
 def _parse_short_name(raw: str) -> str:
@@ -107,41 +124,63 @@ async def fetch_emoji_set(body: EmojiSetFetch,
     if not short_name:
         raise HTTPException(400, "请提供 emoji 包名称或链接")
 
-    # 取一个已登录账号的 session
+    # 取一个「已登录」账号的 session（优先 running / authorized，避免挑到未登录账号）
     account = (await s.execute(
-        select(Account).where(Account.session_string.isnot(None)).limit(1)
+        select(Account)
+        .where(Account.session_string.isnot(None))
+        .order_by(
+            case((Account.status == "running", 0),
+                 (Account.status == "authorized", 1), else_=2),
+            Account.id,
+        )
+        .limit(1)
     )).scalar_one_or_none()
     if not account:
         raise HTTPException(500, "没有可用的已登录账号")
 
-    session = decrypt_session(account.session_string)
+    try:
+        session = decrypt_session(account.session_string)
+    except Exception as e:
+        log.exception("解密账号 session 失败")
+        raise HTTPException(500, f"账号 session 解密失败：{e}")
+
     client = TelegramClient(StringSession(session), config.api_id, config.api_hash)
+    items: list[EmojiSetItem] = []
     try:
         await client.connect()
-        result = await client(GetStickerSetRequest(
-            stickerset=InputStickerSetShortName(short_name=short_name),
-            hash=0,
-        ))
     except Exception as e:
-        raise HTTPException(502, f"拉取 emoji 包失败：{e}")
-    finally:
-        await client.disconnect()
+        log.exception("Telegram 连接失败")
+        raise HTTPException(502, f"Telegram 连接失败：{e}")
 
-    docs = result.documents if hasattr(result, "documents") else []
-    items: list[EmojiSetItem] = []
-    for doc in docs:
-        alt = ""
-        for attr in getattr(doc, "attributes", []) or []:
-            if isinstance(attr, (DocumentAttributeSticker, DocumentAttributeCustomEmoji)):
-                alt = getattr(attr, "alt", "") or alt
-        # 下载缩略图
-        thumb_b64 = ""
+    try:
         try:
-            thumb = await client.download_media(doc, file=bytes, thumb=-1)
-            if thumb:
-                thumb_b64 = base64.b64encode(thumb).decode()
+            result = await client(GetStickerSetRequest(
+                stickerset=InputStickerSetShortName(short_name=short_name),
+                hash=0,
+            ))
+        except Exception as e:
+            log.exception(f"拉取 emoji 包 {short_name} 失败")
+            raise HTTPException(502, f"拉取 emoji 包失败：{e}")
+
+        docs = result.documents if hasattr(result, "documents") else []
+        for doc in docs:
+            alt = ""
+            for attr in getattr(doc, "attributes", []) or []:
+                if isinstance(attr, (DocumentAttributeSticker, DocumentAttributeCustomEmoji)):
+                    alt = getattr(attr, "alt", "") or alt
+            thumb_b64 = ""
+            try:
+                thumb = await client.download_media(doc, file=bytes, thumb=-1)
+                if thumb:
+                    thumb_b64 = _to_png_b64(thumb)
+            except Exception as e:
+                log.debug(f"下载 {doc.id} 缩略图失败: {e}")
+            items.append(EmojiSetItem(doc_id=doc.id, alt=alt, thumb_b64=thumb_b64))
+    finally:
+        try:
+            await client.disconnect()
         except Exception:
             pass
-        items.append(EmojiSetItem(doc_id=doc.id, alt=alt, thumb_b64=thumb_b64))
 
+    log.info(f"emoji 包 {short_name} 拉取成功，共 {len(items)} 个")
     return items
