@@ -314,10 +314,14 @@ class FulilaiClaimer:
             url=f"https://t.me/{BOT_USERNAME}/wallet", platform="android",
             start_param=start_param,
         ))
-        frag = urlparse(wv.url).fragment
+        wv_url = getattr(wv, "url", "") or ""
+        # 未解锁防护：返回的不是 wallet 页面（无 tgWebAppData 或 URL 异常），
+        # 说明红包未解锁、bot 把 WebView 重定向到了解锁流程；立即放弃，
+        # 不继续调打码/领取接口，避免反复触发 bot 私聊解锁被官方风控。
+        frag = urlparse(wv_url).fragment
         init_data = parse_qs(frag).get("tgWebAppData", [None])[0]
         if not init_data:
-            log.warning("获取 init_data 失败")
+            log.warning(f"获取 init_data 失败（可能红包未解锁），wv_url={wv_url[:120]}")
             return ClaimResult(False, retryable=False)
         tm["init_data"] = time.time()
 

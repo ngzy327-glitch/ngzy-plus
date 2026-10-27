@@ -220,19 +220,32 @@ def detect_state(msg) -> str:
     """红包当前状态：exhausted（已领完）| locked（未解锁）| claimable（可领）。
 
     注意「已解锁」是解锁完成的正向表述（如「已解锁，立即领取」），不能因
-    含「解锁」二字误判为未解锁——先剔除「已解锁」再做子串匹配。"""
+    含「解锁」二字误判为未解锁——先剔除「已解锁」再做子串匹配。
+
+    锁判定覆盖三层（任一命中即 locked）：
+    1. 消息正文含明确未解锁提示（「未解锁/请先解锁/前往解锁/需要解锁/去解锁」）
+    2. 任意按钮（callback/url/webview）文字含「解锁/锁定」（剔除「已解锁」后）
+    3. callback data 含锁标记（mhblock/unlock/locked_redpacket 等）
+
+    第 2 点覆盖所有按钮类型：福利来(fllqb)等钱包的未解锁红包可能只有 URL
+    按钮，文字含「解锁」，若只查 callback 会漏掉，导致误领后跳转 bot 私聊
+    解锁、被官方风控。"""
     raw = _raw(msg)
     if _EXHAUSTED_RE.search(raw):
         return "exhausted"
+    # 正文明确未解锁提示（剔除「已解锁」后匹配，避免「已解锁」被当成未解锁）
+    raw_wo_unlocked = raw.replace("已解锁", "")
+    if any(kw in raw_wo_unlocked for kw in
+           ("未解锁", "请先解锁", "前往解锁", "需要解锁", "去解锁")):
+        return "locked"
     for row in _rows(msg):
         for btn in row.buttons:
-            if btn_type(btn) != "callback":
-                continue
             label = clean(btn_text(btn))
             # 剔除正向表述「已解锁」后，剩下的「解锁/锁定」才是真锁按钮
             label_wo_unlocked = label.replace("已解锁", "")
             if "解锁" in label_wo_unlocked or "锁定" in label_wo_unlocked:
                 return "locked"
+            # callback data 锁标记（mhblock/unlock/locked_redpacket 等）
             data = _cb_data_str(btn)
             if data and any(mk in data for mk in _LOCK_DATA_MARKERS):
                 return "locked"
@@ -668,11 +681,31 @@ def find_fulilai(msg) -> tuple[str, str] | None:
     URL 格式有两代：
     - 旧: ...startapp=botId=xxx_page=captcha_hash=<hex>     → id_key='hash'
     - 新: ...startapp=botId=xxx_page=captcha_dataId=<digits> → id_key='dataId'
-    返回 (startapp_raw, packet_id) 供 claimer 用。"""
+    返回 (startapp_raw, packet_id) 供 claimer 用。
+
+    未解锁防护（避免误领后跳转 bot 私聊解锁被风控）：
+    1. URL 按钮文字含「解锁」（剔除「已解锁」后）或「锁定」→ 跳过
+    2. URL 参数含 unlock/locked 标记 → 跳过
+    3. 消息正文含「未解锁/请先解锁/前往解锁」等 → 跳过"""
+    raw = _raw(msg)
+    raw_wo_unlocked = raw.replace("已解锁", "")
+    body_locked = any(kw in raw_wo_unlocked for kw in
+                      ("未解锁", "请先解锁", "前往解锁", "需要解锁", "去解锁"))
     for row in _rows(msg):
         for btn in row.buttons:
             url = btn_url(btn)
             if not url or "fllqb" not in url or "startapp=" not in url:
+                continue
+            # 未解锁红包：按钮文字含「解锁」→ 跳过（等解锁编辑事件）
+            label = clean(btn_text(btn))
+            if "解锁" in label.replace("已解锁", "") or "锁定" in label:
+                continue
+            # 正文含未解锁提示 → 跳过
+            if body_locked:
+                continue
+            # URL 里带 unlock/locked 标记的也跳过
+            low = url.lower()
+            if "unlock" in low or "locked" in low:
                 continue
             # 提取 startapp= 后面的整串参数
             m_sa = re.search(r"startapp=([^&\s]+)", url)
