@@ -12,7 +12,8 @@ import re
 import time
 from collections import deque
 
-from telethon import TelegramClient, events
+from telethon import TelegramClient, events, functions, types
+from telethon.errors import FloodWaitError
 from telethon.sessions import StringSession
 
 from .browser import launch_browser
@@ -38,6 +39,24 @@ from .vision.solver import CaptchaSolver
 # 金额特征：数字 + 常见币种/单位，bot 活动页一般没有
 _REDPACKET_AMOUNT_RE = re.compile(r"\d+[\s,]*\s*(USDT|USDC|TRX|CNY|BTC|ETH|SOL|BNB|DOGE|USDT|U|元|份|倍|币|GB|流量)", re.I)
 _REDPACKET_SHARE_RE = re.compile(r"\d+\s*/\s*\d+")  # 100/200 份 形式
+
+
+class _PollEvent:
+    """合成事件：让轮询到的消息复用 _handle_message 的全链路判定。
+
+    非成员账号收不到 NewMessage 推送，只能靠 getHistory 轮询；拿到的 Message
+    没有 Event 包装，这里补最小接口（.message / .chat / get_input_chat）。"""
+
+    __slots__ = ("message", "chat", "is_private", "chat_id")
+
+    def __init__(self, message, chat):
+        self.message = message
+        self.chat = chat
+        self.chat_id = getattr(message, "chat_id", None) or getattr(chat, "id", None)
+        self.is_private = False
+
+    async def get_input_chat(self):
+        return self.chat
 
 
 def _text_has_redpacket_feature(text: str, _direct_keywords) -> bool:
@@ -243,6 +262,9 @@ class OKPayGrabber:
 
         # 耗时操作放后面，不阻塞红包监听
         asyncio.create_task(self._async_init())
+        # 游牧群轮询（未加入的公开群收不到推送，只能主动拉）
+        if self.run.poll_groups:
+            asyncio.create_task(self._poll_loop())
 
         await self.client.run_until_disconnected()
 
@@ -321,6 +343,70 @@ class OKPayGrabber:
         """实时扫描当前账号的群组/频道列表（供 Web 端汇总）。"""
         await self._list_groups()
         return self.groups
+
+    # ---- 游牧群轮询（未加入的公开群）----
+    _POLL_LIMIT = 10
+
+    async def _poll_loop(self):
+        """轮询配置的公开群：非成员收不到 NewMessage 推送，只能主动拉历史。
+
+        用 getHistory 拿最近 N 条，比对 msg_id 增量为新消息，再交给
+        _handle_message 走与推送完全相同的检测/领取链路。"""
+        specs = [dict(s) for s in (self.run.poll_groups or []) if s.get("username")]
+        if not specs:
+            return
+        log.info("👀 游牧群轮询启动: " + ", ".join(
+            f"{s['username']}({s['interval']}s)" for s in specs))
+        last: dict[str, int] = {s["username"]: 0 for s in specs}
+        next_ts: dict[str, float] = {s["username"]: 0.0 for s in specs}
+        ents: dict[str, object] = {}
+        while True:
+            now = time.time()
+            for spec in specs:
+                name = spec["username"]
+                if now < next_ts.get(name, 0.0):
+                    continue
+                next_ts[name] = time.time() + spec["interval"]
+                try:
+                    await self._poll_once(spec, last, ents)
+                except FloodWaitError as e:
+                    wait = min(int(getattr(e, "seconds", 10) or 10), 120)
+                    log.warning(f"⏳ 游牧群 {name} 被限流，暂停 {wait}s")
+                    next_ts[name] = time.time() + wait
+                except Exception as e:
+                    log.debug(f"游牧群 {name} 轮询失败: {e}")
+            await asyncio.sleep(1.0)
+
+    async def _poll_once(self, spec, last, ents):
+        name = spec["username"]
+        ent = ents.get(name)
+        if ent is None:
+            res = await self.client(
+                functions.contacts.ResolveUsernameRequest(username=name))
+            chats = [c for c in (res.chats or []) if getattr(c, "title", None)]
+            if not chats:
+                log.debug(f"游牧群 {name} 解析失败（可能不是公开群）")
+                return
+            ent = chats[0]
+            ents[name] = ent
+        hist = await self.client(functions.messages.GetHistoryRequest(
+            peer=ent, offset_id=0, offset_date=None, add_offset=0,
+            limit=self._POLL_LIMIT, max_id=0, min_id=0, hash=0))
+        msgs = [m for m in (hist.messages or []) if isinstance(m, types.Message)]
+        if not msgs:
+            return
+        base = last.get(name, 0)
+        if base == 0:
+            # 首次只记基线，不回补历史红包（避免启动瞬间冲一堆过期红包）
+            last[name] = max(m.id for m in msgs)
+            log.info(f"👀 游牧群 {name} 基线 msg_id={last[name]}")
+            return
+        fresh = sorted((m for m in msgs if m.id > base), key=lambda m: m.id)
+        if not fresh:
+            return
+        last[name] = max(m.id for m in fresh)
+        for m in fresh:
+            await self._handle_message(_PollEvent(m, ent))
 
     # ---- 调度 ----
     def _chat_allowed(self, chat_id: int) -> bool:

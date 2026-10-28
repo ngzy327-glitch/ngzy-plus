@@ -1,5 +1,6 @@
 import asyncio
 import os
+import sys
 
 from sqlalchemy import text
 from telethon import TelegramClient, functions, types
@@ -8,8 +9,9 @@ from telethon.sessions import StringSession
 from backend.db import SessionLocal
 from core.crypto import decrypt_session
 
-LINK_USER = "dwgq"
-MSG_ID = 856
+LINK_USER = os.environ.get("PROBE_GROUP", "dwgq")
+MSG_ID = int(os.environ.get("PROBE_MSG", "856"))
+ACCOUNT_ID = int(os.environ.get("PROBE_ACC", "1"))
 
 
 async def main():
@@ -18,10 +20,14 @@ async def main():
             await s.execute(
                 text(
                     "select id, name, session_string from accounts "
-                    "where enabled and session_string is not null order by id limit 1"
-                )
+                    "where id = :aid and session_string is not null"
+                ),
+                {"aid": ACCOUNT_ID},
             )
         ).first()
+    if row is None:
+        print("账号不存在或无 session")
+        return
     print("使用账号:", row[0], row[1])
 
     client = TelegramClient(

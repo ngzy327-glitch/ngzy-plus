@@ -28,6 +28,9 @@ const blockTokens = ref("")
 // —— 钱包白名单（识别放行；屏蔽策略/过滤仍然至上）——
 const walletWhitelist = ref("")
 
+// —— 游牧群轮询（不加入群也能抢的公开群）——
+const pollGroups = ref("")
+
 const CURRENCY_SUGGESTIONS = ["USDT", "CNY", "KKCOIN", "WLCOIN", "JIBA", "TRX"]
 // 钱包黑名单可选项（与 core/detector.py WALLET_LABELS 对齐）
 const WALLET_OPTIONS = [
@@ -51,6 +54,7 @@ const loading = ref(true)
 const saving = ref(false)
 const savingFilters = ref(false)
 const savingWhitelist = ref(false)
+const savingPoll = ref(false)
 
 function applySettings(s: Settings) {
   form.max_attempts = s.max_attempts || "4"
@@ -74,6 +78,7 @@ function applySettings(s: Settings) {
     .filter(Boolean)
   blockTokens.value = s.filter_block_tokens || ""
   walletWhitelist.value = s.wallet_whitelist || ""
+  pollGroups.value = s.poll_groups || ""
 
   minRules.value = []
   if (s.filter_min_amounts) {
@@ -188,6 +193,19 @@ async function saveWhitelist() {
   }
 }
 
+async function savePollGroups() {
+  savingPoll.value = true
+  try {
+    const payload: Partial<Settings> = { poll_groups: pollGroups.value.trim() }
+    applySettings(await api.updateSettings(payload))
+    ElMessage.success("游牧群轮询已保存，重启对应账号监听后生效")
+  } catch (e) {
+    ElMessage.error("保存失败：" + (e as Error).message)
+  } finally {
+    savingPoll.value = false
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -249,6 +267,40 @@ onMounted(load)
         <div class="form-footer">
           <el-button type="primary" :loading="savingWhitelist" @click="saveWhitelist">
             保存钱包白名单
+          </el-button>
+        </div>
+      </el-form>
+    </el-card>
+
+    <el-card shadow="never">
+      <template #header>
+        <div class="card-title">游牧群轮询</div>
+        <div class="card-desc">
+          未加入的公开群收不到推送，用轮询主动拉取新消息。实测这类群即使不是成员，
+          <b>也能点红包按钮领取</b>（是否放行由对方红包 bot 决定）。保存后需重启对应账号监听才生效。
+        </div>
+      </template>
+
+      <el-skeleton v-if="loading" :rows="4" animated />
+
+      <el-form v-else label-position="top" class="settings-form">
+        <el-form-item label="轮询群（每行：群,账号ID,间隔秒）">
+          <el-input
+            v-model="pollGroups"
+            type="textarea"
+            :rows="5"
+            placeholder="dwgq,1,4&#10;https://t.me/xxx,1+2,5"
+          />
+          <div class="hint">
+            群可填用户名或 t.me 链接；账号 ID 见「账号管理」，多个用 <code>+</code> 连接；
+            间隔默认 4 秒（1.5~30）。<b>不建议全账号轮询同一群</b>，会被 Telegram 限流（FloodWait）。
+            账号 ID 留空时默认交给 id 最小的启用账号。
+          </div>
+        </el-form-item>
+
+        <div class="form-footer">
+          <el-button type="primary" :loading="savingPoll" @click="savePollGroups">
+            保存轮询配置
           </el-button>
         </div>
       </el-form>

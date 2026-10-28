@@ -10,7 +10,7 @@ from core.config import RunConfig, _parse_models, config
 from core.crypto import decrypt_session
 
 from .db import SessionLocal
-from .models import BlockRule, ModuleToggle, MonitoredGroup, Setting
+from .models import Account, BlockRule, ModuleToggle, MonitoredGroup, Setting
 
 log = logging.getLogger("backend.settings")
 
@@ -24,6 +24,8 @@ SETTING_KEYS = ["vision_api_key", "vision_base_url", "vision_model",
                 "filter_block_wallets", "filter_block_tokens",
                 # 钱包白名单（识别放行；屏蔽策略/过滤仍然至上）
                 "wallet_whitelist",
+                # 游牧群轮询（不加入群也能抢的公开群）
+                "poll_groups",
                 # 思考红包独立策略（命中白名单钱包绕过主过滤，只判单包金额）
                 "think_filter_enabled", "think_wallet_whitelist", "think_min_per_packet",
                 # 答题库（captcha 题库：问题关键词=答案，命中直接点按钮，不走 AI）
@@ -108,6 +110,8 @@ def _defaults() -> dict:
         "filter_block_wallets": "",   # 逗号分隔钱包标识 kkpay,dlqb,...
         "filter_block_tokens": "",    # 逗号分隔币种/代币关键词 kkcoin,kk币,...
         "wallet_whitelist": _DEFAULT_WALLET_WHITELIST,  # 钱包白名单（逗号分隔 bot username）
+        # 游牧群轮询：每行 `群,账号ID,间隔秒`（账号ID 可多个用 + 连接；留空=交给 id 最小的启用账号）
+        "poll_groups": "",
         # 思考红包独立策略：命中白名单钱包完全绕过主过滤，只判单个红包金额
         "think_filter_enabled": "0",   # "1" 开
         "think_wallet_whitelist": "kpay",   # 逗号分隔，小写
@@ -189,6 +193,46 @@ def parse_wallet_whitelist(s: dict) -> set:
     return {u.strip().lstrip("@").lower()
             for u in (s.get("wallet_whitelist") or "").replace("\n", ",").split(",")
             if u.strip()}
+
+
+def parse_poll_groups(s: dict, account_id: int, owner_id: int | None = None) -> list[dict]:
+    """解析游牧群轮询配置，返回「本账号应轮询」的群列表。
+
+    存储格式：每行 ``群,账号ID,间隔秒``
+      - 群：username 或 t.me 链接（dwgq / https://t.me/dwgq）
+      - 账号ID：可多个用 ``+`` 连接（``1+2``）；留空=交给 owner_id
+      - 间隔秒：默认 4，夹在 1.5~30 之间，防止轮询过频触发 FloodWait
+
+    非成员账号收不到 NewMessage 推送，只能靠 getHistory 轮询发现新红包；
+    群不能全员轮询，否则 60+ 个号同时拉同一群会被限流，所以按行指定账号。"""
+    raw = (s.get("poll_groups") or "").strip()
+    if not raw:
+        return []
+    out: list[dict] = []
+    for line in re.split(r"[\n;；]", raw):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [p.strip() for p in re.split(r"[,，]", line)]
+        name = parts[0].lstrip("@").strip()
+        if "t.me/" in name:
+            name = name.rsplit("t.me/", 1)[-1].strip("/")
+        if not name:
+            continue
+        accs: list[int] = []
+        if len(parts) > 1 and parts[1]:
+            accs = [int(x) for x in re.split(r"[+/\s]+", parts[1]) if x.isdigit()]
+        interval = 4.0
+        if len(parts) > 2 and parts[2]:
+            try:
+                interval = max(1.5, min(float(parts[2]), 30.0))
+            except ValueError:
+                pass
+        target = accs or ([owner_id] if owner_id else [])
+        if account_id not in target:
+            continue
+        out.append({"username": name, "interval": interval})
+    return out
 
 
 def parse_think_settings(s: dict) -> dict:
@@ -431,8 +475,17 @@ async def build_runconfig(session, account) -> RunConfig:
         async with SessionLocal() as bs:
             return await load_blocklist(bs)
 
-    mods, disabled_ids, block = await asyncio.gather(
-        _load_mods(), _load_disabled(), _load_block())
+    async def _load_poll_owner() -> int | None:
+        """游牧群未指定账号时的默认轮询号：id 最小的启用账号。"""
+        async with SessionLocal() as ps:
+            return (await ps.execute(
+                select(Account.id).where(
+                    Account.enabled.is_(True),
+                    Account.monitor_enabled.is_(True),
+                ).order_by(Account.id).limit(1))).scalar()
+
+    mods, disabled_ids, block, poll_owner = await asyncio.gather(
+        _load_mods(), _load_disabled(), _load_block(), _load_poll_owner())
     blocked_chats, blocked_senders = block
 
     # webapp 视觉配置（模块级 → 全局 → .env）
@@ -482,6 +535,7 @@ async def build_runconfig(session, account) -> RunConfig:
         capmonster_key=capmonster,
         direct_keywords=direct_kw,
         wallet_whitelist=parse_wallet_whitelist(s),
+        poll_groups=parse_poll_groups(s, account.id, poll_owner),
         disabled_chat_ids=disabled_ids,
         monitor_enabled=getattr(account, "monitor_enabled", True),
         claim_enabled=getattr(account, "claim_enabled", True),

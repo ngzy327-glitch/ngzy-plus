@@ -69,6 +69,7 @@ export interface Settings {
   filter_block_wallets: string // 逗号分隔钱包标识 kkpay,dlqb,...
   filter_block_tokens: string // 逗号分隔币种/代币关键词 kkcoin,kk币,jbcoin,...
   wallet_whitelist: string // 逗号/换行分隔 bot username（钱包白名单）
+  poll_groups: string // 游牧群轮询：每行 `群,账号ID,间隔秒`
 }
 
 export interface MonitoredGroup {

@@ -179,6 +179,10 @@ class RunConfig:
     # 屏蔽策略（block_rules/block_private）、钱包黑名单、币种/份数过滤仍然至上，
     # 白名单无法突破——见 grabber._blocked 与 filters.check_filters 的执行顺序。
     wallet_whitelist: set = None         # bot username 集合（小写、不带@）
+    # —— 游牧群轮询（不加入也能抢的公开群）——
+    # 非成员收不到 NewMessage 推送，只能靠 getHistory 轮询发现新红包。
+    # 后端按账号过滤后下发：[{"username": "dwgq", "interval": 4.0}]
+    poll_groups: list = None
     # —— 屏蔽规则 + 代理（backend blocklist / 账号代理，保存即热更新）——
     ai_enabled: bool = True               # 该账号是否启用 AI 路径
     proxy: str | None = None             # 账号代理 socks5://user:pass@host:port（None=直连）
@@ -215,6 +219,8 @@ class RunConfig:
             self.qa_bank = {}
         if self.wallet_whitelist is None:
             self.wallet_whitelist = set()
+        if self.poll_groups is None:
+            self.poll_groups = []
         if self.blocked_chat_ids is None:
             self.blocked_chat_ids = set()
         if self.blocked_sender_ids is None:
