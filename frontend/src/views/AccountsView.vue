@@ -281,7 +281,7 @@ usePolling(silentRefresh, 8000, false)
         row-key="id"
         @selection-change="onSelectionChange"
       >
-        <el-table-column type="selection" width="40" />
+        <el-table-column type="selection" width="40" reserve-selection />
 
         <el-table-column label="账号" min-width="170">
           <template #default="{ row }">
