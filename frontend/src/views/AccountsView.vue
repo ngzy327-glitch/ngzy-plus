@@ -278,6 +278,7 @@ usePolling(silentRefresh, 8000, false)
         style="width: 100%"
         :row-style="{ height: '60px' }"
         empty-text="还没有账号，点击右上角「添加账号」导入"
+        row-key="id"
         @selection-change="onSelectionChange"
       >
         <el-table-column type="selection" width="40" />
