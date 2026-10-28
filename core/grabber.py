@@ -357,8 +357,14 @@ class OKPayGrabber:
             return
         log.info("👀 游牧群轮询启动: " + ", ".join(
             f"{s['username']}({s['interval']}s)" for s in specs))
+        # 相位错开：同群的 N 个账号起始时间按 account_id 均匀分摊，
+        # 等效全局均匀采样（每秒 N/interval 次），避免所有号同一秒一起拉被限流
+        slot = int(getattr(self.run, "account_id", 0) or 0) % 64
+        start_ts = time.time()
         last: dict[str, int] = {s["username"]: 0 for s in specs}
-        next_ts: dict[str, float] = {s["username"]: 0.0 for s in specs}
+        next_ts: dict[str, float] = {
+            s["username"]: start_ts + slot * s["interval"] / 64.0 for s in specs
+        }
         ents: dict[str, object] = {}
         while True:
             now = time.time()

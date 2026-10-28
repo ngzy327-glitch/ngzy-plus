@@ -293,8 +293,9 @@ onMounted(load)
           />
           <div class="hint">
             群可填用户名或 t.me 链接；账号 ID 见「账号管理」，多个用 <code>+</code> 连接；
-            间隔默认 4 秒（1.5~30）。<b>不建议全账号轮询同一群</b>，会被 Telegram 限流（FloodWait）。
-            账号 ID 留空时默认交给 id 最小的启用账号。
+            间隔默认 4 秒（1.5~30）。<b>账号 ID 留空 = 所有启用账号都参与轮询</b>，
+            各号起始时间自动错开，等效全局均匀采样，不会同时拉取触发限流。
+            留空示例：<code>dwgq,,6</code>
           </div>
         </el-form-item>
 

@@ -195,16 +195,17 @@ def parse_wallet_whitelist(s: dict) -> set:
             if u.strip()}
 
 
-def parse_poll_groups(s: dict, account_id: int, owner_id: int | None = None) -> list[dict]:
+def parse_poll_groups(s: dict, account_id: int) -> list[dict]:
     """解析游牧群轮询配置，返回「本账号应轮询」的群列表。
 
     存储格式：每行 ``群,账号ID,间隔秒``
       - 群：username 或 t.me 链接（dwgq / https://t.me/dwgq）
-      - 账号ID：可多个用 ``+`` 连接（``1+2``）；留空=交给 owner_id
-      - 间隔秒：默认 4，夹在 1.5~30 之间，防止轮询过频触发 FloodWait
+      - 账号ID：可多个用 ``+`` 连接（``1+2``）；**留空 = 所有启用账号都参与**
+      - 间隔秒：每个账号的轮询周期，默认 4，夹在 1.5~30 之间
 
-    非成员账号收不到 NewMessage 推送，只能靠 getHistory 轮询发现新红包；
-    群不能全员轮询，否则 60+ 个号同时拉同一群会被限流，所以按行指定账号。"""
+    非成员账号收不到 NewMessage 推送，只能靠 getHistory 轮询发现新红包。
+    多点轮询靠「相位错开」分摊请求：同一群的 N 个账号各自间隔 interval，
+    但起始相位按 account_id 均匀分布，等效于全局每秒 N/interval 次均匀采样。"""
     raw = (s.get("poll_groups") or "").strip()
     if not raw:
         return []
@@ -228,8 +229,7 @@ def parse_poll_groups(s: dict, account_id: int, owner_id: int | None = None) -> 
                 interval = max(1.5, min(float(parts[2]), 30.0))
             except ValueError:
                 pass
-        target = accs or ([owner_id] if owner_id else [])
-        if account_id not in target:
+        if accs and account_id not in accs:
             continue
         out.append({"username": name, "interval": interval})
     return out
@@ -475,17 +475,8 @@ async def build_runconfig(session, account) -> RunConfig:
         async with SessionLocal() as bs:
             return await load_blocklist(bs)
 
-    async def _load_poll_owner() -> int | None:
-        """游牧群未指定账号时的默认轮询号：id 最小的启用账号。"""
-        async with SessionLocal() as ps:
-            return (await ps.execute(
-                select(Account.id).where(
-                    Account.enabled.is_(True),
-                    Account.monitor_enabled.is_(True),
-                ).order_by(Account.id).limit(1))).scalar()
-
-    mods, disabled_ids, block, poll_owner = await asyncio.gather(
-        _load_mods(), _load_disabled(), _load_block(), _load_poll_owner())
+    mods, disabled_ids, block = await asyncio.gather(
+        _load_mods(), _load_disabled(), _load_block())
     blocked_chats, blocked_senders = block
 
     # webapp 视觉配置（模块级 → 全局 → .env）
@@ -535,7 +526,8 @@ async def build_runconfig(session, account) -> RunConfig:
         capmonster_key=capmonster,
         direct_keywords=direct_kw,
         wallet_whitelist=parse_wallet_whitelist(s),
-        poll_groups=parse_poll_groups(s, account.id, poll_owner),
+        poll_groups=parse_poll_groups(s, account.id),
+        account_id=account.id,
         disabled_chat_ids=disabled_ids,
         monitor_enabled=getattr(account, "monitor_enabled", True),
         claim_enabled=getattr(account, "claim_enabled", True),

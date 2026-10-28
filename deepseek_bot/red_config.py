@@ -183,6 +183,7 @@ class RunConfig:
     # 非成员收不到 NewMessage 推送，只能靠 getHistory 轮询发现新红包。
     # 后端按账号过滤后下发：[{"username": "dwgq", "interval": 4.0}]
     poll_groups: list = None
+    account_id: int = 0                  # 账号 DB id（轮询错峰用）
     # —— 屏蔽规则 + 代理（backend blocklist / 账号代理，保存即热更新）——
     ai_enabled: bool = True               # 该账号是否启用 AI 路径
     proxy: str | None = None             # 账号代理 socks5://user:pass@host:port（None=直连）
