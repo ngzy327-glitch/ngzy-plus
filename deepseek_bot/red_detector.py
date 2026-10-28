@@ -109,9 +109,9 @@ _WINLOSS_AMOUNT_RE = re.compile(r"输赢金额[:：]\s*(.+?)(?:\n|$)")
 _LOCKED_TEXT_RE = re.compile(r"红包已锁定")
 
 # ── 元数据解析 ──────────────────────────────────────────────────
-# 金额+币种：币种只认 ASCII 字母（CNY/KKCOIN/WLCOIN/USDT），避免误吞「剩余」等中文
+# 金额+币种：币种认 ASCII 字母 + 中文（元/块等），避免误吞「剩余」等中文
 # total_count 直接取「剩余 x/N」的分母 N，不另写 共X个/有效期 等本项目钱包没有的字段。
-_TOTAL_RE = re.compile(r"总金额[:：]?\s*([\d,]+(?:\.\d+)?)\s*([A-Za-z]+)?")
+_TOTAL_RE = re.compile(r"总金额[:：]?\s*([\d,]+(?:\.\d+)?)\s*([A-Za-z\u4e00-\u9fa5]+)?")
 _REMAIN_RE = re.compile(r"剩余[:：]?\s*(\d+)\s*/\s*(\d+)")
 _SENDER_RE = re.compile(r"🧧\s*(.+?)\s*发送了一个红包")
 

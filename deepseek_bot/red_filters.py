@@ -13,11 +13,20 @@ from deepseek_bot.red_detector import CONDITION_LABELS, clean
 
 log = logging.getLogger("core.filters")
 
-# 金额文本 → (数值, 币种)。币种只认 ASCII 字母（与 detector._TOTAL_RE 口径一致）
-_AMOUNT_RE = re.compile(r"([\d,]+(?:\.\d+)?)\s*([A-Za-z]+)?")
+# 金额文本 → (数值, 币种)。币种认 ASCII 字母 + 中文（元/块等，与 detector._TOTAL_RE 口径一致）
+_AMOUNT_RE = re.compile(r"([\d,]+(?:\.\d+)?)\s*([A-Za-z\u4e00-\u9fa5]+)?")
 
 # 任意币种兜底规则的 key（金额下限表里用）
 ANY_CURRENCY = "*"
+
+# 币种别名归一：红包文案里常见的简写/中文单位映射到标准币种码
+_CURRENCY_ALIASES = {
+    "C": "CNY", "RMB": "CNY", "CNY": "CNY",
+    "元": "CNY", "块": "CNY", "块钱": "CNY", "元钱": "CNY",
+    "U": "USDT", "USDT": "USDT", "USD": "USD", "USDC": "USDC",
+    "TRX": "TRX", "TRON": "TRX",
+    "BTC": "BTC", "ETH": "ETH", "SOL": "SOL", "BNB": "BNB", "DOGE": "DOGE",
+}
 
 
 def parse_amount(amount_text: str | None) -> tuple[float | None, str | None]:
@@ -31,7 +40,11 @@ def parse_amount(amount_text: str | None) -> tuple[float | None, str | None]:
         value = float(m.group(1).replace(",", ""))
     except ValueError:
         return None, None
-    currency = (m.group(2) or "").upper() or None
+    raw_cur = (m.group(2) or "").upper() or None
+    if raw_cur is not None:
+        currency = _CURRENCY_ALIASES.get(raw_cur, raw_cur)
+    else:
+        currency = None
     return value, currency
 
 

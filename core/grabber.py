@@ -37,7 +37,7 @@ from .vision.solver import CaptchaSolver
 
 # 红包正文特征：任一命中即认为有红包内容，允许进入检测链路
 # 金额特征：数字 + 常见币种/单位，bot 活动页一般没有
-_REDPACKET_AMOUNT_RE = re.compile(r"\d+[\s,]*\s*(USDT|USDC|TRX|CNY|BTC|ETH|SOL|BNB|DOGE|USDT|U|元|份|倍|币|GB|流量)", re.I)
+_REDPACKET_AMOUNT_RE = re.compile(r"\d+[\s,]*\s*(USDT|USDC|TRX|CNY|RMB|BTC|ETH|SOL|BNB|DOGE|U|C|元|块|份|倍|币|GB|流量)", re.I)
 _REDPACKET_SHARE_RE = re.compile(r"\d+\s*/\s*\d+")  # 100/200 份 形式
 
 
