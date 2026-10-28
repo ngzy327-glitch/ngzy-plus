@@ -135,6 +135,7 @@ class CaptchaClaimer:
 
         if target_data is None:
             log.warning(f"答案 {answer} 不在选项中: {[l for l, _ in buttons]}")
+            tm["feedback"] = f"答案 {answer} 不在选项中"
             return ClaimResult(False, retryable=False)
 
         try:

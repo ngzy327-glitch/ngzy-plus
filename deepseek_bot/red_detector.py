@@ -550,13 +550,34 @@ def _collect_quiz_buttons(msg) -> list[tuple[str, bytes]]:
 # 验证码答案提取关键词（按优先级，越靠前优先级越高）。
 # 分隔符类 [\s:：是]*：冒号/空格/「是」均常见；文本已先过 _deinvis 剔零宽反爬。
 _ANSWER_PATTERNS = [
-    r"验证码[\s:：是]*([0-9A-Za-z]+)",
-    r"答案为[\s:：是]*([0-9A-Za-z]+)",
-    r"答案[\s:：是]*([0-9A-Za-z]+)",
-    r"请选择[\s:：是]*([0-9A-Za-z]+)",
-    r"选择[\s:：是]*([0-9A-Za-z]+)",
-    r"为[:：\s]*([0-9A-Za-z]+)",
+    r"验证码[\s:：是为]{0,4}([0-9A-Za-z]+)",
+    r"答案为[\s:：是为]{0,4}([0-9A-Za-z]+)",
+    r"答案[\s:：是为]{0,4}([0-9A-Za-z]+)",
+    r"请选择[\s:：是为]{0,4}([0-9A-Za-z]+)",
+    r"选择[\s:：是为]{0,4}([0-9A-Za-z]+)",
 ]
+
+
+def _looks_like_option(label: str) -> bool:
+    """按钮是否像验证码选项（纯数字/短字母/emoji 单字），而非 bot 菜单按钮。
+
+    菜单按钮（「查看余额」「最近投注」「查看流水」）归一化后为空，
+    不应被当作验证码选项，否则会把菜单消息误判成验证码红包。"""
+    raw = (label or "").strip()
+    if not raw:
+        return False
+    n = normalize_operand(raw)
+    if n and 1 <= len(n) <= 12:
+        return True
+    # emoji / 短符号选项（答案是表情的验证码红包）；中文菜单一律排除
+    if len(raw) <= 4 and not any("\u4e00" <= ch <= "\u9fff" for ch in raw):
+        return True
+    return False
+
+
+def _buttons_look_like_options(buttons: list[tuple[str, bytes]]) -> bool:
+    return any(_looks_like_option(label) for label, _ in buttons)
+
 
 # 元数据行关键词：这些行里的数字是金额/份数/流水，不是验证码答案
 _META_LINE_RE = re.compile(
@@ -637,6 +658,10 @@ def find_captcha_quiz(msg, decoded_text: str | None = None) -> tuple[str, list[t
                    or getattr(msg, "raw_text", None) or "")
     buttons = _collect_quiz_buttons(msg)
     if not buttons:
+        return None
+    # 按钮必须是选项形态（数字/短字母/emoji），否则是 bot 菜单
+    #（「查看余额」「最近投注」「查看流水」等），不是验证码红包 → 不识别、不领取
+    if not _buttons_look_like_options(buttons):
         return None
 
     # 1) 算式 X op Y = ?
