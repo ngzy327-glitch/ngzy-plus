@@ -72,6 +72,28 @@ def _text_has_redpacket_feature(text: str, _direct_keywords) -> bool:
     return False
 
 
+def _has_claim_carrier(msg, direct_keywords) -> bool:
+    """消息是否真的带领取载体（领取关键词按钮 / 验证码选项按钮）。
+
+    bot 频道导航消息（「USDT交易」「存取款」「私聊机器人下注」「官方频道」
+    「做托得彩金」这类功能按钮）正文虽带「未解锁」，但没有领取入口，
+    不应作为红包播报——否则同一群每十秒一条「检测到未解锁红包」，纯属刷屏。
+
+    载体的两个判据：
+    1. 按钮文字命中领取关键词（领取/领取红包…）
+    2. callback 按钮是验证码选项形态（数字/短字母/emoji）"""
+    from .buttons import btn_type, btn_text, iter_buttons
+    from deepseek_bot.red_detector import _looks_like_option
+    kws = direct_keywords or ["领取"]
+    for btn in iter_buttons(msg):
+        label = btn_text(btn) or ""
+        if any(k in label for k in kws):
+            return True
+        if btn_type(btn) == "callback" and _looks_like_option(label):
+            return True
+    return False
+
+
 log = logging.getLogger("core.grabber")
 
 _KIND_LABEL = KIND_LABELS  # 唯一文案来源在 detector.KIND_LABELS
@@ -450,6 +472,10 @@ class OKPayGrabber:
         # 未解锁红包：只广播通知，不分发领取（等解锁后的编辑事件再领）
         if (rp and rp.kind == "locked") or (
                 not rp and is_red_packet(text) and getattr(msg, "reply_markup", None)):
+            # 无领取载体的纯菜单消息（「USDT交易」「存取款」「私聊机器人下注」等
+            # 频道导航按钮）不当红包播报，避免每 10 秒一条的刷屏
+            if not _has_claim_carrier(msg, self.run.direct_keywords):
+                return
             if self._chat_allowed(msg.chat_id):
                 await self._broadcast_locked(msg, rp, chat_title)
             return

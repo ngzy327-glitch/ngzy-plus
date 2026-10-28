@@ -558,6 +558,13 @@ _ANSWER_PATTERNS = [
 ]
 
 
+# 币种/功能词按钮不是验证码选项（USDT/TRX 这类下注币种选择按钮）
+_OPTION_STOPWORDS = {
+    "USDT", "USDC", "TRX", "CNY", "BTC", "ETH", "SOL", "BNB", "DOGE",
+    "TRC20", "ERC20", "USDTTRC20", "USD", "RMB",
+}
+
+
 def _looks_like_option(label: str) -> bool:
     """按钮是否像验证码选项（纯数字/短字母/emoji 单字），而非 bot 菜单按钮。
 
@@ -567,10 +574,11 @@ def _looks_like_option(label: str) -> bool:
     if not raw:
         return False
     n = normalize_operand(raw)
-    if n and 1 <= len(n) <= 12:
+    if n and 1 <= len(n) <= 12 and n.upper() not in _OPTION_STOPWORDS:
         return True
     # emoji / 短符号选项（答案是表情的验证码红包）；中文菜单一律排除
-    if len(raw) <= 4 and not any("\u4e00" <= ch <= "\u9fff" for ch in raw):
+    if len(raw) <= 4 and raw.upper() not in _OPTION_STOPWORDS \
+            and not any("\u4e00" <= ch <= "\u9fff" for ch in raw):
         return True
     return False
 
