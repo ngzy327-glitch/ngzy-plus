@@ -8,6 +8,7 @@
 """
 import asyncio
 import logging
+import re
 import time
 from collections import deque
 
@@ -31,6 +32,45 @@ from deepseek_bot.red_dispatcher import dispatch_captcha
 from deepseek_bot.red_ai_solver import execute_ai_decision
 from .reporter import build_report
 from .vision.solver import CaptchaSolver
+
+
+# 红包正文特征：任一命中即认为有红包内容，允许进入检测链路
+# 金额特征：数字 + 常见币种/单位，bot 活动页一般没有
+_REDPACKET_AMOUNT_RE = re.compile(r"\d+[\s,]*\s*(USDT|USDC|TRX|CNY|BTC|ETH|SOL|BNB|DOGE|USDT|U|元|份|倍|币|GB|流量)", re.I)
+_REDPACKET_SHARE_RE = re.compile(r"\d+\s*/\s*\d+")  # 100/200 份 形式
+
+
+def _text_has_redpacket_feature(text: str, _direct_keywords) -> bool:
+    """严格门控：正文必须有红包特征才能进入 classify 链路。
+
+    判断依据（任一命中即放行）：
+    1. 命中红包关键词（🧧、红包、发红包、总金额等）
+    2. 有金额格式（数字+USDT/TRX/CNY/份/倍 等）
+    3. 有份数格式（100/200）
+    4. 有算式验证码（X+Y=? / X-Y=?）
+    5. 有验证码/答案/请选择 等通用词
+
+    bot 活动页（签到成功/去邀请/去注册/游戏介绍）正文不含以上特征，
+    即使按钮有「领取」也会被挡在门控外，不进入检测链路、不产生日志。"""
+    from .config import config as _cfg
+    t = (text or "")
+    # 1) 红包关键词
+    if any(kw in t for kw in _cfg.red_packet_keywords):
+        return True
+    # 2) 金额格式
+    if _REDPACKET_AMOUNT_RE.search(t):
+        return True
+    # 3) 份数格式 (100/200)
+    if _REDPACKET_SHARE_RE.search(t):
+        return True
+    # 4) 算式验证码（is_red_packet 里的 _MATH_RE）
+    if is_red_packet(t):
+        return True
+    # 5) 验证码通用词（直接判定为红包相关）
+    if any(kw in t for kw in ("验证码", "答案", "请选择", "选择")):
+        return True
+    return False
+
 
 log = logging.getLogger("core.grabber")
 
@@ -400,6 +440,12 @@ class OKPayGrabber:
 
         rp = classify(msg, self.run.direct_keywords,
                      wallet_whitelist=getattr(self.run, "wallet_whitelist", None))
+
+        # 严格门控：正文必须有红包特征才能进检测链路，bot 活动页（签到/邀请/注册等）
+        # 虽然按钮含「领取」但正文无红包特征 → 直接跳过，不进 classify/不打日志/不广播。
+        # 这是消除「bot 活动按钮一直触发但领不到」日志轰炸的关键。
+        if rp is None and not _text_has_redpacket_feature(text, self.run.direct_keywords):
+            return
 
         # 未解锁红包：只广播通知，不分发领取（等解锁后的编辑事件再领）
         if (rp and rp.kind == "locked") or (

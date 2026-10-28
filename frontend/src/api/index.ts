@@ -169,9 +169,9 @@ export const api = {
     http.put<Settings>("/settings", data).then((r) => r.data),
 
   // —— 秒包记录 ——
-  getRecords: (page = 1, size = 20, okOnly = false) =>
+  getRecords: (page = 1, size = 20, okOnly = false, failOnly = true) =>
     http
-      .get<RecordPage>("/records", { params: { page, size, ok_only: okOnly } })
+      .get<RecordPage>("/records", { params: { page, size, ok_only: okOnly, fail_only: failOnly } })
       .then((r) => r.data),
   getRecordStats: () =>
     http.get<RecordStats>("/records/stats").then((r) => r.data),

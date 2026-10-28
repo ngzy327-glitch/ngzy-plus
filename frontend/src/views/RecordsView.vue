@@ -12,7 +12,15 @@ const loading = ref(true)
 const page = ref(1)
 const total = ref(0)
 const pageSize = ref(20)
-const okOnly = ref(true)
+const okOnly = ref(false)
+const failOnly = ref(true)
+
+const FILTER_MODES = [
+  { label: "只看失败", value: "fail" },
+  { label: "只看成功", value: "ok" },
+  { label: "全部", value: "all" },
+]
+const filterMode = ref("fail")
 
 const successRate = computed(() => {
   if (!stats.value || stats.value.total === 0) return "0"
@@ -23,7 +31,7 @@ async function load() {
   loading.value = true
   try {
     const [r, st] = await Promise.all([
-      api.getRecords(page.value, pageSize.value, okOnly.value),
+      api.getRecords(page.value, pageSize.value, okOnly.value, failOnly.value),
       api.getRecordStats(),
     ])
     items.value = r.items
@@ -36,14 +44,24 @@ async function load() {
   }
 }
 
-function onPageChange(p: number) {
-  page.value = p
+function onFilterChange(val: string) {
+  filterMode.value = val
+  if (val === "fail") {
+    okOnly.value = false
+    failOnly.value = true
+  } else if (val === "ok") {
+    okOnly.value = true
+    failOnly.value = false
+  } else {
+    okOnly.value = false
+    failOnly.value = false
+  }
+  page.value = 1
   load()
 }
 
-function onFilterChange(val: boolean) {
-  okOnly.value = val
-  page.value = 1
+function onPageChange(p: number) {
+  page.value = p
   load()
 }
 
@@ -124,12 +142,19 @@ onMounted(load)
         <div class="table-header">
           <span class="card-title">秒包记录</span>
           <div class="table-actions">
-            <el-checkbox
-              :model-value="okOnly"
-              @update:model-value="(v: boolean) => onFilterChange(v)"
+            <el-radio-group
+              :model-value="filterMode"
+              @update:model-value="(v: string) => onFilterChange(v)"
+              size="default"
             >
-              只看成功
-            </el-checkbox>
+              <el-radio-button
+                v-for="m in FILTER_MODES"
+                :key="m.value"
+                :label="m.value"
+              >
+                {{ m.label }}
+              </el-radio-button>
+            </el-radio-group>
             <el-button :icon="Refresh" @click="load">刷新</el-button>
           </div>
         </div>

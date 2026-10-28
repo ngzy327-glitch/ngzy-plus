@@ -25,12 +25,15 @@ async def list_records(
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
     ok_only: bool = Query(False),
+    fail_only: bool = Query(True),
     user: User = Depends(get_current_user),
     s: AsyncSession = Depends(get_session),
 ):
     q = select(GrabRecord)
-    if ok_only:
+    if ok_only and not fail_only:
         q = q.where(GrabRecord.ok.is_(True))
+    elif fail_only and not ok_only:
+        q = q.where(GrabRecord.ok.is_(False))
     if not user.is_admin:
         ids = await _account_id_filter(user, s)
         if not ids:
