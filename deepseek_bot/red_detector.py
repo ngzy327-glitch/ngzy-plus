@@ -583,6 +583,30 @@ def _looks_like_option(label: str) -> bool:
     return False
 
 
+_CJK_ONLY_RE = re.compile(r"^[\u4e00-\u9fff]+$")
+
+# bot 菜单/功能按钮：短也是中文，但不是验证码选项
+_MENU_LABELS = {
+    "查看余额", "最近投注", "查看流水", "我的账户", "联系客服", "立即注册",
+    "查看记录", "我的余额", "推广代理", "个人中心", "返回", "取消", "关闭",
+    "确认", "开始游戏", "进入游戏", "在线客服", "充值", "提现", "登录",
+    "注册", "客服", "菜单", "帮助", "规则", "详情", "更多", "解除", "解除限制",
+}
+
+
+def _looks_like_cjk_option(label: str) -> bool:
+    """中文验证码选项：1-4 个纯汉字且不是 bot 菜单词（「请选择正确的验证码」类模板）。
+
+    仅当消息正文带强验证码标记时才被采用（find_captcha_quiz 内判定），
+    避免把普通 bot 菜单当成选项。"""
+    raw = (label or "").strip()
+    if not (1 <= len(raw) <= 4):
+        return False
+    if not _CJK_ONLY_RE.match(raw):
+        return False
+    return raw not in _MENU_LABELS
+
+
 def _buttons_look_like_options(buttons: list[tuple[str, bytes]]) -> bool:
     return any(_looks_like_option(label) for label, _ in buttons)
 
