@@ -82,7 +82,7 @@ MODULE_DEFAULTS = [
     ("captcha", "窗口验证码", "群内算式验证码，自动解题点击（答案跨账号共享）", 2, True),
     ("dm_captcha", "私信验证码", "群内跳转 bot 私聊解算式验证码（wlqb 等）", 3, True),
     ("webapp", "网页验证", "URL 网页图片验证码，AI 多模型并发识别（okpay/kkpay）", 4, True),
-    ("fulilai", "福利来红包", "hCaptcha token 池 + HTTP 领取（一 token 一号）", 5, True),
+    ("fulilai", "福利来红包", "hCaptcha token 池 + HTTP 领取（需打码 Key，未充值请保持关闭）", 5, False),
 ]
 
 
