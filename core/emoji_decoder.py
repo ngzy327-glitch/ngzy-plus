@@ -52,7 +52,9 @@ def _prep_image(thumb_bytes: bytes, size: int = 512) -> bytes:
 async def _ai_identify(thumb_bytes: bytes, want_digit: bool | None = None,
                        vision_config: dict | None = None) -> str:
     """用视觉 AI 识别缩略图上的字母/数字。
-    放大图片 + 3 次识别取多数票，提升准确率。结果会被缓存，只首次多花时间。"""
+
+    单次调用（不投票）：结果按缩略图 MD5 缓存，识别后可通过 EmojiManualMapping 纠错。
+    准确率依赖模型选择：建议 captcha 模块用 qwen3.7-plus，webapp 用 qwen3.8-flash。"""
     vc = vision_config or {}
     api_key = vc.get("vision_api_key") or app_config.vision_api_key
     base_url = vc.get("vision_base_url") or app_config.vision_base_url
@@ -77,62 +79,44 @@ async def _ai_identify(thumb_bytes: bytes, want_digit: bool | None = None,
     img_bytes = _prep_image(thumb_bytes)
     b64 = base64.b64encode(img_bytes).decode()
 
-    # 限制并发为 3，避免 10 个并发请求触发 API 限流导致空结果
-    sem = asyncio.Semaphore(3)
-
-    async def _one_call() -> str:
-        async with sem:
-            try:
-                async with httpx.AsyncClient(timeout=15) as http:
-                    resp = await http.post(
-                        f"{base_url}/chat/completions",
-                        headers={"Authorization": f"Bearer {api_key}"},
-                        json={
-                            "model": model,
-                            "max_tokens": 10,
-                            "messages": [{
-                                "role": "user",
-                                "content": [
-                                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
-                                    {"type": "text", "text": prompt},
-                                ],
-                            }],
-                        },
-                    )
-                    if resp.status_code == 200:
-                        answer = resp.json()["choices"][0]["message"]["content"].strip().upper()
-                        if want_digit is True:
-                            # 只取第一个数字（贴纸可能显示多个数字，取最左）
-                            digs = "".join(c for c in answer if c.isdigit())
-                            ch = digs[0] if digs else ""
-                        elif want_digit is False:
-                            ch = "".join(c for c in answer if c.isascii() and c.isalpha())
-                            ch = ch[0] if ch else ""
-                        else:
-                            ch = "".join(c for c in answer if c.isascii() and c.isalnum())
-                            ch = ch[0] if ch else ""
-                        if ch:
-                            return ch
-                        log.debug(f"AI 回答无有效字符: {answer!r}")
-                    else:
-                        log.debug(f"AI HTTP {resp.status_code}: {resp.text[:80]}")
-            except Exception as e:
-                log.debug(f"AI 识别失败: {e}")
-            return ""
-
-    # 10 次识别：空结果不参与投票，非空结果 ≥6 次且全票一致才采纳，有分歧则放弃
-    # 用户明确要求：私聊验证不能错，错一次所有流程要重新再来
-    results = await asyncio.gather(*[_one_call() for _ in range(10)])
-    results = [r for r in results if r]
-    if len(results) < 6:
-        return ""  # 有效结果不足，不可靠
-    from collections import Counter
-    cnt = Counter(results)
-    best, n = cnt.most_common(1)[0]
-    if len(cnt) == 1:
-        return best  # 所有有效结果一致
-    # 有任何分歧 → 不确定，返回空让上层放弃（不点按钮）
-    log.info(f"🤔 emoji 识别分歧放弃: {dict(cnt)}")
+    try:
+        async with httpx.AsyncClient(timeout=15) as http:
+            resp = await http.post(
+                f"{base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={
+                    "model": model,
+                    "max_tokens": 10,
+                    "temperature": 0.0,
+                    "extra_body": {"enable_thinking": False},
+                    "messages": [{
+                        "role": "user",
+                        "content": [
+                            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                            {"type": "text", "text": prompt},
+                        ],
+                    }],
+                },
+            )
+            if resp.status_code == 200:
+                answer = resp.json()["choices"][0]["message"]["content"].strip().upper()
+                if want_digit is True:
+                    digs = "".join(c for c in answer if c.isdigit())
+                    ch = digs[0] if digs else ""
+                elif want_digit is False:
+                    ch = "".join(c for c in answer if c.isascii() and c.isalpha())
+                    ch = ch[0] if ch else ""
+                else:
+                    ch = "".join(c for c in answer if c.isascii() and c.isalnum())
+                    ch = ch[0] if ch else ""
+                if ch:
+                    log.debug(f"emoji 识别: {ch} (model={model})")
+                    return ch
+                log.debug(f"AI 回答无有效字符: {answer!r}")
+            else:
+                log.debug(f"AI HTTP {resp.status_code}: {resp.text[:80]}")
+    except Exception as e:
+        log.debug(f"AI 识别失败: {e}")
     return ""
 
 
