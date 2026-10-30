@@ -23,7 +23,13 @@ from telethon.tl.types import (
 from ..auth import get_current_user
 from ..db import SessionLocal, get_session
 from ..models import Account, EmojiManualMapping, User
-from ..schemas import EmojiManualImport, EmojiManualOut, EmojiSetFetch, EmojiSetItem
+from ..schemas import (
+    EmojiAIFill,
+    EmojiManualImport,
+    EmojiManualOut,
+    EmojiSetFetch,
+    EmojiSetItem,
+)
 from core.config import config
 from core.crypto import decrypt_session
 from deepseek_bot import red_cache as cache
@@ -184,3 +190,31 @@ async def fetch_emoji_set(body: EmojiSetFetch,
 
     log.info(f"emoji 包 {short_name} 拉取成功，共 {len(items)} 个")
     return items
+
+
+@router.post("/ai_fill")
+async def ai_fill(body: EmojiAIFill, user: User = Depends(get_current_user)):
+    """批量 AI 识别缩略图 → 字符（emoji 包导入时一键预填，用户核对后再导入）。"""
+    if not user.is_admin:
+        raise HTTPException(403, "仅管理员可操作")
+    import asyncio
+
+    from core.emoji_decoder import _ai_identify
+
+    sem = asyncio.Semaphore(5)  # 限并发，避免视觉 API 限流
+
+    async def one(doc_id: int, thumb_b64: str) -> dict:
+        if not thumb_b64:
+            return {"doc_id": doc_id, "character": ""}
+        try:
+            raw = base64.b64decode(thumb_b64)
+        except Exception:
+            return {"doc_id": doc_id, "character": ""}
+        async with sem:
+            ch = await _ai_identify(raw)
+        return {"doc_id": doc_id, "character": ch}
+
+    results = await asyncio.gather(*[one(i.doc_id, i.thumb_b64) for i in body.items])
+    filled = sum(1 for r in results if r["character"])
+    log.info(f"emoji AI 批量识别: {filled}/{len(results)} 成功")
+    return list(results)

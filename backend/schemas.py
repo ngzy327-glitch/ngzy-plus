@@ -192,3 +192,14 @@ class EmojiSetItem(BaseModel):
     doc_id: int
     alt: str  # 原生 emoji（如 💦）
     thumb_b64: str  # 缩略图 base64（方便前端展示）
+
+
+class EmojiAIFillItem(BaseModel):
+    """AI 批量识别的单条输入：doc_id + 缩略图 base64。"""
+    doc_id: int
+    thumb_b64: str = ""
+
+
+class EmojiAIFill(BaseModel):
+    """emoji 包导入时的一键 AI 识别请求。"""
+    items: list[EmojiAIFillItem]

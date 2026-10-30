@@ -56,6 +56,47 @@ const setFilledCount = computed(() =>
   setEmojis.value.filter((e) => e.character.trim()).length
 )
 
+// ── 一键 AI 识别：用视觉模型批量识别缩略图字符并预填 ──
+const aiLoading = ref(false)
+async function aiFill() {
+  const targets = setEmojis.value.filter(
+    (e) => e.thumb_b64 && (!e.character.trim() || e.character === e.alt)
+  )
+  if (!targets.length) {
+    ElMessage.warning("没有可识别的 emoji（缺缩略图或已全部手动填写）")
+    return
+  }
+  aiLoading.value = true
+  try {
+    const res = await api.aiFillEmoji(
+      targets.map((e) => ({ doc_id: e.doc_id, thumb_b64: e.thumb_b64 }))
+    )
+    const map = new Map(res.map((r) => [r.doc_id, r.character]))
+    let n = 0
+    for (const e of targets) {
+      const c = map.get(e.doc_id)
+      if (c) {
+        e.character = c
+        n++
+      }
+    }
+    ElMessage.success(`AI 识别完成：${n}/${targets.length} 个已预填，请核对后导入`)
+  } catch (e) {
+    ElMessage.error("AI 识别失败：" + (e as Error).message)
+  } finally {
+    aiLoading.value = false
+  }
+}
+
+// 回车快速跳到下一个输入框（手动逐个录入时用）
+function nextInput(ev: KeyboardEvent) {
+  const inputs = Array.from(
+    document.querySelectorAll<HTMLInputElement>(".set-grid .char-input input")
+  )
+  const idx = inputs.indexOf(ev.target as HTMLInputElement)
+  if (idx >= 0 && idx < inputs.length - 1) inputs[idx + 1].focus()
+}
+
 async function submitSet() {
   const items = setEmojis.value
     .filter((e) => e.character.trim())
@@ -193,11 +234,15 @@ onMounted(load)
             placeholder="字符"
             size="small"
             maxlength="4"
+            @keyup.enter="nextInput"
           />
         </div>
       </div>
 
       <div v-if="setEmojis.length" class="actions">
+        <el-button type="warning" :loading="aiLoading" @click="aiFill">
+          {{ aiLoading ? "AI 识别中…（约 1-2 秒/个）" : "🔮 一键 AI 识别预填" }}
+        </el-button>
         <el-button type="primary" :icon="Plus" :loading="submitting" @click="submitSet">
           导入已填字符的 {{ setFilledCount }} 个
         </el-button>

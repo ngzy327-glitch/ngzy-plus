@@ -261,6 +261,10 @@ export const api = {
     http.post<Array<{ doc_id: number; alt: string; thumb_b64: string }>>(
       "/emoji/set", { short_name }
     ).then((r) => r.data),
+  aiFillEmoji: (items: Array<{ doc_id: number; thumb_b64: string }>) =>
+    http.post<Array<{ doc_id: number; character: string }>>(
+      "/emoji/ai_fill", { items }
+    ).then((r) => r.data),
 }
 
 
