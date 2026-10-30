@@ -21,7 +21,7 @@ def _parse_models(raw: str) -> list[tuple[str, str]]:
         model = model.strip()
         tag = tag.strip() or model.split("-")[-1]
         out.append((model, tag))
-    return out or [("qwen3-vl-flash", "flash"), ("qwen3-vl-plus", "plus")]
+    return out or [("qwen3.8-flash", "flash"), ("qwen3.7-plus", "plus")]
 
 
 def _parse_keywords(raw: str) -> list[str]:
@@ -91,7 +91,7 @@ class Config:
     vision_api_key: str = os.getenv("VISION_API_KEY", "")
     vision_base_url: str = os.getenv(
         "VISION_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
-    vision_model: str = os.getenv("VISION_MODEL", "qwen3-vl-flash")
+    vision_model: str = os.getenv("VISION_MODEL", "qwen3.8-flash")
     # 多模型并发（任一识别成功即领取，互不冲突）
     vision_models: list[tuple[str, str]] = field(
         default_factory=lambda: _parse_models(os.getenv("VISION_MODELS", "")))

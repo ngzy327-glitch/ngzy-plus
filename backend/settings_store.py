@@ -48,7 +48,7 @@ MODULE_CONFIG_FIELDS: dict[str, list[dict]] = {
         {"key": "vision_base_url", "label": "API Base URL", "type": "text",
          "hint": "OpenAI 兼容端点"},
         {"key": "vision_model", "label": "识别模型", "type": "text",
-         "hint": "如 qwen3-vl-flash"},
+         "hint": "如 qwen3.8-flash"},
     ],
     "webapp": [
         {"key": "vision_api_key", "label": "AI API Key", "type": "password",
@@ -56,9 +56,9 @@ MODULE_CONFIG_FIELDS: dict[str, list[dict]] = {
         {"key": "vision_base_url", "label": "API Base URL", "type": "text",
          "hint": "OpenAI 兼容端点"},
         {"key": "vision_model", "label": "主模型", "type": "text",
-         "hint": "单次识别默认模型，如 qwen3-vl-flash"},
+         "hint": "单次识别默认模型，如 qwen3.8-flash"},
         {"key": "vision_models", "label": "并发模型列表（单厂商）", "type": "text",
-         "hint": "多模型并发，格式 model:tag 逗号分隔。如 qwen3-vl-flash:flash,qwen3-vl-plus:plus"},
+         "hint": "多模型并发，格式 model:tag 逗号分隔。如 qwen3.8-flash:flash,qwen3.7-plus:plus"},
         {"key": "vision_providers_json", "label": "多厂商并发配置（JSON）", "type": "textarea",
          "hint": "JSON 数组，每项 {model,tag,api_key,base_url}。填写后覆盖上面的单厂商配置。"
                  "示例见仓库 README 或 vision_providers.json.example。留空则用单厂商配置。"},
