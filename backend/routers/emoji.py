@@ -26,7 +26,7 @@ from ..models import Account, EmojiManualMapping, User
 from ..schemas import EmojiManualImport, EmojiManualOut, EmojiSetFetch, EmojiSetItem
 from core.config import config
 from core.crypto import decrypt_session
-from deepseek_bot import red_cache as cache
+from core import cache
 
 router = APIRouter(prefix="/api/emoji", tags=["emoji"])
 log = logging.getLogger(__name__)

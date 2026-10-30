@@ -29,8 +29,8 @@ from .detector import KIND_LABELS, classify, find_captcha_quiz, is_red_packet
 from .emoji_decoder import decode_custom_emoji, extract_custom_emoji_ids
 from .filters import check_filters
 from .notifier import Notifier
-from deepseek_bot.red_dispatcher import dispatch_captcha
-from deepseek_bot.red_ai_solver import execute_ai_decision
+from core.dispatcher import dispatch_captcha
+from core.ai_solver import execute_ai_decision
 from .reporter import build_report
 from .vision.solver import CaptchaSolver
 
@@ -102,7 +102,7 @@ def _has_claim_carrier(msg, direct_keywords) -> bool:
     1. 按钮文字命中领取关键词（领取/领取红包…）
     2. callback 按钮是验证码选项形态（数字/短字母/emoji）"""
     from .buttons import btn_type, btn_text, iter_buttons
-    from deepseek_bot.red_detector import _looks_like_option
+    from core.detector import _looks_like_option
     kws = direct_keywords or ["领取"]
     for btn in iter_buttons(msg):
         label = btn_text(btn) or ""
@@ -153,8 +153,6 @@ class OKPayGrabber:
     async def _try_ai_fallback(self, chat_id, msg_id, rp, key, chat_title) -> bool:
         """red captcha claimer 解不出时 → fasi AI 思考 → 产出 decision → 执行。
         返回 True=AI 路径成功点到按钮，False=AI 也没辙。"""
-        from deepseek_bot.red_dispatcher import dispatch_captcha
-        from deepseek_bot.red_ai_solver import execute_ai_decision
         try:
             if not getattr(self.run, "ai_enabled", True):
                 return False
@@ -173,7 +171,7 @@ class OKPayGrabber:
                 self._done.add(key)
                 self.stats["success"] += 1
                 log.info(f"🤖 AI 路径成功 [{chat_title}] → button[{decision['button_index']}]")
-                await self._report_simple(chat_title, rp, __import__("core.claimers.base", fromlist=["ClaimResult"]).ClaimResult(True),
+                await self._report_simple(chat_title, rp, ClaimResult(True),
                                            {"detect": time.time(), "done": time.time(), "mode": "ai"},
                                            chat_id=key[0], msg_id=key[1])
             return ok

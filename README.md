@@ -1,101 +1,71 @@
-# ngzy-plus · AI Telegram 账号管家
+# 红包系统 · Web 控制台
 
-> 中文代号：大肥鱼
+Telegram 多账号红包自动领取系统 + Web 管理面板。
 
-Telegram 多账号/群组管理 + AI 编排助手。你用自然语言下指令，AI 调用工具替你完成：读消息、代回复、整理会话、群组运营、定时提醒、常驻网页操作。
+## 目录结构
 
-核心特性：每账号独立 IP + 独立设备指纹 + 独立浏览器 profile（Cookie 持久），操作全程审计 + 限流护栏。所有攻击性模块已于 2026-10-22 移除，定位为纯管理助手。
-
-## 目录
 ```
-deepseek_bot/          主程序(引擎层 + 工具层 + 多AI编排)
-  bot.py               核心(工具schema/执行器/提示词/心跳/面板/回调)
-  rich_msg.py          富文本(Telegram Rich Message: 表格/自定义表情/实体)
-  db.py / scheduler.py 数据与定时
-  memory_engine / group_memory / rag_engine  记忆与知识库
-  state_engine.py      项目现场固化(state.md)
-  group_mod.py         群管(违规识别/处置)
-  monitor.py           值守巡检
-  miniapp_server.py    TG 小程序后端(管理面板)
-tg_daemon.py           多账号常驻服务(本地 socket, 避免 session 锁)
-web_session_daemon.py  多账号常驻网页会话(每号独立 profile/指纹/代理, 页面不关)
-tg_user.py             多账号操作
-grok_secrets.py        密钥脱敏
-assistant_api.py       OpenAI 兼容 API 服务(可选)
-knowledge/toolPlugins/ 声明式插件(免改核心扩展工具)
-selftest.py            自检
+backend/          FastAPI 后端（账号/模块/群组/屏蔽/记录/配置/用户管理）
+  app.py          入口
+  runner.py       多账号调度（每号一个 asyncio 任务，红包并发分发）
+  settings_store.py  DB 配置 → RunConfig 组装
+  routers/        各业务路由
+  models.py       SQLAlchemy 模型
+  db.py           数据库连接
+core/             红包核心逻辑
+  grabber.py      监听调度（检测 → 分流 → 去重重试 → 报表）
+  detector.py     红包类型识别（direct/captcha/webapp/dm_captcha/fulilai/locked）
+  claimers/       五种领取器
+    direct.py     关键词领取（点 callback 按钮，最快）
+    captcha.py    窗口算式验证码（答案跨账号共享）
+    webapp.py     网页验证（AI 多模型并发解图片验证码）
+    dm_captcha.py 私信验证码
+    fulilai.py    福利来（hCaptcha token 池 + HTTP）
+  filters.py      领取策略过滤（关键词/币种/金额/条件/钱包）
+  emoji_decoder.py Custom Emoji → 字符（缩略图 MD5 缓存）
+  dispatcher.py   red 快路径 vs AI 思考路径分流
+  ai_solver.py    AI 决策执行
+  vision/solver.py 验证码视觉识别
+  config.py       全局配置（.env）
+  cache.py        Redis 封装
+  buttons.py      按钮解析
+  charset.py      字符归一化与算式求解
+  reporter.py     领取报表
+  notifier.py     通知（私聊 + 频道广播）
+  browser.py      Playwright / cloak 浏览器启动
+  crypto.py       session AES-256-GCM 加解密
+frontend/         Vue 3 + Element Plus 管理面板
+deploy/           nginx 配置脚本
 ```
 
 ## 快速开始
+
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-cp .env.example .env      # 填 DEEPSEEK_API_KEY / DEEPSEEK_BOT_TOKEN / OWNER_ID
-mkdir -p sessions && .venv/bin/python -m deepseek_bot.run
+cp .env.example .env      # 填 API_ID / API_HASH / DATABASE_URL / REDIS_URL 等
+.venv/bin/python -m uvicorn backend.app:app --host 0.0.0.0 --port 8000
 ```
-- 首次运行登录 bot token(无需手机号); 多账号功能需在 tg_user.py 配置各账号 session
-- 健康检查: `.venv/bin/python selftest.py`
-- 管理命令: `/start` 菜单 → 🧠模型/推理 · 📋后台任务 · /bg · /watch · /model
 
-## ⚠️ 必改（不改跑不起来 / 没有管理员）
+打开 `http://localhost:8000`，默认管理员账号在首次启动时由 `seed_admin_user` 创建。
+
+## 必改项
+
 ```bash
 cp .env.example .env
-# 必填: DEEPSEEK_API_KEY / DEEPSEEK_BOT_TOKEN / TG_API_ID / TG_API_HASH / OWNER_ID
-# OWNER_ID = 你的 Telegram 数字 ID; 不填则无人拥有管理权限
+# 必填: API_ID / API_HASH / DATABASE_URL / REDIS_URL
+# 可选: NOTIFY_BOT_TOKEN / BROADCAST_CHANNEL / VISION_API_KEY / CAPMONSTER_KEY
 ```
-`OWNER_ID` 不再写死在代码里，统一由 `.env` 注入；额外管理员用 `/grant` 提权并落盘到 `ok_ids.json`。
-查自己的 ID: 找任意 userinfo bot, 或看机器人启动日志里的 `chat_id`。
 
-## 操作护栏(内置)
-- **只读类**(读消息/搜索/统计/整理): AI 直接执行
-- **写入类**(代发/踢人/改群设置/删消息): 进审批队列, 你在 TG 点「批准/驳回」按钮; AI 也会先弹确认
-- **硬禁区**(代码里不存在): 批量私信陌生人 / 批量加群拉人 / 抓取成员用于外联
-- 每账号每分钟写操作限 10 次(防 FloodWait 封号); 全部操作落 `audit.log` 审计
+## 模块说明
 
-## 账号托管(多账号)
-- **配置**: 编辑 `accounts.json`(首次运行自动生成模板), 一个 JSON 条目 = 一个账号; 支持每号独立设备指纹 `device` 与代理出口 `proxy`
-- **登录**: 对 bot 说「登录 ops 号」→ 收到验证码后回「验证码 12345」→ (开了两步验证再回密码)
-- **日报**: 说「给我各账号的未读日报」→ AI 拉所有账号未读并汇总重点
-- **自动回复**: 编辑 `autoreply.json`, 例: `[{"accounts":["ops"],"match":"在吗","reply":"在的~","scope":"private"}]`
-- **消息路由**: 编辑 `routes.json`, 例: `[{"accounts":["main"],"match":"下单","action":"notify"}]`(命中即通知你)
-- **看板**: miniapp 打开 `/accounts` 页——账号在线状态/指纹代理标记/待审批数/审计流水, 15s 自刷
-
-## 常驻网页会话(web_session)
-AI 可以按账号打开网页并**把页面留在后台**, 后续跨多轮对话继续点:
-- `open` 打开并常驻 → `see` 看当前页(截图+正文) → `click` 点击(text/selector/坐标) → `type` 输入 → `scroll/tabs/switch`
-- 每个账号一个独立浏览器 profile 目录(`web_profiles/<账号>/`): Cookie、localStorage、IndexedDB 全保留, 浏览器/服务重启后仍是登录态
-- 每号独立指纹(UA/视口/时区/语言/WebGL)+ 独立代理(`accounts.json` 的 `proxy`, 或 `web.profile` 指到 `browser_profiles.json` 模板)
-- 全程 `audit.log` 审计, 写操作每号每分钟 10 次上限
-- 启动: 插件会自动拉起 `web_session_daemon.py`; 也可 systemd 常驻。依赖: `pip install playwright && playwright install chromium`
-
-## 按钮操作(识别 + 点击 bot 的 callback 按钮)
-AI 能读出消息上的按钮布局并按下指定按钮:
-- `tg act=buttons tgt=账号:群名:消息ID` — 列出该消息所有按钮(文字+行列位置)
-- `tg act=click tgt=账号:群名:消息ID:行:列` — 点击指定按钮(写入类, 过审批队列)
-- `tg act=messages ... raw` — 读消息时拿按钮原始结构(reply_markup)
-
-**示例**: 你说「去把 XX bot 的每日签到点了」→ AI 先 `buttons` 读布局 → 看到「每日签到」在 1 行 1 列 → 提交审批 → 你点「✅ 批准」→ AI 执行 `click` → 把结果发你。
-
-反向也成立: AI 通过 `ask`/`notify` 发按钮问你, 你点选项, 它拿到结果继续干活(审批队列就是这么实现的)。
-
-## 学习模式 · fasi 特助
-开启后 AI 以 **fasi（法西）** 特助人格工作：随叫随到、自主权放大、越用越懂你。
-- 自动学习：从你日常消息里抽取「以后/每次/记住/我喜欢/不要…」这类规矩与偏好，零额外模型成本；每 20 轮自动整理归档到 `knowledge/self_learned/`
-- 画像注入：每轮把习惯画像 + 高频场景注入系统提示，AI 默认照做，不用反复交代
-- 自主权：低风险/可逆操作直接执行、少反问、主动推进；对外发送/删除/踢人/付款等不可逆操作仍确认一次
-- 命令：`/fasi on|off|status|profile|list|add 内容|forget 序号|consolidate|autonomy high|normal`
-- 网页端：Mini App「设置 → fasi 学习模式」可开关、调自主权、删规矩、整理归档（`POST /api/learn`）
-- 工具：`learn act=status/profile/list/add/forget/consolidate/on/off/autonomy`（管理员）
-- 存储：`fasi_learning.json`（按 uid 隔离）；群聊里喊 `fasi` / `法西` 也会触发
-- 三端共用同一份档案：Telegram 对话、网页 Mini App、OpenAI 兼容 API（`assistant_api.py` 的 `learn` 工具）
-- 主人默认开启；其他管理员需手动 `/fasi on`
-
-## 定制点
-| 要改什么 | 改哪里 |
-|---|---|
-| 管理员名单(必改) | `bot.py` 顶部 `OK = {...}` 或 ok_ids.json |
-| 人格/语气 | `bot.py` 里 `sp=` 段落 |
-| 模型 | `MODEL / MODEL_PRO / MODEL_BETA` 常量 + `/model` 按钮 |
-| 工具能力 | 优先加 `knowledge/toolPlugins/*.json`(声明式, 免改核心) |
+| 模块 | 领取方式 | 跨账号共享 |
+|---|---|---|
+| direct | 点群内 callback 按钮 | callback data 固定，所有号共用 |
+| captcha | 解算式后点对应按钮 | 答案存 Redis 共享 |
+| webapp | /start 取 WebView → AI 解图验证码 | 仅 start_param 共享，验证码各解各的 |
+| dm_captcha | 私聊 bot 解算式 | start_param 共享 |
+| fulilai | hCaptcha token + HTTP | 一 token 一号 |
 
 ## 合规说明
-本项目用于管理**你自己拥有**的 Telegram 账号与群组。多账号自动化请遵守 Telegram 服务条款: 低频、自用、不群发、不抓取。攻击类功能模块已于 2026-10-22 全部移除。
+
+本项目用于管理你自己拥有的 Telegram 账号。多账号自动化请遵守 Telegram 服务条款。

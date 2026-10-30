@@ -14,7 +14,7 @@ import logging
 import re
 import time
 
-from .red_ai_solver import solve_redpacket
+from .ai_solver import solve_redpacket
 
 log = logging.getLogger("red.dispatcher")
 

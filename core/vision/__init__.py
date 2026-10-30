@@ -1,1 +1,1 @@
-from deepseek_bot.red_vision_solver import *
+from core.vision.solver import *

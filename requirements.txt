@@ -1,43 +1,28 @@
 # ==== 必需 ====
 telethon>=1.44.0
 httpx>=0.27
-socksio>=1.0            # httpx 走 socks5 代理(看板探测账号出口 IP)
-requests>=2.31
 python-dotenv>=1.0
 Pillow>=10.0
-lottie>=0.7.2            # TGS(Lottie) 贴纸渲染高清 PNG
-cairosvg>=2.9.1          # SVG→PNG，配合 lottie 渲染
-tgs>=0.6.0               # TGS 解析
-beautifulsoup4>=4.12
-lxml>=5.0
-trafilatura>=2.0
-ddgs>=9.0
-googlesearch-python>=1.2
-pypdf>=4.0
-reportlab>=4.0
 cryptography>=42.0
 
-# ==== API服务/支付(可选) ====
+# ==== 可选：TGS(Lottie) 贴纸渲染高清 PNG（emoji 解码用）====
+lottie>=0.7.2
+cairosvg>=2.9.1
+
+# ==== API 服务 ====
 fastapi>=0.110
 uvicorn>=0.29
 python-multipart>=0.0.9
 
-# ==== 可选能力(装了才有对应功能) ====
-# python-socks[asyncio]>=1.2  # 多账号独立代理出口(accounts.json 里配 proxy 时需要)
-# playwright>=1.44          # 常驻网页会话 web_session(每号独立浏览器 profile/指纹/代理); 装完再 playwright install chromium
-# faster-whisper>=1.0      # 本地语音识别
-# edge-tts>=7.0            # 语音合成
-# ddddocr>=1.5             # 本地验证码识别
-# paddleocr>=2.7           # 本地 OCR(占用较大)
-# jieba>=0.42              # 中文分词(RAG 检索用)
-# websocket-client>=1.7    # WebSocket 客户端
-# googlesearch-python      # 已含在主依赖(Google 搜索通道)
-
-# === redpacket / fasi-hongbao 融合依赖 (2026-10-23) ===
+# ==== 数据库与缓存 ====
 sqlalchemy[asyncio]>=2.0.30
 asyncpg>=0.29.0
 redis>=5.0.0
-python-socks[asyncio]>=2.4.0
+
+# ==== AI / 视觉识别 ====
 openai>=1.40.0
 pydantic>=2.7.0
-playwright>=1.44.0          # webapp claimer 可选, 不装也能跑 direct/captcha/dm
+
+# ==== 可选能力 ====
+# python-socks[asyncio]>=2.4.0  # 多账号独立代理出口
+# playwright>=1.44.0            # webapp claimer 网页验证码；装完再 playwright install chromium

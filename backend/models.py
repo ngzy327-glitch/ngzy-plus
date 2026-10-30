@@ -116,19 +116,6 @@ class EmojiManualMapping(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
-class ChatFilter(Base):
-    """群组过滤规则（白名单/黑名单）。已废弃，保留兼容旧数据。"""
-    __tablename__ = "chat_filters"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    chat_id: Mapped[int] = mapped_column(BigInteger, index=True)
-    title: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    username: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    members_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    mode: Mapped[str] = mapped_column(String(16))  # 'whitelist' | 'blacklist'
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
 class MonitoredGroup(Base):
     """秒包群组：所有账号窗口汇总去重，每群独立开关（默认开启）。"""
     __tablename__ = "monitored_groups"

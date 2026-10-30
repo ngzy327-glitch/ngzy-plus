@@ -271,7 +271,7 @@ def parse_think_settings(s: dict) -> dict:
 def parse_qa_bank(s: dict) -> dict[str, list[str]]:
     """答题库：每行 ``问题关键词=答案1/答案2`` → {关键词: [答案...]}。
 
-    命中逻辑在 deepseek_bot.red_dispatcher：红包问题文本包含关键词时，
+    命中逻辑在 core.dispatcher：红包问题文本包含关键词时，
     直接用答案去匹配按钮文字（忽略大小写/空格/装饰符），不走 AI。坏行忽略。"""
     bank: dict[str, list[str]] = {}
     for line in (s.get("captcha_qa_bank") or "").replace("\r", "").split("\n"):
