@@ -9,7 +9,7 @@ npm install
 npm run dev      # http://localhost:5173
 ```
 
-确保后端已启动（项目根目录 `python3 main.py`）。
+确保后端已启动（项目根目录 `python3 -m uvicorn backend.app:app --port 8000`）。
 
 ## 构建
 
