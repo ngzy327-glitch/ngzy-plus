@@ -1,7 +1,7 @@
 """秒包记录路由：分页查询 + 统计。"""
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select, desc
+from sqlalchemy import case, func, select, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import get_current_user
@@ -89,7 +89,7 @@ async def record_stats(user: User = Depends(get_current_user),
     row = (await s.execute(
         select(
             func.count(GrabRecord.id),
-            func.count(GrabRecord.id).filter(GrabRecord.ok.is_(True)),
+            func.count(case((GrabRecord.ok.is_(True), 1))),
         ).where(*count_conds)
     )).one()
     total = row[0] or 0
