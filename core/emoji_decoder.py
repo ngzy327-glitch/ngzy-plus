@@ -79,25 +79,36 @@ async def _ai_identify(thumb_bytes: bytes, want_digit: bool | None = None,
     img_bytes = _prep_image(thumb_bytes)
     b64 = base64.b64encode(img_bytes).decode()
 
+    payload = {
+        "model": model,
+        "max_tokens": 10,
+        "temperature": 0.0,
+        # 关闭思考：单字符识别不需要推理，开启后每次要 2-4s，批量识别整包会超时。
+        # 部分 OpenAI 兼容端点不认该参数，400 时自动去掉重试。
+        "enable_thinking": False,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                {"type": "text", "text": prompt},
+            ],
+        }],
+    }
+
     try:
         async with httpx.AsyncClient(timeout=15) as http:
             resp = await http.post(
                 f"{base_url}/chat/completions",
                 headers={"Authorization": f"Bearer {api_key}"},
-                json={
-                    "model": model,
-                    "max_tokens": 10,
-                    "temperature": 0.0,
-                    "extra_body": {"enable_thinking": False},
-                    "messages": [{
-                        "role": "user",
-                        "content": [
-                            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
-                            {"type": "text", "text": prompt},
-                        ],
-                    }],
-                },
+                json=payload,
             )
+            if resp.status_code == 400:
+                payload.pop("enable_thinking", None)
+                resp = await http.post(
+                    f"{base_url}/chat/completions",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    json=payload,
+                )
             if resp.status_code == 200:
                 answer = resp.json()["choices"][0]["message"]["content"].strip().upper()
                 if want_digit is True:
