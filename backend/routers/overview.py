@@ -5,7 +5,7 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import desc, func, select
+from sqlalchemy import case, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import get_current_user
@@ -77,7 +77,7 @@ async def overview(user: User = Depends(get_current_user),
     rows = (await s.execute(
         select(day.label("d"),
                func.count(GrabRecord.id),
-               func.count(GrabRecord.id).filter(GrabRecord.ok.is_(True)))
+               func.count(case((GrabRecord.ok.is_(True), 1), else_=None)))
         .where(GrabRecord.created_at >= since_bind, *record_conds)
         .group_by(day))).all()
     daily = {str(r[0]): (r[1], r[2]) for r in rows}
@@ -94,7 +94,7 @@ async def overview(user: User = Depends(get_current_user),
     # ── 累计总数/成功 ──
     row = (await s.execute(select(
         func.count(GrabRecord.id),
-        func.count(GrabRecord.id).filter(GrabRecord.ok.is_(True)))
+        func.count(case((GrabRecord.ok.is_(True), 1), else_=None)))
         .where(*record_conds))).one()
     total, success = row[0] or 0, row[1] or 0
 
