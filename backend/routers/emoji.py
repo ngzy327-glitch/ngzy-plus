@@ -16,7 +16,10 @@ from sqlalchemy import case, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import TelegramClient
 from telethon.sessions import StringSession
-from telethon.tl.functions.messages import GetStickerSetRequest
+from telethon.tl.functions.messages import (
+    GetCustomEmojiDocumentsRequest,
+    GetStickerSetRequest,
+)
 from telethon.tl.types import (
     DocumentAttributeCustomEmoji,
     DocumentAttributeSticker,
@@ -26,7 +29,15 @@ from telethon.tl.types import (
 from ..auth import get_current_user
 from ..db import get_session
 from ..models import Account, EmojiManualMapping, User
-from ..schemas import EmojiManualImport, EmojiManualOut, EmojiSetFetch, EmojiSetItem
+from ..schemas import (
+    EmojiManualImport,
+    EmojiManualOut,
+    EmojiRecognize,
+    EmojiRecognizeOut,
+    EmojiRecognizedItem,
+    EmojiSetFetch,
+    EmojiSetItem,
+)
 from core.config import config
 from core.crypto import decrypt_session
 from core import cache
@@ -132,7 +143,6 @@ async def import_manual(body: EmojiManualImport,
     # 失败不影响 doc_id 级映射（已落库 + 已写 Redis），仅记警告。
     char_map = {it.doc_id: it.character for it in body.items}
     try:
-        from telethon.tl.functions.messages import GetCustomEmojiDocumentsRequest
         from core.emoji_decoder import _download_thumb, _save_by_hash
         client = await _open_client(s)
     except Exception as e:
@@ -220,3 +230,92 @@ async def fetch_emoji_set(body: EmojiSetFetch,
 
     log.info(f"emoji 包 {short_name} 拉取成功，共 {len(items)} 个")
     return items
+
+
+@router.post("/recognize", response_model=EmojiRecognizeOut)
+async def recognize_emoji(body: EmojiRecognize,
+                          user: User = Depends(get_current_user),
+                          s: AsyncSession = Depends(get_session)):
+    """用视觉 AI 批量识别 emoji 字符，自动写入映射库（免逐个手填）。
+
+    入参优先用 short_name 拉整包，其次按 doc_ids 识别指定符号。
+    save=True 时同时写 doc_id 级（手动库优先命中）和缩略图 MD5 级
+    （同字形换新包照样生效），识别失败的条目不写库。
+    """
+    if not user.is_admin:
+        raise HTTPException(403, "仅管理员可操作")
+    if not (body.short_name or body.doc_ids):
+        raise HTTPException(400, "请提供 emoji 包名称或 doc_id 列表")
+    if not config.vision_api_key:
+        raise HTTPException(400, "未配置视觉 API Key，请先在「模块配置」填写识别密钥")
+
+    from core.emoji_decoder import _ai_identify, _download_thumb, _save_by_hash
+
+    client = await _open_client(s)
+    sem = asyncio.Semaphore(max(1, min(body.concurrency or 4, 8)))
+    try:
+        if body.short_name:
+            short_name = _parse_short_name(body.short_name)
+            try:
+                result = await client(GetStickerSetRequest(
+                    stickerset=InputStickerSetShortName(short_name=short_name),
+                    hash=0,
+                ))
+            except Exception as e:
+                log.exception(f"拉取 emoji 包 {short_name} 失败")
+                raise HTTPException(502, f"拉取 emoji 包失败：{e}")
+            docs = result.documents if hasattr(result, "documents") else []
+        else:
+            try:
+                docs = await client(GetCustomEmojiDocumentsRequest(document_id=body.doc_ids))
+            except Exception as e:
+                raise HTTPException(502, f"获取 emoji 文档失败：{e}")
+
+        async def _one(doc):
+            async with sem:
+                did, h, b = await _download_thumb(client, doc)
+                if not (h and b):
+                    return None
+                ch = await _ai_identify(b, body.want_digit, None)
+                return (did, h, ch) if ch else None
+
+        found = [r for r in await asyncio.gather(*[_one(d) for d in docs]) if r]
+    finally:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+
+    if body.save and found:
+        # doc_id 级：手动库，解码时优先命中（AI 只跑一次）
+        doc_ids = [did for did, _, _ in found]
+        existing = (await s.execute(
+            select(EmojiManualMapping).where(EmojiManualMapping.doc_id.in_(doc_ids))
+        )).scalars().all()
+        exist_map = {r.doc_id: r for r in existing}
+        backfill: dict[str, str] = {}
+        for did, _h, ch in found:
+            row = exist_map.get(did)
+            if row:
+                row.character = ch
+                row.source = "ai"
+            else:
+                s.add(EmojiManualMapping(doc_id=did, character=ch, source="ai"))
+            backfill[f"emoji:manual:{did}"] = ch
+        await s.commit()
+        await cache.mset(backfill)
+
+        # hash 级：缩略图字节一致 → 新包新 doc_id 命中同一字形
+        for did, h, ch in found:
+            try:
+                await _save_by_hash(h, ch, doc_id=did)
+                await cache.set(f"emoji:dochash:{did}", h)
+            except Exception as e:
+                log.debug(f"写入 hash 映射失败 {did}: {e}")
+        log.info(f"AI 自动识别入库 {len(found)}/{len(docs)} 个 emoji")
+
+    return EmojiRecognizeOut(
+        total=len(docs),
+        recognized=len(found),
+        items=[EmojiRecognizedItem(doc_id=did, character=ch) for did, _h, ch in found],
+    )

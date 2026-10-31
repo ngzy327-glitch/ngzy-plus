@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue"
-import { Delete, Plus, Refresh, Download } from "@element-plus/icons-vue"
+import { Delete, Plus, Refresh, Download, MagicStick } from "@element-plus/icons-vue"
 
 import { api } from "@/api"
 import PageHeader from "@/components/PageHeader.vue"
@@ -31,6 +31,73 @@ const submitting = ref(false)
 const setUrl = ref("")
 const setLoading = ref(false)
 const setEmojis = ref<SetEmoji[]>([])
+
+// AI 识别期望类型：自动 / 数字 / 字母（明确类型能显著提升识别准确率）
+const recognizeType = ref<"auto" | "digit" | "letter">("auto")
+const recognizing = ref(false)
+
+function wantDigitParam(): boolean | null {
+  if (recognizeType.value === "digit") return true
+  if (recognizeType.value === "letter") return false
+  return null
+}
+
+/** AI 识别整包并直接入库（无需人工填字符）。 */
+async function aiRecognizeImport() {
+  if (!setUrl.value.trim()) {
+    ElMessage.warning("请先填写 emoji 包链接或名称")
+    return
+  }
+  recognizing.value = true
+  try {
+    const res = await api.recognizeEmoji({
+      short_name: setUrl.value.trim(),
+      want_digit: wantDigitParam(),
+      save: true,
+    })
+    if (!res.recognized) {
+      ElMessage.warning(`AI 未能识别出字符（共 ${res.total} 个），请手动填写`)
+      return
+    }
+    ElMessage.success(
+      `AI 识别并入库 ${res.recognized}/${res.total} 个` +
+        (res.recognized < res.total ? "，未识别的可手动补" : "")
+    )
+    setEmojis.value = []
+    setUrl.value = ""
+    await load()
+  } catch (e) {
+    ElMessage.error("AI 识别失败：" + (e as Error).message)
+  } finally {
+    recognizing.value = false
+  }
+}
+
+/** AI 识别已拉取的列表，回填到输入框供人工核对后再导入。 */
+async function aiRecognizeFill() {
+  if (!setEmojis.value.length) {
+    ElMessage.warning("请先拉取 emoji 包")
+    return
+  }
+  recognizing.value = true
+  try {
+    const res = await api.recognizeEmoji({
+      doc_ids: setEmojis.value.map((e) => e.doc_id),
+      want_digit: wantDigitParam(),
+      save: false,
+    })
+    const map = new Map(res.items.map((i) => [i.doc_id, i.character]))
+    setEmojis.value.forEach((e) => {
+      const ch = map.get(e.doc_id)
+      if (ch) e.character = ch
+    })
+    ElMessage.success(`AI 识别出 ${res.recognized}/${res.total} 个，请核对后导入`)
+  } catch (e) {
+    ElMessage.error("AI 识别失败：" + (e as Error).message)
+  } finally {
+    recognizing.value = false
+  }
+}
 
 async function fetchSet() {
   if (!setUrl.value.trim()) {
@@ -159,7 +226,7 @@ onMounted(load)
         <div class="card-title">
           <el-icon><Download /></el-icon>
           <span>从 emoji 包导入（推荐）</span>
-          <span class="hint">粘贴 t.me/addemoji/XXX 链接，拉取所有 emoji 后填入对应字符</span>
+          <span class="hint">粘贴 t.me/addemoji/XXX 链接，可用 AI 自动识别入库</span>
         </div>
       </template>
 
@@ -170,9 +237,27 @@ onMounted(load)
           clearable
           @keyup.enter="fetchSet"
         />
+        <el-select v-model="recognizeType" class="type-select" title="AI 识别类型">
+          <el-option label="自动" value="auto" />
+          <el-option label="纯数字" value="digit" />
+          <el-option label="纯字母" value="letter" />
+        </el-select>
         <el-button type="primary" :icon="Download" :loading="setLoading" @click="fetchSet">
           拉取
         </el-button>
+        <el-button
+          type="success"
+          :icon="MagicStick"
+          :loading="recognizing"
+          @click="aiRecognizeImport"
+        >
+          AI 识别并入库
+        </el-button>
+      </div>
+
+      <div class="ai-hint">
+        「AI 识别并入库」直接识别整包并写入映射库，无需手动填字符；也可先「拉取」后点下方
+        「AI 识别填充」核对再导入。
       </div>
 
       <div v-if="setEmojis.length" class="set-grid">
@@ -200,6 +285,9 @@ onMounted(load)
       </div>
 
       <div v-if="setEmojis.length" class="actions">
+        <el-button :icon="MagicStick" :loading="recognizing" @click="aiRecognizeFill">
+          AI 识别填充
+        </el-button>
         <el-button type="primary" :icon="Plus" :loading="submitting" @click="submitSet">
           导入已填字符的 {{ setFilledCount }} 个
         </el-button>
@@ -318,7 +406,19 @@ onMounted(load)
 .set-input {
   display: flex;
   gap: 10px;
-  margin-bottom: 16px;
+  margin-bottom: 8px;
+  align-items: center;
+}
+
+.type-select {
+  width: 110px;
+  flex: 0 0 auto;
+}
+
+.ai-hint {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  margin-bottom: 12px;
 }
 
 .set-grid {

@@ -262,6 +262,19 @@ export const api = {
     http.post<Array<{ doc_id: string; alt: string; thumb_b64: string }>>(
       "/emoji/set", { short_name }
     ).then((r) => r.data),
+  // AI 批量识别（save=true 直接写库；false 只返回结果供人工复核）
+  recognizeEmoji: (payload: {
+    doc_ids?: string[]
+    short_name?: string
+    want_digit?: boolean | null
+    save?: boolean
+  }) =>
+    http
+      .post<{ total: number; recognized: number; items: Array<{ doc_id: string; character: string }> }>(
+        "/emoji/recognize",
+        payload
+      )
+      .then((r) => r.data),
 }
 
 

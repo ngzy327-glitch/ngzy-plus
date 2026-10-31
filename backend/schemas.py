@@ -202,3 +202,27 @@ class EmojiSetItem(BaseModel):
     @field_serializer("doc_id")
     def _ser_doc_id(self, v: int) -> str:
         return str(v)
+
+
+class EmojiRecognize(BaseModel):
+    """AI 批量识别 emoji 包的字符（整包 short_name 或指定 doc_ids）。"""
+    short_name: str | None = None
+    doc_ids: list[int] | None = None
+    want_digit: bool | None = None   # 期望类型：True 数字 / False 字母 / None 自动
+    save: bool = True                # 识别成功后直接写入映射库
+    concurrency: int = 4             # AI 并发数（1-8）
+
+
+class EmojiRecognizedItem(BaseModel):
+    doc_id: int
+    character: str
+
+    @field_serializer("doc_id")
+    def _ser_doc_id(self, v: int) -> str:
+        return str(v)
+
+
+class EmojiRecognizeOut(BaseModel):
+    total: int
+    recognized: int
+    items: list[EmojiRecognizedItem]
