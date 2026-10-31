@@ -607,6 +607,15 @@ class OKPayGrabber:
         if not self.run.monitor_enabled:
             return
 
+        # 私聊消息一律不做主流程处理：
+        # - 真正的红包都在群/频道里（via_bot 发送）
+        # - bot 私聊中的领取回执（dm_captcha/webapp）由各 claimer 内部的
+        #   临时 events.NewMessage(from_users=bot_id) 处理器负责，领取完即移除
+        # - bot 功能菜单（如 okpay 的「红包」子菜单）含「红包」关键词但不是真红包，
+        #   主流程若处理会循环点击菜单按钮，导致误操作
+        if getattr(event, "is_private", False):
+            return
+
         msg = event.message
         chat = event.chat
         chat_title = (getattr(chat, "title", None)
