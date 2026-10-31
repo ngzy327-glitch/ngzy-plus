@@ -24,9 +24,25 @@ log = logging.getLogger("core.direct")
 VERIFY_KW = ("请前往", "请先", "私聊", "机器人验证", "真人验证", "验证后领取", "完成验证")
 
 
+# 点击前解析 chat → InputPeer 的缓存上限（群数量到上限后整体清空，避免无限增长）
+_PEER_CACHE_MAX = 512
+
+
 class DirectClaimer:
     def __init__(self, client):
         self.client = client
+        self._peers: dict[int, object] = {}
+
+    async def _input_peer(self, chat_id: int):
+        """chat_id → InputPeer，命中缓存免去每次点击前的实体解析往返。"""
+        peer = self._peers.get(chat_id)
+        if peer is not None:
+            return peer
+        peer = await self.client.get_input_entity(chat_id)
+        if len(self._peers) > _PEER_CACHE_MAX:
+            self._peers.clear()
+        self._peers[chat_id] = peer
+        return peer
 
     async def claim(self, event, msg: Message, data: bytes, tm: dict) -> ClaimResult:
         """检测账号本地领取：复用 event 的 input_chat（最快，免解析 peer）。"""
@@ -48,7 +64,7 @@ class DirectClaimer:
         callback 只需 peer + msg_id + data，省去 get_messages 的 100-300ms 往返。"""
         tm["mode"] = "direct"
         try:
-            peer = await self.client.get_input_entity(chat_id)
+            peer = await self._input_peer(chat_id)
             res = await self.client(functions.messages.GetBotCallbackAnswerRequest(
                 peer=peer, msg_id=msg_id, data=data))
             tm["submit"] = time.time()

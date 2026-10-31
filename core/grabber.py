@@ -176,9 +176,10 @@ class OKPayGrabber:
                 self._done.add(key)
                 self.stats["success"] += 1
                 log.info(f"🤖 AI 路径成功 [{chat_title}] → button[{decision['button_index']}]")
-                await self._report_simple(chat_title, rp, ClaimResult(True),
-                                           {"detect": time.time(), "done": time.time(), "mode": "ai"},
-                                           chat_id=key[0], msg_id=key[1])
+                self._bg(self._report_simple(
+                    chat_title, rp, ClaimResult(True),
+                    {"detect": time.time(), "done": time.time(), "mode": "ai"},
+                    chat_id=key[0], msg_id=key[1]))
             return ok
         except Exception as e:
             log.warning(f"🤖 AI 路径异常: {e}")
@@ -227,6 +228,22 @@ class OKPayGrabber:
         self._inflight: set = set()
         self._attempts: dict = {}
         self._chat_blocked: dict = {}  # chat_id -> 截止时间
+        self._bg_tasks: set = set()  # 后台报告任务（不阻塞点击链路）
+
+    def _bg(self, coro):
+        """点击完成后的报告（落库/推送/通知）放后台执行。
+
+        领取结果已在 ClaimResult 里返回，报告不参与判定；后台化可避免
+        一批红包连发时，事件处理被 DB 写入/通知网络请求阻塞。"""
+        task = asyncio.create_task(self._safe_report(coro))
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    async def _safe_report(self, coro):
+        try:
+            await coro
+        except Exception as e:
+            log.debug(f"报告写入失败: {e}")
 
     # ---- 生命周期 ----
     async def start(self):
@@ -774,7 +791,7 @@ class OKPayGrabber:
                 else:
                     self.stats["failed"] += 1
                 r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
-                await self._report_simple(chat_title, rp, r, tm, chat_id=chat_id, msg_id=msg_id)
+                self._bg(self._report_simple(chat_title, rp, r, tm, chat_id=chat_id, msg_id=msg_id))
                 return r
             finally:
                 self._inflight.discard(key)
@@ -834,7 +851,7 @@ class OKPayGrabber:
             self.stats["failed"] += 1
 
         r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
-        await self._report_simple(chat_title, rp, r, tm, chat_id=key[0], msg_id=key[1])
+        self._bg(self._report_simple(chat_title, rp, r, tm, chat_id=key[0], msg_id=key[1]))
         return r
 
     async def _emit_webapp_log(self, chat_title, rp, r, tm):
@@ -890,7 +907,7 @@ class OKPayGrabber:
             self.stats["failed"] += 1
 
         r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
-        await self._report_simple(chat_title, rp, r, tm, chat_id=key[0], msg_id=key[1])
+        self._bg(self._report_simple(chat_title, rp, r, tm, chat_id=key[0], msg_id=key[1]))
         return r
 
     async def _run_callback_fast(self, rp, key, chat_id, msg_id, chat_title):
@@ -1014,7 +1031,7 @@ class OKPayGrabber:
             return None
         r, tm = result
         r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
-        await self._report(msg, chat_title, rp, r, tm)
+        self._bg(self._report(msg, chat_title, rp, r, tm))
         return r
 
     def _extract_bot(self, msg) -> str:
