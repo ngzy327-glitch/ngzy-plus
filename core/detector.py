@@ -377,7 +377,9 @@ def is_red_packet(text: str) -> bool:
         return False
     if any(kw in t for kw in config.red_packet_keywords):
         return True
-    if _MATH_RE.search(t):
+    # 先做廉价判定：没有「=?」结束符的消息不必跑算式正则，
+    # 否则超长广告文本会触发回溯扫描，卡死整个事件循环。
+    if ("?" in t or "？" in t) and ("=" in t or "＝" in t) and _MATH_RE.search(t):
         return True
     # 通用验证码红包门槛：不绑定任何钱包/bot 文案
     if any(kw in t for kw in ("验证码", "答案", "请选择", "选择", "领取")):

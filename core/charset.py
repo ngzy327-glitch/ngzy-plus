@@ -36,11 +36,15 @@ FULLWIDTH_OP = {
 # 运算符字符类（正则用）
 OP_CHARS = r"+\-−×✖*/÷＋－＊／"
 
+# 操作数字符类：排除空白、运算符和等式结尾，避免 \S+ 与运算符重叠
+# 造成灾难性回溯（长消息会让事件循环 100% CPU 卡死）。
+_OPERAND = rf"[^\s{OP_CHARS}=＝?？]+"
+
 # 算式正则（支持半角/全角运算符和等号）
-EXPR_RE = re.compile(rf"(\S+)\s*([{OP_CHARS}])\s*(\S+)")
+EXPR_RE = re.compile(rf"({_OPERAND})\s*([{OP_CHARS}])\s*({_OPERAND})")
 # 链式算式：≥2 个操作数（S + 2 + 0 + 0 = ?），整行一次匹配，
 # 避免二元正则只截到尾部两个操作数（旧版把 S+2+0+0 截成 0+0）
-MATH_RE = re.compile(rf"(\S+(?:\s*[{OP_CHARS}]\s*\S+)+)\s*[=＝]\s*[?？]")
+MATH_RE = re.compile(rf"(?>({_OPERAND}(?:\s*[{OP_CHARS}]\s*{_OPERAND})+))\s*[=＝]\s*[?？]")
 
 
 # ── 字符归一化 ──
