@@ -10,7 +10,7 @@ import logging
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core import cache
@@ -69,7 +69,8 @@ def _ordered():
     return select(MonitoredGroup).order_by(
         MonitoredGroup.pinned.desc(),
         MonitoredGroup.enabled.desc(),
-        MonitoredGroup.members_count.desc().nulls_last())
+        case((MonitoredGroup.members_count.is_(None), 1), else_=0),
+        MonitoredGroup.members_count.desc())
 
 
 async def _hot_reload(s: AsyncSession):
