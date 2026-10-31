@@ -17,6 +17,7 @@ Session 批量导入：
 import asyncio
 import base64
 import logging
+import time
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -50,10 +51,31 @@ from ..schemas import (
 log = logging.getLogger("backend.accounts")
 router = APIRouter(prefix="/api/accounts", tags=["accounts"])
 
-# 进行中的手机号登录：phone -> {client, hash}
+# 进行中的手机号登录：phone -> {client, hash, owner_id}
 _pending: dict[str, dict] = {}
-# 进行中的 QR 登录：bind_id -> {client, qr_login, task, done_event, …}
+# 进行中的 QR 登录：bind_id -> {client, qr_login, task, done_event, owner_id, created_at, …}
 _pending_qr: dict[str, dict] = {}
+_QR_TTL = 180  # 二维码会话最长保留 3 分钟（Telegram 二维码约 2 分钟过期）
+
+
+def _prune_pending_qr():
+    """清理超时未轮询的 QR 会话，避免 client/task 残留。"""
+    now = time.time()
+    for bid, e in list(_pending_qr.items()):
+        if now - e.get("created_at", now) <= _QR_TTL:
+            continue
+        _pending_qr.pop(bid, None)
+        task = e.get("task")
+        if task and not task.done():
+            task.cancel()
+        asyncio.create_task(_safe_disconnect(e["client"]))
+
+
+async def _safe_disconnect(client: TelegramClient):
+    try:
+        await client.disconnect()
+    except Exception:
+        pass
 
 
 # ──────────────────────── 共用工具 ────────────────────────
@@ -81,7 +103,9 @@ def _out(acc: Account) -> AccountOut:
     )
 
 
-async def _save_account(client: TelegramClient, s: AsyncSession, owner_id: int | None = None) -> Account:
+async def _save_account(client: TelegramClient, s: AsyncSession,
+                        owner_id: int | None = None,
+                        allow_owner_change: bool = False) -> Account:
     """从已登录 client 提取用户信息，绑定通知 bot，加密 session 后存入/更新 DB。"""
     me = await client.get_me()
     session_string = client.session.save()
@@ -93,6 +117,9 @@ async def _save_account(client: TelegramClient, s: AsyncSession, owner_id: int |
     acc = (await s.execute(
         select(Account).where(Account.phone == phone)
     )).scalar_one_or_none()
+    if acc is not None and owner_id is not None and acc.owner_id is not None \
+            and acc.owner_id != owner_id and not allow_owner_change:
+        raise HTTPException(403, "该 Telegram 账号已绑定其他用户")
     if acc is None:
         acc = Account(phone=phone, owner_id=owner_id)
         s.add(acc)
@@ -246,9 +273,12 @@ async def login_start(body: LoginStart, user: User = Depends(get_current_user)):
     phone = body.phone.strip()
     if not config.api_id or not config.api_hash:
         raise HTTPException(400, "未配置 API_ID / API_HASH")
-    # 清理同号旧连接
-    old = _pending.pop(phone, None)
+    # 同号旧连接：仅允许发起者本人重发，避免其他用户抢断在途登录
+    old = _pending.get(phone)
+    if old and old.get("owner_id") != user.id:
+        raise HTTPException(409, "该手机号正在登录中，请稍后重试")
     if old:
+        _pending.pop(phone, None)
         try:
             await old["client"].disconnect()
         except Exception:
@@ -260,7 +290,8 @@ async def login_start(body: LoginStart, user: User = Depends(get_current_user)):
     except Exception as e:
         await client.disconnect()
         raise HTTPException(400, f"发送验证码失败: {e}")
-    _pending[phone] = {"client": client, "hash": sent.phone_code_hash}
+    _pending[phone] = {"client": client, "hash": sent.phone_code_hash,
+                       "owner_id": user.id}
     # 验证码投递渠道：sms/app/call/flash_call 等。+888 匿名号只支持 app（发到已登录设备）
     code_type = type(sent.type).__name__.replace("SentCodeType", "").lower()
     log.info("login/start: phone=%s type=%s next=%s hash=%s",
@@ -278,6 +309,8 @@ async def login_code(body: LoginCode, user: User = Depends(get_current_user),
     if not p:
         log.warning("login/code: _pending 中无 phone=%s, keys=%s", phone, list(_pending.keys()))
         raise HTTPException(400, "请先获取验证码")
+    if p.get("owner_id") != user.id:
+        raise HTTPException(403, "无权操作该登录会话")
     client = p["client"]
     if not client.is_connected():
         log.info("login/code: client 已断开，重新连接...")
@@ -290,7 +323,7 @@ async def login_code(body: LoginCode, user: User = Depends(get_current_user),
     except Exception as e:
         log.error("login/code 失败: %s (type=%s)", e, type(e).__name__)
         raise HTTPException(400, f"验证码错误: {e}")
-    return await _finish_phone(phone, p["client"], s, user.id)
+    return await _finish_phone(phone, p["client"], s, user.id, user.is_admin)
 
 
 @router.post("/login/password")
@@ -300,17 +333,23 @@ async def login_password(body: LoginPassword, user: User = Depends(get_current_u
     p = _pending.get(phone)
     if not p:
         raise HTTPException(400, "登录会话已过期，请重新开始")
+    if p.get("owner_id") != user.id:
+        raise HTTPException(403, "无权操作该登录会话")
     try:
         await p["client"].sign_in(password=body.password)
     except Exception as e:
         raise HTTPException(400, f"两步验证失败: {e}")
-    return await _finish_phone(phone, p["client"], s, user.id)
+    return await _finish_phone(phone, p["client"], s, user.id, user.is_admin)
 
 
-async def _finish_phone(phone: str, client: TelegramClient, s: AsyncSession, owner_id: int):
-    acc = await _save_account(client, s, owner_id=owner_id)
-    await client.disconnect()
-    _pending.pop(phone, None)
+async def _finish_phone(phone: str, client: TelegramClient, s: AsyncSession,
+                        owner_id: int, allow_owner_change: bool = False):
+    try:
+        acc = await _save_account(client, s, owner_id=owner_id,
+                                  allow_owner_change=allow_owner_change)
+    finally:
+        await client.disconnect()
+        _pending.pop(phone, None)
     log.info("账号登录成功: %s (%s)", acc.name, phone)
     return {"done": True, "account": _out(acc).model_dump(mode="json")}
 
@@ -322,6 +361,7 @@ async def _finish_phone(phone: str, client: TelegramClient, s: AsyncSession, own
 async def qr_start(user: User = Depends(get_current_user)):
     if not config.api_id or not config.api_hash:
         raise HTTPException(400, "未配置 API_ID / API_HASH")
+    _prune_pending_qr()
     client = TelegramClient(StringSession(), config.api_id, config.api_hash)
     await client.connect()
     try:
@@ -337,6 +377,7 @@ async def qr_start(user: User = Depends(get_current_user)):
         "done_event": done_event,
         "result": False, "needs_password": False,
         "expired": False, "error": None,
+        "owner_id": user.id, "created_at": time.time(),
     }
 
     async def _bg_wait():
@@ -367,6 +408,8 @@ async def qr_poll(body: QRLoginPoll, user: User = Depends(get_current_user),
     entry = _pending_qr.get(body.bind_id)
     if not entry:
         raise HTTPException(400, "QR 登录会话不存在或已过期")
+    if entry.get("owner_id") != user.id:
+        raise HTTPException(403, "无权操作该登录会话")
 
     if not entry["done_event"].is_set():
         try:
@@ -386,7 +429,7 @@ async def qr_poll(body: QRLoginPoll, user: User = Depends(get_current_user),
         return {"needs_password": True, "bind_id": body.bind_id}
 
     if entry["result"]:
-        return await _finish_qr(body.bind_id, entry, s, user.id)
+        return await _finish_qr(body.bind_id, entry, s, user.id, user.is_admin)
 
     if entry["expired"]:
         _pending_qr.pop(body.bind_id, None)
@@ -405,20 +448,23 @@ async def qr_password(body: QRLoginPassword, user: User = Depends(get_current_us
     entry = _pending_qr.get(body.bind_id)
     if not entry:
         raise HTTPException(400, "QR 登录会话不存在或已过期")
+    if entry.get("owner_id") != user.id:
+        raise HTTPException(403, "无权操作该登录会话")
     try:
         await entry["client"].sign_in(password=body.password)
     except Exception as e:
         raise HTTPException(400, f"两步验证失败: {e}")
-    return await _finish_qr(body.bind_id, entry, s, user.id)
+    return await _finish_qr(body.bind_id, entry, s, user.id, user.is_admin)
 
 
-async def _finish_qr(bind_id: str, entry: dict, s: AsyncSession, owner_id: int):
-    acc = await _save_account(entry["client"], s, owner_id=owner_id)
+async def _finish_qr(bind_id: str, entry: dict, s: AsyncSession, owner_id: int,
+                     allow_owner_change: bool = False):
     try:
-        await entry["client"].disconnect()
-    except Exception:
-        pass
-    _pending_qr.pop(bind_id, None)
+        acc = await _save_account(entry["client"], s, owner_id=owner_id,
+                                  allow_owner_change=allow_owner_change)
+    finally:
+        await _safe_disconnect(entry["client"])
+        _pending_qr.pop(bind_id, None)
     log.info("QR 登录成功: %s (%s)", acc.name, acc.phone)
     return {"done": True, "account": _out(acc).model_dump(mode="json")}
 

@@ -3,6 +3,7 @@
 启动：uvicorn backend.app:app --reload --port 8000
 """
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -88,12 +89,15 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="浅秋科技v1", lifespan=lifespan)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],          # 本地内网控制台，放开跨域
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# 跨域默认关闭（前端同源部署 / Vite 代理无需 CORS）；确需跨域时用 CORS_ORIGINS 显式放行
+_cors_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+if _cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 app.include_router(accounts.router)
 app.include_router(settings.router)
@@ -115,12 +119,13 @@ _ERR_MAP = {
 
 @app.exception_handler(Exception)
 async def _global_error(request: Request, exc: Exception):
-    msg = str(exc)
+    raw = str(exc)
+    msg = "服务器内部错误"
     for pattern, zh in _ERR_MAP.items():
-        if pattern in msg:
+        if pattern in raw:
             msg = zh
             break
-    log.error("请求 %s 异常: %s", request.url.path, exc)
+    log.error("请求 %s 异常: %s", request.url.path, raw)
     return JSONResponse(status_code=500, content={"detail": msg})
 
 
