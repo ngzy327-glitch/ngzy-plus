@@ -368,6 +368,18 @@ def find_tcqb_emoji_quiz(msg, text: str) -> tuple[str, list[tuple[str, bytes]]] 
 
 _EXHAUSTED_RE = re.compile(r"剩余[:：]\s*0\s*/")
 
+# 最高规格拦截：陷阱词。发包人设的钩子（测挂/真人勿抢），出现即绝对不碰，
+# 凌驾于所有规则之上——不领取、不通知、不广播、不打日志。
+# 与验证类消息不同：陷阱词无需检查是否含红包关键词，无条件拦截。
+_TRAP_KW = ("测挂", "真人勿抢")
+
+
+def is_trap(text: str) -> bool:
+    """是否为陷阱消息（含「测挂」「真人勿抢」）。最高规格，无条件拦截。"""
+    t = _deinvis(text or "")
+    return any(kw in t for kw in _TRAP_KW)
+
+
 # 验证类消息关键词（非红包：进群验证/人机验证/作答等）。
 # 这些文案与红包互斥：消息含这些词且不含红包关键词 → 是群验证/人机验证，不是红包。
 # 用于避免把「请 xxx 作答 40+64=?」这类进群验证误当验证码红包点击（点错会风控）。
@@ -396,6 +408,9 @@ def is_red_packet(text: str) -> bool:
     3) 结构识别：含「验证码/答案/选择/领取」任一关键词（通用验证码红包，不依赖特定 bot）
     4) 排除已领完：文本含「剩余:0/N」→ 已无余额，直接跳过"""
     t = _deinvis(text or "")
+    # 最高规格：陷阱词（测挂/真人勿抢）无条件判定为非红包，凌驾所有规则
+    if is_trap(t):
+        return False
     # 已领完 → 不是可领红包
     if _EXHAUSTED_RE.search(t):
         return False
@@ -858,6 +873,10 @@ def classify(msg, direct_keywords: list[str] | None = None,
     领取分类优先级：direct > captcha > fulilai > webapp(vweb--) > dm_captcha(其余 URL)。"""
     text = decoded_text or getattr(msg, "text", None) or getattr(msg, "raw_text", None) or ""
     if not getattr(msg, "reply_markup", None):
+        return None
+
+    # 最高规格：陷阱词（测挂/真人勿抢）直接跳过，凌驾所有规则，不领取/不通知/不广播
+    if is_trap(text):
         return None
 
     # 验证类消息（进群验证/人机验证/作答等）不是红包：即使有算式+选项按钮也直接跳过，

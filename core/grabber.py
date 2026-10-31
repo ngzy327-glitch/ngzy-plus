@@ -73,6 +73,10 @@ def _text_has_redpacket_feature(text: str, _direct_keywords) -> bool:
     即使按钮有「领取」也会被挡在门控外，不进入检测链路、不产生日志。"""
     from .config import config as _cfg
     t = (text or "")
+    # 最高规格：陷阱词（测挂/真人勿抢）无条件判定非红包，凌驾所有规则
+    from .detector import is_trap
+    if is_trap(t):
+        return False
     # 验证类消息（进群验证/人机验证/作答等）不是红包，直接跳过
     from .detector import _is_verification
     if _is_verification(t):
@@ -617,10 +621,17 @@ class OKPayGrabber:
             return
 
         msg = event.message
+        text = getattr(msg, "text", None) or getattr(msg, "raw_text", None) or ""
+
+        # 最高规格：陷阱词（测挂/真人勿抢）无条件忽略，凌驾所有规则，
+        # 不领取/不通知/不广播/不打日志（连 debug 都不打，避免刷屏）
+        from .detector import is_trap
+        if is_trap(text):
+            return
+
         chat = event.chat
         chat_title = (getattr(chat, "title", None)
                       or getattr(chat, "first_name", None) or "私聊")
-        text = getattr(msg, "text", None) or getattr(msg, "raw_text", None) or ""
 
         # 屏蔽规则：私信/群/频道/用户/机器人 命中即忽略（不检测/不领取/不通知/不广播）
         block_reason = self._blocked(event, msg)
