@@ -23,6 +23,9 @@ log = logging.getLogger("core.direct")
 # 回执要求先去验证（如「🔐 请前往 @kpay 进行真人验证」）：不能算领取成功
 VERIFY_KW = ("请前往", "请先", "私聊", "机器人验证", "真人验证", "验证后领取", "完成验证")
 
+# 流水/门槛未达标（紫荆城等钱包会在回执里报「流水未达标，不能领取」，不能算成功）
+TURNOVER_KW = ("未达标", "不能领取", "无法领取", "流水不足", "流水未", "不满足条件")
+
 
 # 点击前解析 chat → InputPeer 的缓存上限（群数量到上限后整体清空，避免无限增长）
 _PEER_CACHE_MAX = 512
@@ -53,10 +56,11 @@ class DirectClaimer:
                 peer=peer, msg_id=msg.id, data=data))
             tm["submit"] = time.time()
             text = res.message or ""
+            url = getattr(res, "url", None) or ""
         except Exception as e:
             log.debug(f"直接领取异常: {e}")
             return ClaimResult(False, retryable=True)
-        return self._judge(text, tm)
+        return self._judge(text, tm, url)
 
     async def claim_fast(self, chat_id: int, msg_id: int, data: bytes, tm: dict) -> ClaimResult:
         """跨账号快路径：仅凭 (chat_id, msg_id, data) 点击，不需要群消息对象。
@@ -69,13 +73,17 @@ class DirectClaimer:
                 peer=peer, msg_id=msg_id, data=data))
             tm["submit"] = time.time()
             text = res.message or ""
+            url = getattr(res, "url", None) or ""
         except Exception as e:
             log.debug(f"直接领取异常(fast): {e}")
             return ClaimResult(False, retryable=True)
-        return self._judge(text, tm)
+        return self._judge(text, tm, url)
 
-    def _judge(self, text: str, tm: dict) -> ClaimResult:
-        """统一判定 callback 反馈文本 → ClaimResult。"""
+    def _judge(self, text: str, tm: dict, url: str = "") -> ClaimResult:
+        """统一判定 callback 反馈文本 → ClaimResult。
+
+        部分钱包（如紫荆城）点击成功/失败都不回文字，而是返回一个 url
+        （打开注册/网页），或者干脆空回执。不能把这些当成「未抢到」盲目重试。"""
         tm["feedback"] = text
         amount = extract_amount(text)
 
@@ -83,9 +91,9 @@ class DirectClaimer:
         if any(k in text for k in EMPTY_KW):
             log.info(f"🈳 {text.strip()}")
             return ClaimResult(False, amount, retryable=False)
-        if any(k in text for k in BLOCKED_KW):
+        if any(k in text for k in BLOCKED_KW) or any(k in text for k in TURNOVER_KW):
             log.info(f"🚫 {text.strip()}")
-            return ClaimResult(False, amount, retryable=False)
+            return ClaimResult(False, amount, retryable=False, error_reason="blocked")
 
         # 2.5) 要求先去验证 → 未领取，不能按「非空文本」乐观判成功
         if any(k in text for k in VERIFY_KW):
@@ -110,5 +118,12 @@ class DirectClaimer:
             log.info(f"💰 {text.strip()}")
             return ClaimResult(True, amount, "direct", retryable=False)
 
-        # 5) 完全无反馈 → 可重试
-        return ClaimResult(False, retryable=True)
+        # 5) 有链接无文字 → 要求打开网页/注册领取，不是「未抢到」，也不该重试
+        if url:
+            tm["feedback"] = f"需打开网页领取: {url}"
+            log.info(f"🔗 无文字回执，机器人返回链接: {url}")
+            return ClaimResult(False, retryable=False, error_reason="blocked")
+
+        # 6) 空回执（部分钱包静默到账/静默拒绝）→ 不盲目重试，由上层查红包状态确认
+        tm["feedback"] = "无回执（机器人未返回文字）"
+        return ClaimResult(False, retryable=False, error_reason="no_feedback")

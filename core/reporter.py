@@ -28,6 +28,7 @@ ERROR_REASON_LABELS: dict[str, str] = {
     "blocked": "条件不满足",
     "wrong_captcha": "验证码识别错误",
     "premium": "需要会员",
+    "no_feedback": "无回执（未确认到账）",
 }
 
 

@@ -971,6 +971,8 @@ class OKPayGrabber:
         # 编辑消息（如解锁后变可领）用 edit_date 算响应，否则用 msg.date
         base_ts = (msg.edit_date.timestamp() if msg.edit_date else msg.date.timestamp())
         tm0 = {"detect": time.time(), "msg_date": base_ts}
+        # 点击前的红包正文（空回执时用它比对剩余份数，确认是否静默到账）
+        before_text = getattr(msg, "raw_text", None) or ""
 
         result = last = None
         while self._attempts.get(key, 0) < self.run.max_attempts:
@@ -1031,8 +1033,38 @@ class OKPayGrabber:
             return None
         r, tm = result
         r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
+        if not r.ok and r.error_reason == "no_feedback":
+            ok, amount = await self._confirm_silent_direct(
+                msg.chat_id, msg.id, before_text)
+            if ok:
+                r.ok, r.amount, r.error_reason = True, amount, None
+                r.retryable = False
+                tm["feedback"] = "机器人无文字回执，已按红包剩余减少确认为到账"
+                self._done.add(key)
+                self.stats["success"] += 1
         self._bg(self._report(msg, chat_title, rp, r, tm))
         return r
+
+    async def _confirm_silent_direct(self, chat_id, msg_id, before_text):
+        """空回执确认：1s 后回查红包消息，剩余份数减少 → 判定本次已到账。
+
+        只认「剩余 x/N 减少」这种无歧义信号；正文被改成中奖名单（按昵称脱敏）
+        时无法归属到具体账号，保持「无回执（未确认）」，避免把别人的中奖算到自己头上。"""
+        await asyncio.sleep(1.0)
+        try:
+            m = await self.client.get_messages(chat_id, ids=msg_id)
+        except Exception:
+            return False, None
+        raw = getattr(m, "raw_text", None) or ""
+        b = re.search(r"剩余[:：]?\s*(\d+)\s*/\s*(\d+)", before_text or "")
+        a = re.search(r"剩余[:：]?\s*(\d+)\s*/\s*(\d+)", raw)
+        if b and a:
+            try:
+                if int(a.group(1)) < int(b.group(1)):
+                    return True, None
+            except ValueError:
+                pass
+        return False, None
 
     def _extract_bot(self, msg) -> str:
         """从消息中提取红包来源 bot（via_bot 或发送者）。"""
