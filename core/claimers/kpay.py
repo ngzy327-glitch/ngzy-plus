@@ -7,6 +7,11 @@
 3. @kpay 私聊会出验证题（emoji 算式），答对返回「✅ 验证已通过」，账号级永久解锁。
 4. 解锁后回群点「答案对应槽位」→「🎉 恭喜！你领取了 X USDT」。
 
+两版题面都支持：
+- 老版：按钮是无意义槽位名（RH/Rhq…），答案按数字 → oN 映射，命中后落 Redis/PG。
+- 新版：按钮本身就是答案文本（S200 / S200w / 9200 …），答案由字母+数字拼接
+  （如 S + 2 + 0 + 0 → S200），直接按文本匹配点击。
+
 槽位映射（答案数字 → 槽位 data）持久化在 Redis，并异步落 PG settings。
 未命中映射时按 o0→o5 顺序穷举（点错只提示「答案错误」，不锁号）。
 """
@@ -25,6 +30,7 @@ from telethon.tl.functions.messages import GetCustomEmojiDocumentsRequest
 from telethon.tl.types import MessageEntityCustomEmoji
 
 from core.buttons import btn_text, cb_data, iter_buttons
+from core.charset import ALPHA_TO_DIGIT, MATH_RE, normalize_operand, solve_expr_with_buttons
 from core.config import config as app_config
 from core.emoji_decoder import _download_thumb, decode_custom_emoji
 
@@ -41,7 +47,8 @@ log = logging.getLogger("core.kpay")
 ENVELOPE_PREFIX = b"envelope_verify_"
 VERIFY_PREFIX = b"envelope_global_human_verify_"
 SLOT_MAP_KEY = "kpay:slot_map"
-ASK_VERIFY_KW = "请前往"
+# 点击后要求先私聊验证的回执关键词（新版 KPay 文案多样，统一用包含匹配）
+ASK_VERIFY_KW = ("请前往", "请先", "私聊", "机器人验证", "真人验证", "验证后领取", "完成验证")
 WRONG_KW = ("答案错误", "答案錯誤", "请重试", "請重試")
 PASS_KW = ("验证已通过", "驗證已通過")
 QUIZ_TITLE_KW = ("请回答问题验证身份", "請回答問題驗證身份")
@@ -56,6 +63,57 @@ def is_kpay_packet(msg) -> list[tuple[str, bytes]] | None:
         if data and data.startswith(ENVELOPE_PREFIX):
             out.append((btn_text(btn), data))
     return out or None
+
+
+def _norm(s: str) -> str:
+    return normalize_operand(s or "").upper()
+
+
+def _match_label(answer: str, buttons: list[tuple[str, bytes]]) -> tuple[str, bytes] | None:
+    """答案 → 对应选项按钮：归一化精确匹配，再退一步去前导零匹配。
+
+    新版 KPay 选项本身就是答案文本（如 S200 / S200w / 9200），
+    老版是 RH/Rhq 这类无意义槽位名（匹配不到，走数字槽位兜底）。"""
+    if not answer:
+        return None
+    a = _norm(answer)
+    for label, data in buttons:
+        if _norm(label) == a:
+            return label, data
+    a0 = a.lstrip("0")
+    if a0:
+        for label, data in buttons:
+            if _norm(label).lstrip("0") == a0:
+                return label, data
+    return None
+
+
+def _numeric_expr(expr: str) -> str:
+    """字母按形近纠偏成数字（O→0 / I→1 / S→5 …），供老式纯数字题兜底求解。"""
+    return "".join(ALPHA_TO_DIGIT.get(c, c) if c.isalpha() else c for c in expr)
+
+
+def _pick_quiz_target(answer: str, buttons: list[tuple[str, bytes]]) -> tuple[str, bytes] | None:
+    """私聊验证题答案 → 选项按钮：先按文本匹配（新版），再按 oN 槽位取模（老版）。"""
+    hit = _match_label(answer, buttons)
+    if hit:
+        return hit
+    slot_buttons: dict[int, tuple[str, bytes]] = {}
+    for label, data in buttons:
+        if not data or not data.startswith(VERIFY_PREFIX):
+            continue
+        m = re.match(r"^o(\d+)$", data.decode().rsplit("_", 1)[-1])
+        if m:
+            slot_buttons[int(m.group(1))] = (label, data)
+    if not slot_buttons:
+        return None
+    digits = re.findall(r"\d+", answer or "")
+    if not digits:
+        return None
+    val = int(digits[-1])
+    n = max(slot_buttons) + 1
+    final = val % n if (val >= n or val < 0) else val
+    return slot_buttons.get(final)
 
 
 def _expr_line(raw: str) -> str | None:
@@ -284,9 +342,12 @@ class KpayClaimer:
         if not api_key:
             return None
 
-        prompt = ("这是一个数学算式，其中用 emoji 艺术字表示数字。"
-                  "请先辨认每个 emoji 代表的数字，然后计算整个算式的结果。"
-                  "只回答最终的数字结果，不要任何解释或其他文字。")
+        prompt = ("这是一个算式，其中用 emoji 艺术字表示数字或字母。"
+                  "行首的钥匙/锁等装饰 emoji 不属于算式，请忽略。"
+                  "请先辨认每个 emoji 代表的字符，然后计算整个算式的结果。"
+                  "若算式中含字母，结果由字母和数字按原顺序拼接"
+                  "（例如 S + 2 + 0 + 0 的结果是 S200）。"
+                  "只回答最终结果（纯数字或字母数字组合），不要任何解释。")
         b64 = base64.b64encode(img_bytes).decode()
 
         async def _one():
@@ -305,9 +366,15 @@ class KpayClaimer:
                     )
                     if resp.status_code == 200:
                         text = resp.json()["choices"][0]["message"]["content"].strip()
-                        nums = re.findall(r"-?\d+", text)
-                        if nums:
-                            return int(nums[-1])
+                        tokens = re.findall(r"[A-Za-z0-9]+", text)
+                        # 优先取含数字的 token（答案几乎都含数字），避免把 "S200"
+                        # 前面的英文单词误当结果
+                        picks = [t.upper() for t in tokens]
+                        with_digit = [t for t in picks if any(c.isdigit() for c in t)]
+                        if with_digit:
+                            return with_digit[-1]
+                        if picks:
+                            return picks[-1]
             except Exception:
                 pass
             return None
@@ -324,21 +391,42 @@ class KpayClaimer:
         log.info(f"🖼️ 整图识别分歧放弃: {dict(cnt)}")
         return None
 
-    async def _decode(self, msg) -> tuple[int | None, list[str]]:
+    async def _decode(self, msg) -> tuple[str | None, list[str]]:
+        """解出题目答案（字符串：纯数字或「字母+数字」拼接，如 S200）。"""
         doc_ids = self._expr_doc_ids(msg)
         dec: dict[int, str] = {}
         if doc_ids:
+            # want_digit=None：新版 KPay 题面含字母 emoji（S / A…），强制按数字识别会读错
             dec = await decode_custom_emoji(
-                self.client, doc_ids, want_digit=True,
+                self.client, doc_ids, want_digit=None,
                 vision_config=self._vision_cfg(),
             )
         # 逐个 emoji 全部解码成功 → 用逐个识别结果（快）
         if len(dec) == len(doc_ids):
             expr, used = _expr_text(msg, dec)
-            return _solve(expr), used
+            # 行首装饰 emoji（🔑 等）解码后可能混进算式，先按算式正则取干净片段
+            m = MATH_RE.search(expr)
+            if m:
+                expr = m.group(0)
+            labels = [btn_text(b) for b in iter_buttons(msg)]
+            answer, _corr = solve_expr_with_buttons(expr, labels)
+            if answer and _match_label(answer, [(l, b"") for l in labels if l]):
+                log.info(f"🧮 {expr} → {answer}（匹配选项）")
+                return answer, used
+            # 新版（选项本身含数字，如 S200 / 9200）：答案必须命中选项，
+            # 认错直接交给整图识别，绝不按数字乱猜
+            labels_with_digit = any(
+                any(c.isdigit() for c in _norm(l)) for l in labels if l)
+            if not labels_with_digit:
+                # 老版（选项是无意义槽位名 RH/Rhq…）：字母纠偏成数字后按数值求解
+                num = _solve(_numeric_expr(expr))
+                if num is not None:
+                    log.info(f"🧮 {expr} → {num}（数字槽位）")
+                    return str(num), used
+            log.info(f"🧮 逐个识别结果 {answer or '?'} 未命中选项，切换整图识别")
 
         # 有 emoji 无法确定 → 用整图识别兜底（让 AI 看完整算式）
-        log.info("🖼️ 逐个 emoji 识别有不确定项，切换整图识别...")
+        log.info("🖼️ 整图识别兜底...")
         answer = await self._decode_by_image(msg)
         if answer is not None:
             return answer, []
@@ -397,7 +485,10 @@ class KpayClaimer:
     # ── 私聊真人验证 ──
 
     async def _latest_quiz(self, bot, timeout: float = 10.0):
-        """取最新且未作答的验证题（必须还有 envelope_global_human_verify 按钮）。"""
+        """取最新且未作答的验证题：带 callback 选项 + 算式/验证文案。
+
+        新旧两版 @kpay 题面格式不同（老版固定标题 + envelope_global_human_verify
+        按钮，新版选项直接是答案文本），这里统一按「有按钮 + 含验证特征」判定。"""
         deadline = time.monotonic() + timeout
         while True:
             try:
@@ -409,71 +500,21 @@ class KpayClaimer:
                 t = m.raw_text or ""
                 if any(k in t for k in PASS_KW):
                     continue  # 已通过的题跳过
-                if any(k in t for k in QUIZ_TITLE_KW):
-                    # 必须还有验证选项按钮才算未作答
-                    has_btn = False
-                    for btn in iter_buttons(m):
-                        d = cb_data(btn)
-                        if d and d.startswith(VERIFY_PREFIX):
-                            has_btn = True
-                            break
-                    if has_btn:
-                        return m
-                    # 有标题但无按钮 → 已作答过，继续找更旧的
+                has_btn = any(cb_data(b) for b in iter_buttons(m))
+                if not has_btn:
+                    continue
+                if (any(k in t for k in QUIZ_TITLE_KW)
+                        or MATH_RE.search(t) or "验证" in t):
+                    return m
             if time.monotonic() >= deadline:
                 return None
             await asyncio.sleep(1.0)
 
-    async def _answer_quiz(self, bot, quiz, force_reidentify: bool = False,
-                           forced_answer: int | None = None) -> str:
-        """作答一道题。返回 'pass' / 'wrong' / ''（未知）。
-        forced_answer 不为 None 时跳过 AI 解码，直接点该选项（暴力枚举用）。"""
-        if forced_answer is not None:
-            answer = forced_answer
-            chars = [str(forced_answer)]
-        else:
-            if force_reidentify:
-                doc_ids = self._expr_doc_ids(quiz)
-                if doc_ids:
-                    from core.emoji_decoder import reidentify_docs
-                    await reidentify_docs(self.client, doc_ids, want_digit=True,
-                                          vision_config=self._vision_cfg())
-            answer, chars = await self._decode(quiz)
-            if answer is None:
-                log.warning(f"⚠️ @kpay 验证题解码失败: {chars}")
-                return ""
-
-        # 收集所有选项按钮，按 data 后缀索引（o0~o8 → 0~8）
-        slot_buttons: dict[int, bytes] = {}
-        for btn in iter_buttons(quiz):
-            data = cb_data(btn)
-            if not data or not data.startswith(VERIFY_PREFIX):
-                continue
-            suffix = data.decode().rsplit("_", 1)[-1]
-            m = re.match(r"^o(\d+)$", suffix)
-            if m:
-                slot_buttons[int(m.group(1))] = data
-        if not slot_buttons:
-            log.warning("⚠️ @kpay 验证题无选项按钮")
-            return ""
-        n_slots = max(slot_buttons) + 1  # 选项数量（通常 9，索引 0~8）
-
-        # 答案映射到选项范围：超出则取模（9 个选项 → 答案 mod 9）
-        final = answer
-        if final >= n_slots or final < 0:
-            final = final % n_slots
-            log.info(f"🧮 @kpay 验证题 → {answer}（超出 0~{n_slots-1}，取模 → {final}）")
-        else:
-            log.info(f"🧮 @kpay 验证题 → {answer}（选项 {final}/{n_slots}）")
-
-        target_data = slot_buttons.get(final)
-        if not target_data:
-            log.warning(f"⚠️ 选项 {final} 不存在，可用: {sorted(slot_buttons)}")
-            return ""
-
+    async def _answer_quiz(self, bot, quiz, label: str, data: bytes) -> str:
+        """点击验证题的某个选项。返回 'pass' / 'wrong' / ''（未知）。"""
         try:
             res = await self.client(functions.messages.GetBotCallbackAnswerRequest(
-                peer=bot, msg_id=quiz.id, data=target_data))
+                peer=bot, msg_id=quiz.id, data=data))
             cb_text = (getattr(res, "message", None) or "").strip()
             if cb_text:
                 log.info(f"📩 验证回执(callback): {cb_text[:80]}")
@@ -503,11 +544,8 @@ class KpayClaimer:
                 if any(k in t for k in WRONG_KW):
                     return "wrong"
                 # 题目还在但按钮消失了 → 已作答（答错）
-                if any(k in t for k in QUIZ_TITLE_KW):
-                    still_has_btn = any(
-                        cb_data(b) and cb_data(b).startswith(VERIFY_PREFIX)
-                        for b in iter_buttons(cur)
-                    )
+                if any(k in t for k in QUIZ_TITLE_KW) or MATH_RE.search(t):
+                    still_has_btn = any(cb_data(b) for b in iter_buttons(cur))
                     if not still_has_btn:
                         return "wrong"
             # 检查是否有新消息（新题=上题答错）
@@ -537,7 +575,15 @@ class KpayClaimer:
                 return False
 
         for attempt in range(1, max_tries + 1):
-            quiz = await self._latest_quiz(bot)
+            quiz = await self._latest_quiz(bot, timeout=5.0)
+            if quiz is None:
+                # 从未和 bot 私聊过时先发 /start 触发验证题
+                try:
+                    await self.client.send_message(bot, "/start")
+                    log.info("📨 已向 @kpay 发送 /start，等待验证题")
+                except Exception as e:
+                    log.debug(f"发送 /start 失败: {e}")
+                quiz = await self._latest_quiz(bot, timeout=8.0)
             if quiz is None:
                 log.info("⏳ 未取到 @kpay 验证题（可能已解锁）")
                 return False
@@ -547,33 +593,18 @@ class KpayClaimer:
                 log.warning(f"⚠️ @kpay 验证题解码失败: {chars}")
                 return False
 
-            # 收集选项按钮
-            slot_buttons: dict[int, bytes] = {}
-            for btn in iter_buttons(quiz):
-                data = cb_data(btn)
-                if data and data.startswith(VERIFY_PREFIX):
-                    m = re.match(r"^o(\d+)$", data.decode().rsplit("_", 1)[-1])
-                    if m:
-                        slot_buttons[int(m.group(1))] = data
-            if not slot_buttons:
-                log.warning("⚠️ 验证题无选项按钮")
-                return False
-
-            n = len(slot_buttons)
-            final = answer % n if answer >= n or answer < 0 else answer
-            if final != answer:
-                log.info(f"🧮 @kpay 验证题 → {answer}（超出 0~{n-1}，取模 → {final}）")
-            else:
-                log.info(f"🧮 @kpay 验证题 → {answer}（选项 {final}/{n}）")
-
-            target = slot_buttons.get(final)
+            options = [(btn_text(b), cb_data(b)) for b in iter_buttons(quiz) if cb_data(b)]
+            target = _pick_quiz_target(answer, options)
             if not target:
-                log.warning(f"⚠️ 选项 {final} 不存在")
+                log.warning(f"⚠️ @kpay 验证题无匹配选项（答案 {answer}，"
+                            f"选项 {[l for l, _ in options]}）")
                 return False
+            label, data = target
+            log.info(f"🧮 @kpay 验证题 → {answer}（选项 {label}）")
 
-            verdict = await self._answer_quiz(bot, quiz, forced_answer=final)
+            verdict = await self._answer_quiz(bot, quiz, label, data)
             if verdict == "pass":
-                log.info(f"✅ KPay 真人验证已通过（答案 {final}）")
+                log.info(f"✅ KPay 真人验证已通过（答案 {answer}）")
                 return True
             log.warning(f"❌ KPay 验证题答错（第 {attempt}/{max_tries} 次）")
 
@@ -596,22 +627,32 @@ class KpayClaimer:
             log.debug(f"KPay 题目解码异常: {e}")
         tm["answer"] = answer
 
-        slots = await self._load_slots()
-        # 群红包 6 个槽位（o0~o5），答案超出范围取模
-        if answer is not None and answer >= len(buttons):
-            log.info(f"🧮 群红包答案 {answer} 超出槽位数({len(buttons)})，取模 → {answer % len(buttons)}")
-            answer = answer % len(buttons)
-        known = (slots.get(str(answer)) or {}).get("slot") if answer is not None else None
-
         order: list[tuple[str, bytes]] = []
-        if known:
-            for label, data in buttons:
-                if data.decode().rsplit("_", 1)[-1] == known:
-                    order.append((label, data))
-                    break
-        for item in buttons:
-            if item not in order:
-                order.append(item)
+        known = None
+        hit = _match_label(answer, buttons) if answer else None
+        if hit:
+            # 新版：选项文本就是答案，直接点对应按钮
+            order.append(hit)
+        elif answer and answer.isdigit():
+            # 老版：按钮是无意义槽位名，按「答案数字 → oN 槽位」映射
+            slots = await self._load_slots()
+            num = int(answer)
+            if num >= len(buttons):
+                log.info(f"🧮 群红包答案 {num} 超出槽位数({len(buttons)})，取模 → {num % len(buttons)}")
+                num %= len(buttons)
+            known = (slots.get(str(num)) or {}).get("slot")
+            if known:
+                for label, data in buttons:
+                    if data.decode().rsplit("_", 1)[-1] == known:
+                        order.append((label, data))
+                        break
+            for item in buttons:
+                if item not in order:
+                    order.append(item)
+
+        if not order:
+            log.warning(f"⚠️ KPay 答案 {answer} 无法匹配任何选项，放弃点击")
+            return ClaimResult(False, retryable=False)
 
         peer = await self.client.get_input_entity(chat_id)
         unlocked_once = False
@@ -635,9 +676,9 @@ class KpayClaimer:
                     return ClaimResult(False, retryable=False, error_reason="blocked")
                 unlocked_once = True
                 log.info("🔐 需先完成 @kpay 真人验证，开始自动解锁")
-                if not await self._ensure_unlocked():
-                    return ClaimResult(False, retryable=False, error_reason="blocked")
-                # 解锁成功 → 重试同一槽位
+                unlocked = await self._ensure_unlocked()
+                # 即使私聊验证未明确回传「已通过」，也回群重点一次
+                # （验证可能已静默生效，重试是唯一准确的判定方式）
                 try:
                     res = await self.client(functions.messages.GetBotCallbackAnswerRequest(
                         peer=peer, msg_id=msg_id, data=data))
@@ -647,6 +688,9 @@ class KpayClaimer:
                     return ClaimResult(False, retryable=True)
                 tm["feedback"] = text
                 log.info(f"👆 解锁后重试槽位 {label} 返回: {text[:80]}")
+                if not unlocked and any(k in text for k in ASK_VERIFY_KW):
+                    log.info("🚫 真人验证未完成，放弃本次领取")
+                    return ClaimResult(False, retryable=False, error_reason="blocked")
 
             if any(k in text for k in WRONG_KW):
                 log.info(f"❌ 槽位 {label} 答案错误，换下一个")
@@ -662,8 +706,8 @@ class KpayClaimer:
 
             if any(k in text for k in SUCCESS_KW) or extract_amount(text):
                 tm["amount"] = time.time()
-                if answer is not None:
-                    await self._save_slot(answer, data, label)
+                if answer and answer.isdigit():
+                    await self._save_slot(int(answer), data, label)
                 amount = extract_amount(text)
                 log.info(f"💰 {text}")
                 return ClaimResult(True, amount, "kpay", retryable=False)
