@@ -79,6 +79,10 @@ _CB_WALLET_PREFIXES: list[tuple[str, str]] = [
     ("rpg--", "kkpay"),
 ]
 
+# 领取按钮 callback data 前缀（小写）：按钮文案不带领取关键词时靠它识别直接领取。
+# GRAB_Grp* 为世信/飞投系的「🧧 抢红包」按钮（文案不含「领取」，旧逻辑会静默丢弃）。
+CLAIM_DATA_PREFIXES: tuple[str, ...] = ("grab_",)
+
 WALLET_LABELS: dict[str, str] = {
     "okpay": "OKPay钱包", "kkpay": "KKPay钱包", "wlqb": "未来钱包",
     "dlqb": "达利钱包", "fllqb": "福利来钱包", "tcqb": "汤臣钱包",
@@ -451,6 +455,9 @@ def has_direct_keyword_button(msg, keywords: list[str] | None = None) -> bool:
 def find_direct_claim(msg, keywords: list[str] | None = None) -> bytes | None:
     """含指定关键词的 callback 按钮 → 直接领取（子串匹配，兼容各类钱包的隐藏字符/emoji）。
 
+    另兼容「按钮文案不带领取关键词」的钱包：这类 bot 的领取按钮叫「🧧 抢红包」，
+    callback data 带固定前缀（如世信/飞投系的 GRAB_Grp*），按 data 前缀识别。
+
     排除锁定按钮：fllqb 的「🧧解锁后领取，管理叫解锁是⚠️诈骗」含「领取」却是锁按钮
     （data=mhblock...），文字锁类（剔除「已解锁」后含「解锁/锁定」）或 data 命中
     锁标记一律跳过。
@@ -469,6 +476,8 @@ def find_direct_claim(msg, keywords: list[str] | None = None) -> bytes | None:
             if data and (data.startswith(("mhblock", "unlock", "locked_"))
                          or any(mk in data for mk in _LOCK_DATA_MARKERS)):
                 continue
+            if data and data.startswith(CLAIM_DATA_PREFIXES):
+                return cb_data(btn)
             if any(kw in text for kw in kws):
                 return cb_data(btn)
     return None
