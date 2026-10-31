@@ -1183,6 +1183,15 @@ class OKPayGrabber:
         """从消息对象构造直达链接（兼容旧调用）。"""
         return OKPayGrabber._build_msg_link(getattr(msg, "chat_id", None), getattr(msg, "id", None))
 
+    def _notify_text(self, report: str) -> str:
+        """通知正文顶部标注来源账号（统一通知到首要账号后，用于区分是哪个号领的）。"""
+        me = getattr(self, "me", None)
+        if not me:
+            return report
+        name = " ".join(x for x in (getattr(me, "first_name", None),
+                                    getattr(me, "last_name", None)) if x) or "未知账号"
+        return f"👤 账号：{name}（ID {me.id}）\n{report}"
+
     async def _report_simple(self, chat_title, rp, r, tm, chat_id=None, msg_id=None):
         """无消息对象的报告（webapp/dm_captcha 快路径用）。"""
         report = build_report(rp, r.ok, r.amount, r.winner, tm, chat_title)
@@ -1209,8 +1218,8 @@ class OKPayGrabber:
             except Exception:
                 pass
 
-        # 通知追加：群组ID + 领取金额 + 消息直达链接
-        push_report = report
+        # 通知追加：来源账号 + 群组ID + 领取金额 + 消息直达链接
+        push_report = self._notify_text(report)
         if chat_id:
             push_report += f"\n群组ID: {chat_id}"
         if r.amount:
@@ -1253,8 +1262,8 @@ class OKPayGrabber:
             except Exception as e:
                 log.debug(f"记录持久化失败: {e}")
 
-        # 通知追加：群组ID + 领取金额 + 消息直达链接
-        push_report = report
+        # 通知追加：来源账号 + 群组ID + 领取金额 + 消息直达链接
+        push_report = self._notify_text(report)
         cid = getattr(msg, "chat_id", None)
         if cid:
             push_report += f"\n群组ID: {cid}"
