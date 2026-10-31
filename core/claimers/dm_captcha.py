@@ -15,7 +15,7 @@ import logging
 import time
 
 from telethon import events
-from telethon.tl import functions, types
+from telethon.tl import functions
 
 from core.buttons import btn_text, btn_type, cb_data
 from core.charset import MATH_RE, normalize_operand, solve_expr_with_buttons

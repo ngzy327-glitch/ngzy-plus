@@ -24,7 +24,7 @@ from telethon.tl.types import (
 )
 
 from ..auth import get_current_user
-from ..db import SessionLocal, get_session
+from ..db import get_session
 from ..models import Account, EmojiManualMapping, User
 from ..schemas import EmojiManualImport, EmojiManualOut, EmojiSetFetch, EmojiSetItem
 from core.config import config

@@ -12,7 +12,6 @@ init_data 由各账号 RequestWebView 各自获取（带身份签名），不可
 """
 import asyncio
 import logging
-import re
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -21,8 +20,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 from telethon.tl import functions
 
-from core.config import config
-from .base import ClaimResult, extract_amount
+from .base import ClaimResult
 
 log = logging.getLogger("core.fulilai")
 
@@ -248,13 +246,20 @@ def get_pool(api_key: str, pool_size: int = 1, provider: str = "") -> HCaptchaTo
     global _pool
     if _pool is None:
         _pool = HCaptchaTokenPool(api_key, pool_size=pool_size, provider=provider)
-    else:
-        _pool.pool_size = max(1, pool_size)
-        if provider:
-            _pool.provider = provider.strip().lower()
-            _pool._api = None          # 换服务商后重新识别
-            _pool._task_type = None
-            _pool._unsupported = False
+        return _pool
+    _pool.pool_size = max(1, pool_size)
+    if api_key and api_key != _pool.api_key:
+        # 换 Key 后旧 token 已不可用/不计费，清空并按新 Key 重新识别服务商
+        _pool.api_key = api_key
+        _pool._tokens.clear()
+        _pool._api = None
+        _pool._task_type = None
+        _pool._unsupported = False
+    if provider:
+        _pool.provider = provider.strip().lower()
+        _pool._api = None          # 换服务商后重新识别
+        _pool._task_type = None
+        _pool._unsupported = False
     return _pool
 
 
@@ -331,7 +336,7 @@ class FulilaiClaimer:
             log.info(f"池无现成 token（{self.pool.status}），按需打码中...")
             captcha_token = await self.pool.solve_on_demand()
         if not captcha_token:
-            log.warning(f"打码失败/超时，跳过")
+            log.warning("打码失败/超时，跳过")
             return ClaimResult(False, retryable=False)
         tm["token"] = time.time()
 

@@ -217,7 +217,7 @@ def build_detect_report(rp, chat_title: str, n_accounts: int) -> str:
 def build_locked_report(rp, chat_title: str) -> str:
     """频道阶段2：未解锁红包（只通知）。"""
     wl = WALLET_LABELS.get(getattr(rp, "wallet", "unknown"), "未知钱包")
-    lines = [f"🔒 检测到红包（未解锁）", SEP, f"群组：{chat_title}"]
+    lines = ["🔒 检测到红包（未解锁）", SEP, f"群组：{chat_title}"]
     amt = _amount_line(rp)
     if amt:
         lines.append(amt)

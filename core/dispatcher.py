@@ -12,7 +12,6 @@
 """
 import logging
 import re
-import time
 
 from .ai_solver import solve_redpacket
 

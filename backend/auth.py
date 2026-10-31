@@ -12,11 +12,9 @@ import secrets
 import time
 from typing import Optional
 
-from fastapi import Depends, Header, HTTPException
+from fastapi import Depends, Header, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-
-from core.config import config
 
 from .db import get_session
 from .models import User
@@ -82,16 +80,17 @@ def verify_token(token: str) -> Optional[int]:
 
 
 async def get_current_user(
+    request: Request,
     authorization: Optional[str] = Header(None),
     token: Optional[str] = None,
     s: AsyncSession = Depends(get_session),
 ) -> User:
-    """从 Authorization: Bearer <token> 或 ?token= 查询参数解析当前用户。
+    """从 Authorization: Bearer <token> 或 GET 的 ?token= 查询参数解析当前用户。
 
-    支持 query 参数是为了让 <img src> 等浏览器原生请求也能通过认证
-    （头像等图片资源无法在请求头里携带 Bearer token）。
+    仅 GET 允许 query 参数，供 <img src> 等浏览器原生请求使用（头像无法带请求头）；
+    写操作必须走 Authorization，避免 token 出现在 URL/日志后被拿来改数据。
     """
-    raw = token
+    raw = token if request.method == "GET" else None
     if authorization and authorization.lower().startswith("bearer "):
         raw = authorization.split(" ", 1)[1].strip()
     if not raw:

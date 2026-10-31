@@ -10,7 +10,7 @@ from core.config import RunConfig, _parse_models, config
 from core.crypto import decrypt_session
 
 from .db import SessionLocal
-from .models import Account, BlockRule, ModuleToggle, MonitoredGroup, Setting
+from .models import BlockRule, ModuleToggle, MonitoredGroup, Setting
 
 log = logging.getLogger("backend.settings")
 

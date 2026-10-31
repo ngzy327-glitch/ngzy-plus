@@ -90,12 +90,19 @@ async def write_module_config(key: str, body: dict,
 
 
 async def _apply_pool_config(cfg: dict):
-    """保存福利来配置后立即应用 token 池参数。"""
-    from core.claimers.fulilai import pool_resize, pool_set_running
+    """保存福利来配置后立即应用 token 池参数（含 Key / 服务商热切换）。"""
+    from core.claimers.fulilai import get_pool, pool_resize, pool_set_running
     try:
-        pool_resize(int(cfg.get("pool_size") or "1"))
+        size = int(cfg.get("pool_size") or "1")
     except (TypeError, ValueError):
-        pass
+        size = 1
+    key = (cfg.get("capmonster_key") or "").strip()
+    provider = (cfg.get("provider") or "").strip()
+    if key:
+        # 复用单例并就地更新 Key/服务商，正在运行的领取器无需重建
+        get_pool(key, pool_size=size, provider=provider)
+    else:
+        pool_resize(size)
     enabled = cfg.get("pool_enabled", "1") != "0"
     await pool_set_running(enabled)
 

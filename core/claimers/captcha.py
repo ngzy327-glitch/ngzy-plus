@@ -14,15 +14,9 @@ from telethon.tl import functions
 from telethon.tl.types import Message
 
 from core.charset import (
-    CONFUSIONS,
     buttons_are_digit,
-    coerce,
-    compute,
     normalize_operand,
-    solve_expr,
     solve_expr_with_buttons,
-    EXPR_RE,
-    FULLWIDTH_OP,
 )
 from .base import BLOCKED_KW, EMPTY_KW, SUCCESS_KW, WRONG_KW, ClaimResult, extract_amount
 

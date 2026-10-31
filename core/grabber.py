@@ -25,7 +25,7 @@ from .claimers.dm_captcha import DmCaptchaClaimer
 from .claimers.fulilai import FulilaiClaimer
 from .claimers.webapp import WebappClaimer
 from .config import RunConfig
-from .detector import KIND_LABELS, classify, find_captcha_quiz, is_red_packet
+from .detector import KIND_LABELS, classify, is_red_packet
 from .emoji_decoder import decode_custom_emoji, extract_custom_emoji_ids
 from .filters import check_filters
 from .notifier import Notifier

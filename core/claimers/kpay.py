@@ -25,7 +25,6 @@ from telethon.tl.functions.messages import GetCustomEmojiDocumentsRequest
 from telethon.tl.types import MessageEntityCustomEmoji
 
 from core.buttons import btn_text, cb_data, iter_buttons
-from core.charset import normalize_operand
 from core.config import config as app_config
 from core.emoji_decoder import _download_thumb, decode_custom_emoji
 

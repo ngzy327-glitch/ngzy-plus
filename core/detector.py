@@ -22,8 +22,6 @@ import unicodedata
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs, urlparse
 
-from telethon.tl import types
-
 from core.buttons import btn_text, btn_type, cb_data, btn_url
 from core.charset import (MATH_RE as _MATH_RE, buttons_are_digit, normalize_char,
                       normalize_operand)
@@ -326,7 +324,6 @@ def extract_emojis(text: str) -> list[str]:
     out: list[str] = []
     cur = ""
     for ch in text or "":
-        cp = ord(ch)
         if _is_emoji_char(ch) or ch in ("\u200d", "\ufe0f"):
             cur += ch
         else:
