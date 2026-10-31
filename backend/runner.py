@@ -405,24 +405,25 @@ class Runner:
             pass
 
     async def _run(self, aid: int, grabber: OKPayGrabber):
+        # 先记录退出原因，finally 统一落库：避免 return 后 finally 把 banned/expired/error 覆盖成 stopped
+        final_status = "stopped"
+        final_enabled: bool | None = None
         try:
             await grabber.start()
         except asyncio.CancelledError:
             pass
         except (UserDeactivatedError, UserDeactivatedBanError):
             log.error(f"账号 {aid} 已被封禁")
-            await self._set_status(aid, "banned", enabled=False)
-            return
+            final_status, final_enabled = "banned", False
         except (AuthKeyUnregisteredError, AuthKeyDuplicatedError):
             log.error(f"账号 {aid} Session 已失效")
-            await self._set_status(aid, "expired", enabled=False)
-            return
+            final_status, final_enabled = "expired", False
         except Exception as e:
             log.error(f"账号 {aid} 运行异常: {e}")
-            await self._set_status(aid, "error", enabled=False)
+            final_status, final_enabled = "error", False
         finally:
             if aid in self._runs:
-                await self._set_status(aid, "stopped")
+                await self._set_status(aid, final_status, enabled=final_enabled)
 
     async def stop(self, account_id: int):
         r = self._runs.pop(account_id, None)

@@ -107,10 +107,12 @@ async def execute_ai_decision(
     if idx < 0 or idx >= len(buttons):
         return False
     try:
-        from telethon import Button
+        from telethon.tl import functions
         target_data = buttons[idx][1]
-        # 用 client 点击 callback button
-        await client.answer_callback_query(target_data, text="✅ AI 选择", show_alert=False)
+        # Telethon 点击 callback 按钮：peer + msg_id + data（无 answer_callback_query 方法）
+        peer = await client.get_input_entity(chat_id)
+        await client(functions.messages.GetBotCallbackAnswerRequest(
+            peer=peer, msg_id=msg_id, data=target_data))
         log.info(f"🤖 AI 点击按钮 [{idx}] = {buttons[idx][0]!r}")
         return True
     except Exception as e:

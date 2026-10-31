@@ -19,10 +19,19 @@ _FILTER_KEYS = {"filter_keywords", "filter_currency_mode", "filter_currencies",
                 "filter_block_wallets", "filter_block_tokens"}
 
 
+# 仅管理员可见的敏感配置键：普通用户读取时一律打码，避免泄露第三方 API Key / Bot Token
+_SENSITIVE_KEYS = {"vision_api_key", "notify_bot_token", "capmonster_key", "twocaptcha_key"}
+
+
 @router.get("")
 async def read_settings(user: User = Depends(get_current_user),
                         s: AsyncSession = Depends(get_session)):
-    return await get_settings(s)
+    data = await get_settings(s)
+    if not user.is_admin:
+        for k in _SENSITIVE_KEYS:
+            if data.get(k):
+                data[k] = "***"
+    return data
 
 
 @router.put("")

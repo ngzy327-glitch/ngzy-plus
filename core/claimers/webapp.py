@@ -20,6 +20,7 @@ from telethon.tl import functions, types
 Message = types.Message
 
 from core.buttons import btn_type, btn_url
+from core.browser import launch_browser
 from core.config import config
 from core.vision.solver import INJECT_LABELS_JS
 from .base import EMPTY_KW, ClaimResult, derive_error_reason, extract_amount

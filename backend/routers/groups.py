@@ -25,6 +25,13 @@ log = logging.getLogger("backend.groups")
 
 router = APIRouter(prefix="/api/groups", tags=["groups"])
 
+
+def _require_admin(user: User):
+    """群组开关/置顶/批量/删除是全局操作，仅管理员可执行。"""
+    if not user.is_admin:
+        raise HTTPException(403, "仅管理员可修改群组配置")
+
+
 # 限制并发 telethon 头像下载（页面一次性懒加载几百个头像会打爆连接池/telethon）
 _avatar_sem = asyncio.Semaphore(4)
 
@@ -136,6 +143,7 @@ async def scan_groups(user: User = Depends(get_current_user),
 async def toggle_group(group_id: int, body: GroupToggle,
                        user: User = Depends(get_current_user),
                        s: AsyncSession = Depends(get_session)):
+    _require_admin(user)
     row = await s.get(MonitoredGroup, group_id)
     if not row:
         raise HTTPException(404, "群组不存在")
@@ -150,6 +158,7 @@ async def toggle_group(group_id: int, body: GroupToggle,
 async def pin_group(group_id: int, body: GroupPin,
                     user: User = Depends(get_current_user),
                     s: AsyncSession = Depends(get_session)):
+    _require_admin(user)
     row = await s.get(MonitoredGroup, group_id)
     if not row:
         raise HTTPException(404, "群组不存在")
@@ -163,6 +172,7 @@ async def pin_group(group_id: int, body: GroupPin,
 async def batch_toggle(body: GroupBatchToggle,
                        user: User = Depends(get_current_user),
                        s: AsyncSession = Depends(get_session)):
+    _require_admin(user)
     rows = (await s.execute(select(MonitoredGroup))).scalars().all()
     for r in rows:
         r.enabled = body.enabled
@@ -174,6 +184,7 @@ async def batch_toggle(body: GroupBatchToggle,
 @router.delete("/{group_id}")
 async def remove_group(group_id: int, user: User = Depends(get_current_user),
                        s: AsyncSession = Depends(get_session)):
+    _require_admin(user)
     row = await s.get(MonitoredGroup, group_id)
     if not row:
         raise HTTPException(404, "群组不存在")

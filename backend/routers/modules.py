@@ -62,7 +62,12 @@ async def read_module_config(key: str, user: User = Depends(get_current_user),
                              s: AsyncSession = Depends(get_session)):
     if key not in MODULE_CONFIG_FIELDS:
         raise HTTPException(404, "该模块无独立配置")
-    return await get_module_config(s, key)
+    fields = await get_module_config(s, key)
+    if not user.is_admin:
+        # 普通用户只读：password 类型字段（API Key / Token）不返回真实值
+        fields = [{**f, "value": "***"} if f.get("type") == "password" and f.get("value") else f
+                  for f in fields]
+    return fields
 
 
 @router.put("/{key}/config")
