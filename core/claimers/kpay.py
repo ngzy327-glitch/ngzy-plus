@@ -69,23 +69,31 @@ def _norm(s: str) -> str:
     return normalize_operand(s or "").upper()
 
 
-def _match_label(answer: str, buttons: list[tuple[str, bytes]]) -> tuple[str, bytes] | None:
-    """答案 → 对应选项按钮：归一化精确匹配，再退一步去前导零匹配。
+def _match_labels(answer: str, buttons: list[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
+    """答案 → 候选选项按钮列表（按可信度排序）。
 
-    新版 KPay 选项本身就是答案文本（如 S200 / S200w / 9200），
-    老版是 RH/Rhq 这类无意义槽位名（匹配不到，走数字槽位兜底）。"""
+    KPay 选项常只差大小写（41wKP / 41WKP 同时存在），而归一化会丢掉大小写，
+    无法判断哪个是唯一的正确答案。这里返回全部候选：先原始大小写精确匹配，
+    再归一化匹配，最后去前导零匹配；调用方按顺序逐个尝试，点错只提示
+    「答案错误」不锁号，直到命中或候选耗尽。"""
     if not answer:
-        return None
+        return []
+    out: list[tuple[str, bytes]] = []
+    a_raw = answer.strip()
+    out.extend(b for b in buttons if (b[0] or "").strip() == a_raw)
     a = _norm(answer)
-    for label, data in buttons:
-        if _norm(label) == a:
-            return label, data
+    out.extend(b for b in buttons if b not in out and b[0] and _norm(b[0]) == a)
     a0 = a.lstrip("0")
     if a0:
-        for label, data in buttons:
-            if _norm(label).lstrip("0") == a0:
-                return label, data
-    return None
+        out.extend(b for b in buttons
+                   if b not in out and b[0] and _norm(b[0]).lstrip("0") == a0)
+    return out
+
+
+def _match_label(answer: str, buttons: list[tuple[str, bytes]]) -> tuple[str, bytes] | None:
+    """答案 → 最可信的那个选项按钮（私聊验证题只点一次，用首选）。"""
+    cands = _match_labels(answer, buttons)
+    return cands[0] if cands else None
 
 
 def _numeric_expr(expr: str) -> str:
@@ -639,10 +647,11 @@ class KpayClaimer:
 
         order: list[tuple[str, bytes]] = []
         known = None
-        hit = _match_label(answer, buttons) if answer else None
-        if hit:
-            # 新版：选项文本就是答案，直接点对应按钮
-            order.append(hit)
+        cands = _match_labels(answer, buttons) if answer else []
+        if cands:
+            # 新版：选项文本就是答案。大小写撞车时会有多个候选，
+            # 按可信度逐个点，点错只提示「答案错误」，不锁号
+            order.extend(cands)
         elif answer and answer.isdigit():
             # 老版：按钮是无意义槽位名，按「答案数字 → oN 槽位」映射
             slots = await self._load_slots()
