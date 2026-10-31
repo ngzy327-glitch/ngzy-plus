@@ -268,6 +268,7 @@ export const api = {
     short_name?: string
     want_digit?: boolean | null
     save?: boolean
+    concurrency?: number
   }) =>
     http
       .post<{ total: number; recognized: number; items: Array<{ doc_id: string; character: string }> }>(

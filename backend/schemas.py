@@ -210,7 +210,7 @@ class EmojiRecognize(BaseModel):
     doc_ids: list[int] | None = None
     want_digit: bool | None = None   # 期望类型：True 数字 / False 字母 / None 自动
     save: bool = True                # 识别成功后直接写入映射库
-    concurrency: int = 4             # AI 并发数（1-8）
+    concurrency: int = 8             # AI 并发数（1-8）
 
 
 class EmojiRecognizedItem(BaseModel):

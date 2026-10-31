@@ -47,10 +47,12 @@ log = logging.getLogger(__name__)
 
 
 def _to_png_b64(raw: bytes) -> str:
-    """统一转成 PNG 再 base64，前端可直接 data:image/png 渲染。"""
+    """统一转成 PNG 再 base64，前端可直接 data:image/png 渲染。
+    缩到 96px 以内：预览够用，几百个 emoji 的响应体积也能压到手机上可接受的范围。"""
     try:
         from PIL import Image
         im = Image.open(io.BytesIO(raw)).convert("RGBA")
+        im.thumbnail((96, 96), Image.LANCZOS)
         bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
         bg.alpha_composite(im)
         buf = io.BytesIO()
@@ -209,18 +211,25 @@ async def fetch_emoji_set(body: EmojiSetFetch,
             raise HTTPException(502, f"拉取 emoji 包失败：{e}")
 
         docs = result.documents if hasattr(result, "documents") else []
-        for doc in docs:
+
+        # 缩略图并发下载：串行 56 个要 30s+，浏览器/移动端会等不及直接断开
+        sem = asyncio.Semaphore(8)
+
+        async def _thumb(doc) -> str:
+            async with sem:
+                try:
+                    thumb = await client.download_media(doc, file=bytes, thumb=-1)
+                    return _to_png_b64(thumb) if thumb else ""
+                except Exception as e:
+                    log.debug(f"下载 {doc.id} 缩略图失败: {e}")
+                    return ""
+
+        thumbs = await asyncio.gather(*[_thumb(d) for d in docs])
+        for doc, thumb_b64 in zip(docs, thumbs):
             alt = ""
             for attr in getattr(doc, "attributes", []) or []:
                 if isinstance(attr, (DocumentAttributeSticker, DocumentAttributeCustomEmoji)):
                     alt = getattr(attr, "alt", "") or alt
-            thumb_b64 = ""
-            try:
-                thumb = await client.download_media(doc, file=bytes, thumb=-1)
-                if thumb:
-                    thumb_b64 = _to_png_b64(thumb)
-            except Exception as e:
-                log.debug(f"下载 {doc.id} 缩略图失败: {e}")
             items.append(EmojiSetItem(doc_id=doc.id, alt=alt, thumb_b64=thumb_b64))
     finally:
         try:

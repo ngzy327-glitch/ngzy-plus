@@ -42,6 +42,21 @@ function wantDigitParam(): boolean | null {
   return null
 }
 
+/** 分片识别：每片 30 个，单请求十秒级返回，避免移动端长请求被系统/浏览器中断。 */
+async function recognizeInChunks(docIds: string[], save: boolean) {
+  const out: Array<{ doc_id: string; character: string }> = []
+  for (let i = 0; i < docIds.length; i += 30) {
+    const res = await api.recognizeEmoji({
+      doc_ids: docIds.slice(i, i + 30),
+      want_digit: wantDigitParam(),
+      save,
+      concurrency: 8,
+    })
+    out.push(...res.items)
+  }
+  return out
+}
+
 /** AI 识别整包并直接入库（无需人工填字符）。 */
 async function aiRecognizeImport() {
   if (!setUrl.value.trim()) {
@@ -50,18 +65,24 @@ async function aiRecognizeImport() {
   }
   recognizing.value = true
   try {
-    const res = await api.recognizeEmoji({
-      short_name: setUrl.value.trim(),
-      want_digit: wantDigitParam(),
-      save: true,
-    })
-    if (!res.recognized) {
-      ElMessage.warning(`AI 未能识别出字符（共 ${res.total} 个），请手动填写`)
+    // 先拉包（缩略图并发下载，几秒返回），再分片识别
+    if (!setEmojis.value.length) {
+      const data = await api.fetchEmojiSet(setUrl.value.trim())
+      setEmojis.value = data.map((d) => ({ ...d, character: d.alt || "" }))
+    }
+    const ids = setEmojis.value.map((e) => e.doc_id)
+    if (!ids.length) {
+      ElMessage.warning("该 emoji 包为空或未找到")
+      return
+    }
+    const items = await recognizeInChunks(ids, true)
+    if (!items.length) {
+      ElMessage.warning(`AI 未能识别出字符（共 ${ids.length} 个），请手动填写`)
       return
     }
     ElMessage.success(
-      `AI 识别并入库 ${res.recognized}/${res.total} 个` +
-        (res.recognized < res.total ? "，未识别的可手动补" : "")
+      `AI 识别并入库 ${items.length}/${ids.length} 个` +
+        (items.length < ids.length ? "，未识别的可手动补" : "")
     )
     setEmojis.value = []
     setUrl.value = ""
@@ -81,17 +102,14 @@ async function aiRecognizeFill() {
   }
   recognizing.value = true
   try {
-    const res = await api.recognizeEmoji({
-      doc_ids: setEmojis.value.map((e) => e.doc_id),
-      want_digit: wantDigitParam(),
-      save: false,
-    })
-    const map = new Map(res.items.map((i) => [i.doc_id, i.character]))
+    const ids = setEmojis.value.map((e) => e.doc_id)
+    const items = await recognizeInChunks(ids, false)
+    const map = new Map(items.map((i) => [i.doc_id, i.character]))
     setEmojis.value.forEach((e) => {
       const ch = map.get(e.doc_id)
       if (ch) e.character = ch
     })
-    ElMessage.success(`AI 识别出 ${res.recognized}/${res.total} 个，请核对后导入`)
+    ElMessage.success(`AI 识别出 ${items.length}/${ids.length} 个，请核对后导入`)
   } catch (e) {
     ElMessage.error("AI 识别失败：" + (e as Error).message)
   } finally {
