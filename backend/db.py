@@ -59,15 +59,58 @@ _COLUMN_MIGRATIONS = [
     "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS proxy VARCHAR(255)",
     "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS avatar_b64 TEXT",
     "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS owner_id INTEGER",
+    "ALTER TABLE block_rules ADD COLUMN IF NOT EXISTS owner_id INTEGER",
+    # 屏蔽策略按 owner 分离后，旧的 (target_type,target_id) 唯一约束会阻止子账户与
+    # 管理员策略同时存在同一个目标，因此移除。
+    "ALTER TABLE block_rules DROP CONSTRAINT IF EXISTS uq_block_target",
 ]
 
 
+async def _migrate_block_rules_sqlite(conn):
+    """SQLite 专用：补 owner_id 列，并重建表以移除旧唯一约束（唯一约束无法原地删除）。"""
+    row = (await conn.execute(text(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='block_rules'"))).first()
+    if not row:
+        return
+    ddl = row[0] or ""
+    has_owner = "owner_id" in ddl
+    has_unique = "UNIQUE" in ddl.upper()
+    if has_owner and not has_unique:
+        return
+    if not has_owner:
+        await conn.execute(text("ALTER TABLE block_rules ADD COLUMN owner_id INTEGER"))
+    if not has_unique:
+        return
+    await conn.execute(text("""
+        CREATE TABLE block_rules_new (
+            id INTEGER PRIMARY KEY,
+            owner_id INTEGER,
+            target_type VARCHAR(16) NOT NULL,
+            target_id BIGINT NOT NULL,
+            target_name VARCHAR(128),
+            note VARCHAR(255),
+            created_at DATETIME
+        )""" ))
+    await conn.execute(text("""
+        INSERT INTO block_rules_new
+            (id, owner_id, target_type, target_id, target_name, note, created_at)
+        SELECT id, owner_id, target_type, target_id, target_name, note, created_at
+        FROM block_rules""" ))
+    await conn.execute(text("DROP TABLE block_rules"))
+    await conn.execute(text("ALTER TABLE block_rules_new RENAME TO block_rules"))
+    await conn.execute(text("CREATE INDEX ix_block_rules_owner_id ON block_rules (owner_id)"))
+    await conn.execute(text("CREATE INDEX ix_block_rules_target_type ON block_rules (target_type)"))
+    await conn.execute(text("CREATE INDEX ix_block_rules_target_id ON block_rules (target_id)"))
+
+
 async def init_db():
-    """建表（首次启动自动创建）+ 增量列迁移（SQLite 跳过：create_all 已含全部列）。"""
+    """建表（首次启动自动创建）+ 增量列迁移（SQLite 不支持 IF NOT EXISTS，单独处理）。"""
     from . import models  # noqa: F401  注册映射
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        if not _is_sqlite:
+        if _is_sqlite:
+            await _migrate_block_rules_sqlite(conn)
+        else:
             for stmt in _COLUMN_MIGRATIONS:
                 await conn.execute(text(stmt))
 

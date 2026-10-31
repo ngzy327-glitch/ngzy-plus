@@ -10,7 +10,7 @@ from core.config import RunConfig, _parse_models, config
 from core.crypto import decrypt_session
 
 from .db import SessionLocal
-from .models import BlockRule, ModuleToggle, MonitoredGroup, Setting
+from .models import BlockRule, ModuleToggle, MonitoredGroup, Setting, User
 
 log = logging.getLogger("backend.settings")
 
@@ -129,12 +129,62 @@ _BLOCK_CHAT_TYPES = {"group", "channel"}
 _BLOCK_SENDER_TYPES = {"user", "bot"}
 
 
-async def load_blocklist(session) -> tuple[set[int], set[int]]:
-    """读取屏蔽规则 → (blocked_chat_ids, blocked_sender_ids)。"""
-    rows = (await session.execute(select(BlockRule))).scalars().all()
+async def load_blocklist(session, owner_id: int | None = None) -> tuple[set[int], set[int]]:
+    """读取屏蔽规则 → (blocked_chat_ids, blocked_sender_ids)。
+
+    owner_id 为 None 读管理员全局策略，否则读该子账户自己的策略。"""
+    q = select(BlockRule)
+    q = q.where(BlockRule.owner_id.is_(None)) if owner_id is None \
+        else q.where(BlockRule.owner_id == owner_id)
+    rows = (await session.execute(q)).scalars().all()
     chats = {r.target_id for r in rows if r.target_type in _BLOCK_CHAT_TYPES}
     senders = {r.target_id for r in rows if r.target_type in _BLOCK_SENDER_TYPES}
     return chats, senders
+
+
+def block_private_key(owner_id: int | None) -> str:
+    """「屏蔽所有私信」开关的 settings key：管理员全局 / 子账户独立。"""
+    return "block_private" if owner_id is None else f"block_private:{owner_id}"
+
+
+_SEED_MARKER = "block_seed_done:"
+
+
+async def ensure_block_seed(session, user: User) -> None:
+    """子账户首次启用屏蔽策略时，把管理员当前策略复制一份作为自己的初始策略。
+
+    只复制一次（用 settings marker 记录）；之后子账户怎么改都只影响自己的账号。
+    管理员账户不参与（直接使用全局策略）。"""
+    if user.is_admin:
+        return
+    marker = f"{_SEED_MARKER}{user.id}"
+    if await session.get(Setting, marker):
+        return
+    own = (await session.execute(
+        select(BlockRule.id).where(BlockRule.owner_id == user.id).limit(1))).first()
+    if not own:
+        rows = (await session.execute(
+            select(BlockRule).where(BlockRule.owner_id.is_(None)))).scalars().all()
+        for r in rows:
+            session.add(BlockRule(owner_id=user.id, target_type=r.target_type,
+                                  target_id=r.target_id, target_name=r.target_name,
+                                  note=r.note))
+        gs = await get_settings(session)
+        session.add(Setting(key=block_private_key(user.id),
+                            value=gs.get("block_private", "0")))
+    session.add(Setting(key=marker, value="1"))
+    await session.commit()
+
+
+async def resolve_block_owner(session, owner_id: int | None) -> int | None:
+    """账号归属 → 屏蔽策略 owner：管理员（或无人属）用全局 None，子账户用其 user id。"""
+    if not owner_id:
+        return None
+    user = await session.get(User, owner_id)
+    if user is None or user.is_admin:
+        return None
+    await ensure_block_seed(session, user)
+    return owner_id
 
 
 def parse_filter_settings(s: dict) -> dict:
@@ -343,7 +393,7 @@ async def get_settings(session) -> dict:
 async def update_settings(session, data: dict):
     rows = {r.key: r for r in (await session.execute(select(Setting))).scalars().all()}
     for k, v in data.items():
-        if k not in SETTING_KEYS:
+        if k not in SETTING_KEYS and not k.startswith("block_private:"):
             continue
         val = "" if v is None else str(v)
         if k in rows:
@@ -453,6 +503,8 @@ async def build_runconfig(session, account) -> RunConfig:
     ① get_settings 一次拉全量 settings（已含 mod.* 键，模块配置直接解析，省 3 次）；
     ② modules_dict 与 disabled groups 用独立 session 并行（gather）。"""
     s = await get_settings(session)
+    # 屏蔽策略按 owner 分离：管理员账号走全局策略，子账户走自己的策略
+    block_owner = await resolve_block_owner(session, getattr(account, "owner_id", None))
 
     # 模块独立配置：从 settings dict 解析，零额外查询
     webapp_cfg = _module_cfg_from_settings(s, "webapp")
@@ -473,7 +525,7 @@ async def build_runconfig(session, account) -> RunConfig:
 
     async def _load_block() -> tuple[set, set]:
         async with SessionLocal() as bs:
-            return await load_blocklist(bs)
+            return await load_blocklist(bs, block_owner)
 
     mods, disabled_ids, block = await asyncio.gather(
         _load_mods(), _load_disabled(), _load_block())
@@ -540,7 +592,8 @@ async def build_runconfig(session, account) -> RunConfig:
         ai_enabled=getattr(account, "ai_enabled", True),
         blocked_chat_ids=blocked_chats,
         blocked_sender_ids=blocked_senders,
-        block_private=(s.get("block_private") or "0") == "1",
+        block_owner_id=block_owner,
+        block_private=(s.get(block_private_key(block_owner)) or "0") == "1",
         **parse_filter_settings(s),
         **parse_think_settings(s),
         qa_bank=parse_qa_bank(s),

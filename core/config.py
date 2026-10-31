@@ -190,6 +190,7 @@ class RunConfig:
     blocked_chat_ids: set = None         # 屏蔽的群/频道 chat_id
     blocked_sender_ids: set = None       # 屏蔽的用户/机器人 id（发送者或 via_bot）
     block_private: bool = False          # 屏蔽所有私信红包
+    block_owner_id: int | None = None    # 策略归属：None=管理员全局，int=子账户自己的策略
 
     def __post_init__(self):
         if self.direct_keywords is None:

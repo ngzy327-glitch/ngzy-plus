@@ -258,6 +258,7 @@ export interface BlockList {
   rules: BlockRule[]
   block_private: boolean
   counts: Record<BlockType, number>
+  scope?: "global" | "own"
 }
 
 export const BLOCK_TYPE_LABEL: Record<BlockType, string> = {

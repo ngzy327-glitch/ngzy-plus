@@ -10,7 +10,6 @@ from sqlalchemy import (JSON,
     Integer,
     String,
     Text,
-    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -142,12 +141,16 @@ class BlockRule(Base):
       - channel : 频道 chat_id
       - user    : 发红包的用户 user_id
       - bot     : 红包来源 bot id（via_bot 或发送 bot）
-    「屏蔽所有私信」是全局开关，单独存 settings.block_private（不在此表）。
+    「屏蔽所有私信」是开关，单独存 settings.block_private（不在此表）。
+
+    owner_id 为 NULL 表示管理员全局策略（新子账户首次启动时复制一份作为初始策略）；
+    非 NULL 表示该子账户自己的策略，只作用于他自己的账号，可自由增删。
     """
     __tablename__ = "block_rules"
-    __table_args__ = (UniqueConstraint("target_type", "target_id", name="uq_block_target"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("web_users.id", ondelete="CASCADE"), nullable=True, index=True)
     target_type: Mapped[str] = mapped_column(String(16), index=True)  # group|channel|user|bot
     target_id: Mapped[int] = mapped_column(BigInteger, index=True)
     target_name: Mapped[str | None] = mapped_column(String(128), nullable=True)

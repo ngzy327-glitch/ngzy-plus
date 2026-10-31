@@ -23,7 +23,8 @@ from core.reporter import build_detect_report, build_summary_report
 
 from .db import SessionLocal
 from .models import Account, GrabRecord, WebappLog
-from .settings_store import build_runconfig, parse_vision_providers
+from .settings_store import (block_private_key, build_runconfig, get_settings,
+                             load_blocklist, parse_vision_providers)
 
 log = logging.getLogger("backend.runner")
 
@@ -249,22 +250,33 @@ class Runner:
         if count:
             log.info(f"热更新秒包群开关 → {count} 账号（关闭 {len(disabled_ids)} 个群）")
 
-    def hot_reload_blocklist(self, chats: set[int], senders: set[int],
-                             block_private: bool | None = None):
-        """热更新屏蔽规则（群/频道 + 用户/机器人 + 私信开关）到所有运行中 grabber。"""
+    async def hot_reload_blocklist(self):
+        """按策略归属重新装载屏蔽规则并热推送：管理员账号用全局策略，
+        子账户用各自的策略（互不影响）。"""
+        owners = {getattr(info["grabber"].run, "block_owner_id", None)
+                  for aid, info in self._runs.items() if not info["task"].done()}
+        loaded: dict[int | None, tuple[set[int], set[int], bool]] = {}
+        for owner in owners:
+            async with SessionLocal() as s:
+                chats, senders = await load_blocklist(s, owner)
+                gs = await get_settings(s)
+                private = (gs.get(block_private_key(owner)) or "0") == "1"
+            loaded[owner] = (chats, senders, private)
         count = 0
         for aid, info in self._runs.items():
             if info["task"].done():
                 continue
             run = info["grabber"].run
+            data = loaded.get(getattr(run, "block_owner_id", None))
+            if not data:
+                continue
+            chats, senders, private = data
             run.blocked_chat_ids = set(chats)
             run.blocked_sender_ids = set(senders)
-            if block_private is not None:
-                run.block_private = block_private
+            run.block_private = private
             count += 1
         if count:
-            log.info(f"热更新屏蔽规则 → {count} 账号"
-                     f"（群/频道 {len(chats)}，用户/机器人 {len(senders)}）")
+            log.info(f"热更新屏蔽规则 → {count} 账号（策略 {len(loaded)} 份）")
 
     async def start(self, account: Account):
         if self.is_running(account.id):

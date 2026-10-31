@@ -1,7 +1,12 @@
 """屏蔽规则路由：群组 / 频道 / 用户 / 机器人 黑名单 + 私信总开关。
 
 命中屏蔽的红包来源会在 grabber 早期被直接忽略（不检测 / 不领取 / 不通知 / 不广播）。
-增删改后热推送到所有运行中 grabber，无需重启。
+增删改后热推送到运行中 grabber，无需重启。
+
+策略按归属分离：
+- 管理员：全局策略（owner_id = NULL），作用于管理员自己的账号；
+- 子账户：自己的策略（owner_id = user.id），只作用于自己的账号。
+  首次使用时把管理员当前策略复制一份作为初始策略（此后可随意改，互不影响）。
 """
 import logging
 
@@ -14,7 +19,8 @@ from ..db import get_session
 from ..models import BlockRule, User
 from ..runner import runner
 from ..schemas import BlockPrivateUpdate, BlockRuleIn, BlockRuleOut
-from ..settings_store import get_settings, load_blocklist, update_settings
+from ..settings_store import (block_private_key, ensure_block_seed, get_settings,
+                              update_settings)
 
 log = logging.getLogger("backend.blocklist")
 router = APIRouter(prefix="/api/blocklist", tags=["blocklist"])
@@ -22,18 +28,25 @@ router = APIRouter(prefix="/api/blocklist", tags=["blocklist"])
 _VALID_TYPES = {"group", "channel", "user", "bot"}
 
 
-async def _hot_reload(s: AsyncSession):
-    """重新装载屏蔽集合 + 私信开关，热推送到运行中 grabber。"""
-    chats, senders = await load_blocklist(s)
-    gs = await get_settings(s)
-    runner.hot_reload_blocklist(chats, senders, (gs.get("block_private") or "0") == "1")
+def _owner(user: User) -> int | None:
+    """屏蔽策略归属：管理员用全局（None），子账户用自己的 user id。"""
+    return None if user.is_admin else user.id
+
+
+async def _hot_reload():
+    """按策略归属重新装载并热推送到运行中 grabber。"""
+    await runner.hot_reload_blocklist()
 
 
 @router.get("")
 async def list_rules(user: User = Depends(get_current_user),
                      s: AsyncSession = Depends(get_session)):
-    rows = (await s.execute(
-        select(BlockRule).order_by(desc(BlockRule.created_at)))).scalars().all()
+    await ensure_block_seed(s, user)
+    owner = _owner(user)
+    q = select(BlockRule).order_by(desc(BlockRule.created_at))
+    q = q.where(BlockRule.owner_id.is_(None)) if owner is None \
+        else q.where(BlockRule.owner_id == owner)
+    rows = (await s.execute(q)).scalars().all()
     gs = await get_settings(s)
     counts = {t: 0 for t in _VALID_TYPES}
     for r in rows:
@@ -41,16 +54,17 @@ async def list_rules(user: User = Depends(get_current_user),
             counts[r.target_type] += 1
     return {
         "rules": [BlockRuleOut.model_validate(r).model_dump(mode="json") for r in rows],
-        "block_private": (gs.get("block_private") or "0") == "1",
+        "block_private": (gs.get(block_private_key(owner)) or "0") == "1",
         "counts": counts,
+        "scope": "global" if owner is None else "own",
     }
 
 
 @router.post("")
 async def add_rule(body: BlockRuleIn, user: User = Depends(get_current_user),
                    s: AsyncSession = Depends(get_session)):
-    if not user.is_admin:
-        raise HTTPException(403, "仅管理员可修改屏蔽规则")
+    await ensure_block_seed(s, user)
+    owner = _owner(user)
     if body.target_type not in _VALID_TYPES:
         raise HTTPException(400, "屏蔽类型不合法（应为 群组/频道/用户/机器人）")
     if body.target_id is None or (isinstance(body.target_id, str) and not body.target_id.strip()):
@@ -80,43 +94,45 @@ async def add_rule(body: BlockRuleIn, user: User = Depends(get_current_user),
     if body.target_type in ("group", "channel") and target_id >= 0:
         raise HTTPException(400, "群组/频道 ID 必须为负数（如 -100xxxx），或填写 @用户名")
 
-    existing = (await s.execute(select(BlockRule).where(
+    existing_q = select(BlockRule).where(
         BlockRule.target_type == body.target_type,
-        BlockRule.target_id == int(target_id)))).scalar_one_or_none()
+        BlockRule.target_id == int(target_id))
+    existing_q = existing_q.where(BlockRule.owner_id.is_(None)) if owner is None \
+        else existing_q.where(BlockRule.owner_id == owner)
+    existing = (await s.execute(existing_q)).scalars().first()
     if existing:
         existing.target_name = target_name or existing.target_name
         if body.note is not None:
             existing.note = body.note
         row = existing
     else:
-        row = BlockRule(target_type=body.target_type, target_id=int(target_id),
-                        target_name=target_name, note=body.note)
+        row = BlockRule(owner_id=owner, target_type=body.target_type,
+                        target_id=int(target_id), target_name=target_name, note=body.note)
         s.add(row)
     await s.commit()
     await s.refresh(row)
-    await _hot_reload(s)
+    await _hot_reload()
     return BlockRuleOut.model_validate(row).model_dump(mode="json")
 
 
 @router.delete("/{rule_id}")
 async def remove_rule(rule_id: int, user: User = Depends(get_current_user),
                       s: AsyncSession = Depends(get_session)):
-    if not user.is_admin:
-        raise HTTPException(403, "仅管理员可修改屏蔽规则")
+    owner = _owner(user)
     row = await s.get(BlockRule, rule_id)
-    if not row:
+    if not row or row.owner_id != owner:
         raise HTTPException(404, "屏蔽规则不存在")
     await s.delete(row)
     await s.commit()
-    await _hot_reload(s)
+    await _hot_reload()
     return {"ok": True}
 
 
 @router.put("/private")
 async def set_private(body: BlockPrivateUpdate, user: User = Depends(get_current_user),
                       s: AsyncSession = Depends(get_session)):
-    if not user.is_admin:
-        raise HTTPException(403, "仅管理员可修改屏蔽规则")
-    await update_settings(s, {"block_private": "1" if body.enabled else "0"})
-    await _hot_reload(s)
+    await ensure_block_seed(s, user)
+    owner = _owner(user)
+    await update_settings(s, {block_private_key(owner): "1" if body.enabled else "0"})
+    await _hot_reload()
     return {"ok": True, "block_private": body.enabled}
