@@ -47,14 +47,15 @@ async def list_rules(user: User = Depends(get_current_user),
     q = q.where(BlockRule.owner_id.is_(None)) if owner is None \
         else q.where(BlockRule.owner_id == owner)
     rows = (await s.execute(q)).scalars().all()
-    gs = await get_settings(s)
+    # 按归属读取：管理员取全局 block_private，子账户取 block_private:{uid}
+    gs = await get_settings(s, owner)
     counts = {t: 0 for t in _VALID_TYPES}
     for r in rows:
         if r.target_type in counts:
             counts[r.target_type] += 1
     return {
         "rules": [BlockRuleOut.model_validate(r).model_dump(mode="json") for r in rows],
-        "block_private": (gs.get(block_private_key(owner)) or "0") == "1",
+        "block_private": (gs.get("block_private") or "0") == "1",
         "counts": counts,
         "scope": "global" if owner is None else "own",
     }

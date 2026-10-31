@@ -73,6 +73,10 @@ def _text_has_redpacket_feature(text: str, _direct_keywords) -> bool:
     即使按钮有「领取」也会被挡在门控外，不进入检测链路、不产生日志。"""
     from .config import config as _cfg
     t = (text or "")
+    # 验证类消息（进群验证/人机验证/作答等）不是红包，直接跳过
+    from .detector import _is_verification
+    if _is_verification(t):
+        return False
     # 1) 红包关键词
     if any(kw in t for kw in _cfg.red_packet_keywords):
         return True

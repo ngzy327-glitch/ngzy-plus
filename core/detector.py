@@ -368,6 +368,26 @@ def find_tcqb_emoji_quiz(msg, text: str) -> tuple[str, list[tuple[str, bytes]]] 
 
 _EXHAUSTED_RE = re.compile(r"剩余[:：]\s*0\s*/")
 
+# 验证类消息关键词（非红包：进群验证/人机验证/作答等）。
+# 这些文案与红包互斥：消息含这些词且不含红包关键词 → 是群验证/人机验证，不是红包。
+# 用于避免把「请 xxx 作答 40+64=?」这类进群验证误当验证码红包点击（点错会风控）。
+_VERIFICATION_KW = (
+    "进群验证", "入群验证", "作答", "消息删除前有效",
+    "人机验证", "安全验证", "请完成验证",
+)
+
+
+def _is_verification(text: str) -> bool:
+    """是否为验证类消息（进群验证/人机验证等），不是红包。
+
+    判定口径：不含任何红包关键词，但含验证类关键词。
+    红包关键词优先：验证码红包文案里也可能出现「验证」二字（如「验证码红包」），
+    只要命中红包关键词就不拦截。"""
+    t = _deinvis(text or "")
+    if any(kw in t for kw in config.red_packet_keywords):
+        return False
+    return any(kw in t for kw in _VERIFICATION_KW)
+
 
 def is_red_packet(text: str) -> bool:
     """是否为红包消息（且仍有余额可领）。
@@ -378,6 +398,9 @@ def is_red_packet(text: str) -> bool:
     t = _deinvis(text or "")
     # 已领完 → 不是可领红包
     if _EXHAUSTED_RE.search(t):
+        return False
+    # 验证类消息（进群验证/人机验证/作答等）不是红包
+    if _is_verification(t):
         return False
     if any(kw in t for kw in config.red_packet_keywords):
         return True
@@ -835,6 +858,11 @@ def classify(msg, direct_keywords: list[str] | None = None,
     领取分类优先级：direct > captcha > fulilai > webapp(vweb--) > dm_captcha(其余 URL)。"""
     text = decoded_text or getattr(msg, "text", None) or getattr(msg, "raw_text", None) or ""
     if not getattr(msg, "reply_markup", None):
+        return None
+
+    # 验证类消息（进群验证/人机验证/作答等）不是红包：即使有算式+选项按钮也直接跳过，
+    # 避免误点群验证导致账号被风控。红包关键词优先（验证码红包含「红包」不拦）。
+    if _is_verification(text):
         return None
 
     # 统一门控（不做钱包放行：已知钱包的余额/系统消息等非红包一律不进流程）。

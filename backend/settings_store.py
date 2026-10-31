@@ -494,9 +494,9 @@ async def update_settings(session, data: dict, owner_id: int | None = None):
     for k, v in data.items():
         if k not in SETTING_KEYS and not k.startswith("block_private:"):
             continue
-        if k == "block_private":
-            # 屏蔽策略开关由 blocklist 写入 block_private:{uid}，避免双写
-            continue
+        # block_private 由 blocklist 路由写入（管理员写 "block_private"，
+        # 子账户写 "block_private:{uid}"）；SettingsUpdate 不含此字段，
+        # 系统配置页不会覆盖，无需在此跳过。
         db_key = setting_key(k, owner_id)
         val = "" if v is None else str(v)
         if db_key in rows:
