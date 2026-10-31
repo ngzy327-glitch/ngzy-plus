@@ -16,7 +16,7 @@ from telethon.utils import get_peer_id
 
 from core import cache
 from core.config import config
-from core.detector import KIND_LABELS
+from core.detector import KIND_LABELS, classify
 from core.grabber import OKPayGrabber
 from core.notifier import broadcast_channel
 from core.reporter import build_detect_report, build_summary_report
@@ -350,26 +350,35 @@ class Runner:
             await self._set_status(aid, "running")
         log.info(f"账号 {aid} 已启动监听")
 
-    async def _on_redpacket(self, detector_aid, chat_id, msg_id, rp, chat_title, msg):
+    async def _on_redpacket(self, detector_aid, chat_id, msg_id, rp, chat_title, msg,
+                            force: bool = False):
         """红包统一调度：Redis 去重 → 广播通信频道 → 分发所有账号并发领取。"""
         # Redis 去重：同一红包+同种分类 只处理一次（key 含 kind，消息编辑切换类型后可重新触发）。
         # TTL 必须覆盖红包整个生命周期（每次被领取都触发编辑事件）：曾用 300s，
         # 过期后旧红包的编辑事件会被当新红包重复调度（叠加重启丢内存 _done），故拉长到 24h。
         dedup_key = f"rp:{chat_id}:{msg_id}:{rp.kind}"
-        try:
-            first = await cache.setnx(dedup_key, "1", ex=86400)
-        except Exception as e:
-            log.debug(f"Redis 去重失败，降级本地处理: {e}")
-            first = True
-        if not first:
-            return
+        if force:
+            try:
+                # 先清再用同样的 key 重新占用：否则后续「剩余份数变化」的编辑事件会再次分发
+                await cache.delete(dedup_key)
+                await cache.set(dedup_key, "1", ex=86400)
+            except Exception:
+                pass
+        else:
+            try:
+                first = await cache.setnx(dedup_key, "1", ex=86400)
+            except Exception as e:
+                log.debug(f"Redis 去重失败，降级本地处理: {e}")
+                first = True
+            if not first:
+                return []
 
         # 只分发给开启了「秒包」的账号
         grabbers = [(aid, info["grabber"]) for aid, info in self._runs.items()
                     if not info["task"].done()
                     and getattr(info["grabber"].run, "claim_enabled", True)]
         if not grabbers:
-            return
+            return []
 
         # 群内红包只有成员点得动：非成员账号跳过，避免空点击 + 失败记录刷屏。
         # webapp/dm_captcha/fulilai 走 bot /start，不依赖群成员身份，不做过滤。
@@ -388,7 +397,7 @@ class Runner:
                 log.info(f"👥 跳过 {skipped} 个非成员账号 [{chat_title}]")
             grabbers = members
             if not grabbers:
-                return
+                return []
 
         kind_label = _KIND_LABEL.get(rp.kind, rp.kind)
         log.info(f"🧧 红包调度 [{chat_title}] {kind_label} → 分发 {len(grabbers)} 账号")
@@ -398,10 +407,12 @@ class Runner:
         bc_buttons = [{"text": f"直达「{chat_title}」", "url": link}]
 
         # 阶段1：检测广播（结构化：钱包/金额/条件/算式/分发数）
-        asyncio.create_task(
-            broadcast_channel(config.notify_bot_token, config.broadcast_channel,
-                              build_detect_report(rp, chat_title, len(grabbers)),
-                              bc_buttons))
+        # 人工重领只回填结果，不向通知频道重复播报「检测到红包」
+        if not force:
+            asyncio.create_task(
+                broadcast_channel(config.notify_bot_token, config.broadcast_channel,
+                                  build_detect_report(rp, chat_title, len(grabbers)),
+                                  bc_buttons))
 
         # 并发分发：detector 用自带 msg（免 re-fetch），其他账号 re-fetch
         t0 = time.monotonic()
@@ -434,6 +445,125 @@ class Runner:
                 broadcast_channel(config.notify_bot_token, config.broadcast_channel,
                                   build_summary_report(rp, summary, chat_title),
                                   bc_buttons))
+        return summary
+
+    async def reclaim_latest(self, chat_id: int, limit: int = 40,
+                            max_packets: int = 2) -> list[dict]:
+        """人工重领：扫描群/频道最近消息，把最新红包重新分发给所有运行中账号。
+
+        用于「映射库更新后立刻验证」：绕过 Redis 与本地去重，返回识别结果（算式/答案）
+        和逐账号领取结果。不向通知频道播报检测消息。"""
+        runs = [(aid, info["grabber"]) for aid, info in self._runs.items()
+                if not info["task"].done()
+                and getattr(info["grabber"], "client", None)
+                and info["grabber"].client.is_connected()]
+        if not runs:
+            raise RuntimeError("没有正在运行的账号")
+
+        # 选一个成员账号做检测/解码（非成员账号读不到历史消息）
+        det_aid, det_g = runs[0]
+        for aid, g in runs:
+            try:
+                if await g.is_member(chat_id):
+                    det_aid, det_g = aid, g
+                    break
+            except Exception:
+                continue
+
+        try:
+            entity = await det_g.client.get_entity(chat_id)
+        except Exception as e:
+            raise RuntimeError(f"无法读取该群/频道: {e}")
+        chat_title = (getattr(entity, "title", None)
+                      or getattr(entity, "first_name", None) or str(chat_id))
+
+        msgs = await det_g.client.get_messages(chat_id, limit=max(1, min(int(limit), 200)))
+        if not msgs:
+            return []
+        if msgs[0].id < msgs[-1].id:
+            msgs = list(reversed(msgs))
+
+        picked = []
+        for m in reversed(msgs):  # 新 → 旧
+            try:
+                rp = classify(m, det_g.run.direct_keywords,
+                              wallet_whitelist=getattr(det_g.run, "wallet_whitelist", None))
+            except Exception:
+                continue
+            if rp is None or rp.kind == "locked":
+                continue
+            picked.append((m, rp))
+            if len(picked) >= max_packets:
+                break
+
+        out: list[dict] = []
+        for m, rp in picked:
+            note = ""
+            if getattr(rp, "needs_emoji_decode", False):
+                try:
+                    decoded = await det_g._decode_emoji_expr(m, rp.captcha_buttons)
+                except Exception as e:
+                    decoded, note = None, f"表情解码异常: {e}"
+                if decoded:
+                    rp2 = classify(m, det_g.run.direct_keywords, decoded_text=decoded,
+                                   wallet_whitelist=getattr(det_g.run, "wallet_whitelist", None))
+                    if rp2:
+                        rp = rp2
+                elif not note:
+                    note = "表情验证码解码失败"
+
+            expr = getattr(rp, "captcha_expr", "") or ""
+            labels = [l for l, _ in (getattr(rp, "captcha_buttons", None) or [])]
+            # 清掉检测/领取/答案三处去重，让所有账号重新参与
+            for key in (f"rp:detect:{chat_id}:{m.id}", f"rp:{chat_id}:{m.id}:{rp.kind}",
+                        f"rp_answer:{chat_id}:{m.id}"):
+                try:
+                    await cache.delete(key)
+                except Exception:
+                    pass
+            for _, g in runs:
+                g.forget_claim(chat_id, m.id)
+
+            summary = await self._on_redpacket(det_aid, chat_id, m.id, rp, chat_title, m,
+                                               force=True)
+
+            answer = None
+            try:
+                from core.charset import solve_expr_with_buttons
+                if expr:
+                    answer, _ = solve_expr_with_buttons(expr, labels)
+            except Exception:
+                pass
+            if not answer:
+                try:
+                    answer = await cache.get(f"rp_answer:{chat_id}:{m.id}")
+                except Exception:
+                    pass
+
+            accounts = [{
+                "account": name,
+                "ok": bool(getattr(res, "ok", False)),
+                "amount": getattr(res, "amount", None),
+                "error_reason": getattr(res, "error_reason", None),
+                "winner": getattr(res, "winner", None),
+                "total_s": getattr(res, "total_s", None),
+            } for name, res in summary]
+
+            out.append({
+                "chat": chat_title,
+                "msg_id": getattr(m, "id", None),
+                "kind": rp.kind,
+                "wallet": getattr(rp, "wallet", None),
+                "conditions": getattr(rp, "conditions", None) or [],
+                "expr": expr,
+                "options": labels,
+                "answer": answer,
+                "note": note,
+                "accounts": accounts,
+            })
+        log.info(f"🔁 人工重领 [{chat_title}] 处理 {len(out)} 个红包，"
+                 f"参与账号 {sum(len(x['accounts']) for x in out)} 人次")
+        return out
 
     async def _sync_name(self, aid: int, grabber: OKPayGrabber):
         """grabber 连接后同步昵称到 DB（非阻塞，失败不影响运行）。"""

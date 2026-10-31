@@ -276,6 +276,13 @@ class OKPayGrabber:
         self._member_cache[chat_id] = (member, now + self._MEMBER_TTL)
         return member
 
+    def forget_claim(self, chat_id, msg_id):
+        """人工重领：清掉本地去重/尝试计数，让同一红包可以再次参与。"""
+        key = (chat_id, msg_id)
+        self._done.discard(key)
+        self._inflight.discard(key)
+        self._attempts.pop(key, None)
+
     # ---- 生命周期 ----
     async def start(self):
         await self.client.connect()

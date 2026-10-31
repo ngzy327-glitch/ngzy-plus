@@ -19,13 +19,16 @@ from core.charset import (
     solve_expr_with_buttons,
 )
 from .base import (BLOCKED_KW, EMPTY_KW, SUCCESS_KW, WRONG_KW, ClaimResult,
-                   extract_amount, is_fail_marked)
+                   extract_amount, is_already_claimed, is_fail_marked)
 
 log = logging.getLogger("core.captcha")
 
 # 向后兼容：外部模块 import 的旧名称
 _normalize_operand = normalize_operand
 _buttons_are_digit = buttons_are_digit
+
+# 未知文案的正向词：只有带这些词才按成功处理
+POSITIVE_KW = ("恭喜", "获得", "到账", "到帳", "存入", "已发放", "已派发", "奖励")
 
 
 class CaptchaClaimer:
@@ -162,6 +165,10 @@ class CaptchaClaimer:
         if any(k in text for k in EMPTY_KW):
             log.info(f"🈳 {text.strip()}")
             return ClaimResult(False, amount, retryable=False)
+        # 整句只有「已领取」：红包已被领完/已领过，不是本次到账
+        if is_already_claimed(text):
+            log.info(f"🈳 {text.strip()}")
+            return ClaimResult(False, amount, retryable=False, error_reason="exhausted")
         if any(k in text for k in BLOCKED_KW):
             log.info(f"🚫 {text.strip()}")
             return ClaimResult(False, amount, retryable=False)
@@ -177,9 +184,10 @@ class CaptchaClaimer:
             tm["amount"] = time.time()
             log.info(f"💰 {text.strip()}")
             return ClaimResult(True, amount, "captcha", retryable=False)
-        if text:
+        # 未知文案只认正向词，避免把「你不在群组内」这类中性/含糊回执当成功
+        if text and any(k in text for k in POSITIVE_KW):
             tm["amount"] = time.time()
             log.info(f"💰 {text.strip()}")
             return ClaimResult(True, amount, "captcha", retryable=False)
 
-        return ClaimResult(False, retryable=True)
+        return ClaimResult(False, amount, retryable=False)

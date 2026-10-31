@@ -40,6 +40,7 @@ from .base import (
     SUCCESS_KW,
     ClaimResult,
     extract_amount,
+    is_already_claimed,
     is_fail_marked,
 )
 
@@ -793,6 +794,11 @@ class KpayClaimer:
             if any(k in text for k in EMPTY_KW):
                 log.info(f"🈳 {text}")
                 return ClaimResult(False, retryable=False)
+
+            # 整句只有「已领取」：红包已被领完/已领过
+            if is_already_claimed(text):
+                log.info(f"🈳 {text}")
+                return ClaimResult(False, retryable=False, error_reason="exhausted")
 
             if any(k in text for k in BLOCKED_KW):
                 log.info(f"🚫 {text}")

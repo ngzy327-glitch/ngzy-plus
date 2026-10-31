@@ -17,7 +17,7 @@ from telethon.tl import functions
 from telethon.tl.types import Message
 
 from .base import (BLOCKED_KW, EMPTY_KW, SUCCESS_KW, ClaimResult, extract_amount,
-                   is_fail_marked)
+                   is_already_claimed, is_fail_marked)
 
 log = logging.getLogger("core.direct")
 
@@ -92,6 +92,10 @@ class DirectClaimer:
         if any(k in text for k in EMPTY_KW):
             log.info(f"🈳 {text.strip()}")
             return ClaimResult(False, amount, retryable=False)
+        # 整句只有「已领取」：红包已被领完/已领过
+        if is_already_claimed(text):
+            log.info(f"🈳 {text.strip()}")
+            return ClaimResult(False, amount, retryable=False, error_reason="exhausted")
         if any(k in text for k in BLOCKED_KW) or any(k in text for k in TURNOVER_KW):
             log.info(f"🚫 {text.strip()}")
             return ClaimResult(False, amount, retryable=False, error_reason="blocked")

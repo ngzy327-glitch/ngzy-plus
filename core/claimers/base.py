@@ -53,6 +53,14 @@ def is_fail_marked(text: str) -> bool:
     return any(m in t for m in FAIL_MARKS)
 
 
+_ALREADY_ONLY_RE = re.compile(r"^已(?:经)?领取(?:了)?[。.!！]?$")
+
+
+def is_already_claimed(text: str) -> bool:
+    """回执整句只有「已领取」：表示红包已被领完/已领过，不是本次到账。"""
+    return bool(_ALREADY_ONLY_RE.match((text or "").strip()))
+
+
 def derive_error_reason(feedback: str | None) -> str | None:
     """从领取反馈文本归因失败类型，供频道汇总展示。返回 None 表示无法归因。"""
     t = feedback or ""
