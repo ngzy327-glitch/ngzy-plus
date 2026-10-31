@@ -45,6 +45,7 @@ from .base import (
 log = logging.getLogger("core.kpay")
 
 ENVELOPE_PREFIX = b"envelope_verify_"
+RECEIVE_PREFIX = b"envelope_receive_"
 VERIFY_PREFIX = b"envelope_global_human_verify_"
 SLOT_MAP_KEY = "kpay:slot_map"
 # 点击后要求先私聊验证的回执关键词（新版 KPay 文案多样，统一用包含匹配）
@@ -56,11 +57,17 @@ KPAY_BOT = "kpay"
 
 
 def is_kpay_packet(msg) -> list[tuple[str, bytes]] | None:
-    """群内 KPay 红包：存在 envelope_verify_ 前缀的 callback 按钮时返回 (label, data) 列表。"""
+    """群内 KPay 红包：存在 envelope_verify_ / envelope_receive_ 前缀的 callback
+    按钮时返回 (label, data) 列表。
+
+    两种形态：
+    - envelope_verify_<包ID>_oN：先出题，点中答案；未验证时会要求先去私聊验证。
+    - envelope_receive_<包ID>：只有「领取红包」一个按钮，点完直接要求私聊验证，
+      验证后回群重点即到账（没有题目）。"""
     out = []
     for btn in iter_buttons(msg):
         data = cb_data(btn)
-        if data and data.startswith(ENVELOPE_PREFIX):
+        if data and (data.startswith(ENVELOPE_PREFIX) or data.startswith(RECEIVE_PREFIX)):
             out.append((btn_text(btn), data))
     return out or None
 
@@ -638,11 +645,13 @@ class KpayClaimer:
             return ClaimResult(False, retryable=False)
 
         answer = None
-        try:
-            answer, chars = await self._decode(msg)
-            tm["chars"] = chars
-        except Exception as e:
-            log.debug(f"KPay 题目解码异常: {e}")
+        receive_only = all(data.startswith(RECEIVE_PREFIX) for _, data in buttons)
+        if not receive_only:
+            try:
+                answer, chars = await self._decode(msg)
+                tm["chars"] = chars
+            except Exception as e:
+                log.debug(f"KPay 题目解码异常: {e}")
         tm["answer"] = answer
 
         order: list[tuple[str, bytes]] = []
@@ -652,6 +661,10 @@ class KpayClaimer:
             # 新版：选项文本就是答案。大小写撞车时会有多个候选，
             # 按可信度逐个点，点错只提示「答案错误」，不锁号
             order.extend(cands)
+        elif receive_only:
+            # envelope_receive_ 形态：没有题目，只有「领取红包」一个按钮，
+            # 未验证时回执会要求去私聊验证，解锁后重点同一按钮即到账
+            order.extend(buttons)
         elif answer and answer.isdigit():
             # 老版：按钮是无意义槽位名，按「答案数字 → oN 槽位」映射
             slots = await self._load_slots()

@@ -860,16 +860,18 @@ def classify(msg, direct_keywords: list[str] | None = None,
     if state == "locked":
         return _wrap(RedPacket("locked", state="locked"))
 
-    # 1) 直接领取：callback 按钮文字含直接关键词 → 点击（关键词不命中一律不点）
-    data = find_direct_claim(msg, direct_keywords)
-    if data:
-        return _wrap(RedPacket("direct", direct_data=data))
-
-    # 1.5) KPay 红包：envelope_verify_<包ID>_oN 六固定槽位 + @kpay 私聊真人验证
+    # 1) KPay 红包：envelope_verify_（六固定槽位）/ envelope_receive_（先验证后领取），
+    #    需 @kpay 私聊真人验证。必须在 direct 之前判定：receive 按钮文字就叫「领取红包」，
+    #    否则会被关键词直点吞掉，把「请前往验证」误当领取成功。
     from .claimers.kpay import is_kpay_packet
     kpay_buttons = is_kpay_packet(msg)
     if kpay_buttons:
         return _wrap(RedPacket("kpay", captcha_buttons=kpay_buttons))
+
+    # 2) 直接领取：callback 按钮文字含直接关键词 → 点击（关键词不命中一律不点）
+    data = find_direct_claim(msg, direct_keywords)
+    if data:
+        return _wrap(RedPacket("direct", direct_data=data))
 
     # 2) 窗口验证码（群内算式或明文验证码 + callback 选项按钮）
     quiz = find_captcha_quiz(msg, decoded_text)

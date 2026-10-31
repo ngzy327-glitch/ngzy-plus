@@ -20,6 +20,9 @@ from .base import BLOCKED_KW, EMPTY_KW, SUCCESS_KW, ClaimResult, extract_amount
 
 log = logging.getLogger("core.direct")
 
+# 回执要求先去验证（如「🔐 请前往 @kpay 进行真人验证」）：不能算领取成功
+VERIFY_KW = ("请前往", "请先", "私聊", "机器人验证", "真人验证", "验证后领取", "完成验证")
+
 
 class DirectClaimer:
     def __init__(self, client):
@@ -67,6 +70,11 @@ class DirectClaimer:
         if any(k in text for k in BLOCKED_KW):
             log.info(f"🚫 {text.strip()}")
             return ClaimResult(False, amount, retryable=False)
+
+        # 2.5) 要求先去验证 → 未领取，不能按「非空文本」乐观判成功
+        if any(k in text for k in VERIFY_KW):
+            log.info(f"🔐 需先完成验证，本次未领取: {text.strip()}")
+            return ClaimResult(False, amount, retryable=False, error_reason="blocked")
 
         # 2) 提取到金额 → 成功
         if amount:
