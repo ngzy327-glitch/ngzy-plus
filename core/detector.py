@@ -867,7 +867,7 @@ def classify(msg, direct_keywords: list[str] | None = None,
         return _wrap(RedPacket("direct", direct_data=data))
 
     # 1.5) KPay 红包：envelope_verify_<包ID>_oN 六固定槽位 + @kpay 私聊真人验证
-    from .red_claimers.kpay import is_kpay_packet
+    from .claimers.kpay import is_kpay_packet
     kpay_buttons = is_kpay_packet(msg)
     if kpay_buttons:
         return _wrap(RedPacket("kpay", captcha_buttons=kpay_buttons))
