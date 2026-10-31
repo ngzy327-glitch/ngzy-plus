@@ -173,7 +173,13 @@ def _expr_text(msg, decoded: dict[int, str]) -> tuple[str, list[str]]:
         if ch:
             chars[i - start] = ch
             used.append(ch)
-    return "".join(chars), used
+    text = "".join(chars)
+    # 去掉行首装饰（如「🔐 🎪=?」里的锁 emoji 与空格）：从第一个算式字符开始。
+    # 这样装饰 emoji 解码不出也不会拖累整条算式解析。
+    m = re.search(r"[0-9A-Za-z+\-*×÷/=]", text)
+    if m:
+        text = text[m.start():]
+    return text, used
 
 
 def _solve(expr: str) -> int | None:
@@ -427,13 +433,20 @@ class KpayClaimer:
                 self.client, doc_ids, want_digit=None,
                 vision_config=self._vision_cfg(),
             )
-        # 逐个 emoji 全部解码成功 → 用逐个识别结果（快）
-        if len(dec) == len(doc_ids):
+        # 只要解出至少一个字形就试算（行首装饰 emoji 解不出不影响，
+        # 已被 _expr_text 剔除）；全部解不出才走整图
+        if dec:
             expr, used = _expr_text(msg, dec)
             # 行首装饰 emoji（🔑 等）解码后可能混进算式，先按算式正则取干净片段
             m = MATH_RE.search(expr)
             if m:
                 expr = m.group(0)
+            # 单字形题（如「🎪=?」）：没有运算符，MATH_RE 匹配不到，
+            # 答案就是该字形本身（如 Z），大小写由候选顺序处理
+            single = None if m else re.fullmatch(r"\s*([0-9A-Za-z])\s*=\s*[?？]\s*", expr)
+            if single and _match_labels(single.group(1), [(l, b"") for l in labels if l]):
+                log.info(f"🧮 {expr} → {single.group(1)}（单字形，匹配选项）")
+                return single.group(1), used
             answer, _corr = solve_expr_with_buttons(expr, labels)
             if answer and _match_label(answer, [(l, b"") for l in labels if l]):
                 log.info(f"🧮 {expr} → {answer}（匹配选项）")
@@ -638,6 +651,23 @@ class KpayClaimer:
 
     # ── 领取 ──
 
+    async def _confirm_claimed(self, chat_id: int, msg_id: int,
+                               before_remaining: int | None) -> tuple[bool, str]:
+        """callback 无文本时，重新拉取红包消息判断是否静默到账。
+
+        判定依据：剩余数量变少（如 1/1 → 0/1），或正文出现「红包已被抢完」。"""
+        await asyncio.sleep(0.8)
+        try:
+            m = await self.client.get_messages(chat_id, ids=msg_id)
+        except Exception:
+            return False, ""
+        raw = getattr(m, "raw_text", None) or ""
+        hit = re.search(r"剩余[:：]?\s*(\d+)\s*/\s*(\d+)", raw)
+        now = int(hit.group(1)) if hit else None
+        decreased = (now is not None and before_remaining is not None
+                     and now < before_remaining)
+        return (decreased or "红包已被抢完" in raw), raw
+
     async def claim(self, chat_id: int, msg_id: int, msg, tm: dict) -> ClaimResult:
         tm["mode"] = "kpay"
         buttons = is_kpay_packet(msg) or []
@@ -687,6 +717,10 @@ class KpayClaimer:
             return ClaimResult(False, retryable=False)
 
         peer = await self.client.get_input_entity(chat_id)
+        # 领取前的剩余数：静默到账时靠它判断「剩余变少」
+        raw0 = getattr(msg, "raw_text", None) or ""
+        m_rem = re.search(r"剩余[:：]?\s*(\d+)\s*/\s*(\d+)", raw0)
+        before_remaining = int(m_rem.group(1)) if m_rem else None
         unlocked_once = False
         log.info(f"🎯 KPay 领取开始 answer={answer} 已知槽位={known or '-'} "
                  f"顺序={[label for label, _ in order]}")
@@ -723,6 +757,19 @@ class KpayClaimer:
                 if not unlocked and any(k in text for k in ASK_VERIFY_KW):
                     log.info("🚫 真人验证未完成，放弃本次领取")
                     return ClaimResult(False, retryable=False, error_reason="blocked")
+
+            if not text:
+                # KPay 答对时会「静默到账」——callback 不返回任何提示，
+                # 只把群内红包消息改成「已被抢完 / 🥇 金额(时间) - 昵称」。
+                # 所以无文本不能直接判失败，要以红包状态为准。
+                ok, raw_now = await self._confirm_claimed(chat_id, msg_id, before_remaining)
+                if ok:
+                    tm["amount"] = time.time()
+                    amount = extract_amount(raw_now) or extract_amount(getattr(msg, "raw_text", "") or "")
+                    log.info("💰 静默到账（红包状态已更新）")
+                    return ClaimResult(True, amount, "kpay", retryable=False)
+                log.info("⚠️ 无提示且红包状态未变，换下一个候选")
+                continue
 
             if any(k in text for k in WRONG_KW):
                 log.info(f"❌ 槽位 {label} 答案错误，换下一个")
