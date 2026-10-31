@@ -329,9 +329,10 @@ class KpayClaimer:
         canvas.save(buf, format="PNG")
         return buf.getvalue()
 
-    async def _decode_by_image(self, msg) -> int | None:
+    async def _decode_by_image(self, msg, labels: list[str]) -> str | None:
         """整图识别：把算式渲染成图，让视觉模型直接计算答案。
-        5 次投票，≥3 票一致才采纳，否则返回 None（放弃）。"""
+        5 次投票：优先采纳「能命中选项」且≥2 票的结果，否则要求≥3 票一致，
+        都不满足返回 None（放弃）。"""
         img_bytes = await self._render_expr_image(msg)
         if not img_bytes:
             return None
@@ -383,6 +384,15 @@ class KpayClaimer:
         if not results:
             return None
         from collections import Counter
+        # 先看能否命中选项：AI 常把 E 读成 3 之类，只要给出的结果与某个选项
+        # 完全一致，2 票即可采纳（5 次里出现 2 次已是强信号）
+        norm_labels = {_norm(l) for l in labels if l}
+        matching = [r for r in results if _norm(r) in norm_labels]
+        if matching:
+            best, n = Counter(matching).most_common(1)[0]
+            if n >= 2:
+                log.info(f"🖼️ 整图识别答案(命中选项): {best}（{n}/{len(results)}）")
+                return best
         cnt = Counter(results)
         best, n = cnt.most_common(1)[0]
         if n >= 3:
@@ -394,6 +404,7 @@ class KpayClaimer:
     async def _decode(self, msg) -> tuple[str | None, list[str]]:
         """解出题目答案（字符串：纯数字或「字母+数字」拼接，如 S200）。"""
         doc_ids = self._expr_doc_ids(msg)
+        labels = [btn_text(b) for b in iter_buttons(msg)]
         dec: dict[int, str] = {}
         if doc_ids:
             # want_digit=None：新版 KPay 题面含字母 emoji（S / A…），强制按数字识别会读错
@@ -408,7 +419,6 @@ class KpayClaimer:
             m = MATH_RE.search(expr)
             if m:
                 expr = m.group(0)
-            labels = [btn_text(b) for b in iter_buttons(msg)]
             answer, _corr = solve_expr_with_buttons(expr, labels)
             if answer and _match_label(answer, [(l, b"") for l in labels if l]):
                 log.info(f"🧮 {expr} → {answer}（匹配选项）")
@@ -427,7 +437,7 @@ class KpayClaimer:
 
         # 有 emoji 无法确定 → 用整图识别兜底（让 AI 看完整算式）
         log.info("🖼️ 整图识别兜底...")
-        answer = await self._decode_by_image(msg)
+        answer = await self._decode_by_image(msg, labels)
         if answer is not None:
             return answer, []
         # 整图也不行 → 放弃（不点按钮，绝不答错）
