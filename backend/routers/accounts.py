@@ -57,8 +57,10 @@ from ..schemas import (
 log = logging.getLogger("backend.accounts")
 router = APIRouter(prefix="/api/accounts", tags=["accounts"])
 
-# 进行中的手机号登录：phone -> {client, hash, owner_id}
+# 进行中的手机号登录：phone -> {client, hash, owner_id, created_at}
 _pending: dict[str, dict] = {}
+_pending_lock = asyncio.Lock()  # 保护 _pending 的并发读写，避免竞态
+_PHONE_TTL = 300  # 手机号登录会话最长保留 5 分钟（验证码约 5 分钟过期）
 # 进行中的 QR 登录：bind_id -> {client, qr_login, task, done_event, owner_id, created_at, …}
 _pending_qr: dict[str, dict] = {}
 _QR_TTL = 180  # 二维码会话最长保留 3 分钟（Telegram 二维码约 2 分钟过期）
@@ -75,6 +77,19 @@ def _prune_pending_qr():
         if task and not task.done():
             task.cancel()
         asyncio.create_task(_safe_disconnect(e["client"]))
+
+
+async def _prune_pending_phone():
+    """清理超时未完成的手机号登录会话，避免 TelegramClient 连接永久残留。
+
+    必须在持有 _pending_lock 的情况下调用（由调用方加锁）。"""
+    now = time.time()
+    for phone, e in list(_pending.items()):
+        if now - e.get("created_at", now) <= _PHONE_TTL:
+            continue
+        _pending.pop(phone, None)
+        asyncio.create_task(_safe_disconnect(e["client"]))
+        log.info("手机号登录会话超时已清理: %s", phone)
 
 
 async def _safe_disconnect(client: TelegramClient):
@@ -279,28 +294,40 @@ async def login_start(body: LoginStart, user: User = Depends(get_current_user)):
     phone = body.phone.strip()
     if not config.api_id or not config.api_hash:
         raise HTTPException(400, "未配置 API_ID / API_HASH")
-    # 同号旧连接：仅允许发起者本人重发，避免其他用户抢断在途登录
-    old = _pending.get(phone)
-    if old and old.get("owner_id") != user.id:
-        raise HTTPException(409, "该手机号正在登录中，请稍后重试")
-    if old:
-        _pending.pop(phone, None)
-        try:
-            await old["client"].disconnect()
-        except Exception:
-            pass
+
+    # 加锁 + 清理超时会话，再做归属检查（避免并发请求穿透检查）
+    async with _pending_lock:
+        await _prune_pending_phone()
+        old = _pending.get(phone)
+        if old and old.get("owner_id") != user.id:
+            raise HTTPException(409, "该手机号正在登录中，请稍后重试")
+        if old:
+            _pending.pop(phone, None)
+            asyncio.create_task(_safe_disconnect(old["client"]))
+        # 占位：标记该手机号已被当前用户占用，防止其他用户并发抢断
+        _pending[phone] = {"client": None, "hash": None,
+                           "owner_id": user.id, "created_at": time.time()}
+
     client = TelegramClient(StringSession(), config.api_id, config.api_hash)
-    await client.connect()
     try:
-        sent = await client.send_code_request(phone)
-    except FloodWaitError as e:
-        await client.disconnect()
-        raise HTTPException(429, f"请求过于频繁，请 {e.seconds} 秒后再获取验证码")
-    except Exception as e:
-        await client.disconnect()
-        raise HTTPException(400, f"发送验证码失败: {e}")
-    _pending[phone] = {"client": client, "hash": sent.phone_code_hash,
-                       "owner_id": user.id}
+        await client.connect()
+        try:
+            sent = await client.send_code_request(phone)
+        except FloodWaitError as e:
+            raise HTTPException(429, f"请求过于频繁，请 {e.seconds} 秒后再获取验证码")
+        except Exception as e:
+            raise HTTPException(400, f"发送验证码失败: {e}")
+    except HTTPException:
+        asyncio.create_task(_safe_disconnect(client))
+        async with _pending_lock:
+            _pending.pop(phone, None)
+        raise
+
+    # 成功：回填真实 client + hash
+    async with _pending_lock:
+        _pending[phone] = {"client": client, "hash": sent.phone_code_hash,
+                           "owner_id": user.id, "created_at": time.time()}
+
     # 验证码投递渠道：sms/app/call/flash_call 等。+888 匿名号只支持 app（发到已登录设备）
     code_type = type(sent.type).__name__.replace("SentCodeType", "").lower()
     log.info("login/start: phone=%s type=%s next=%s hash=%s",
@@ -314,19 +341,23 @@ async def login_start(body: LoginStart, user: User = Depends(get_current_user)):
 async def login_code(body: LoginCode, user: User = Depends(get_current_user),
                      s: AsyncSession = Depends(get_session)):
     phone = body.phone.strip()
-    p = _pending.get(phone)
-    if not p:
-        log.warning("login/code: _pending 中无 phone=%s, keys=%s", phone, list(_pending.keys()))
-        raise HTTPException(400, "请先获取验证码")
-    if p.get("owner_id") != user.id:
-        raise HTTPException(403, "无权操作该登录会话")
-    client = p["client"]
+    async with _pending_lock:
+        p = _pending.get(phone)
+        if not p:
+            log.warning("login/code: _pending 中无 phone=%s, keys=%s", phone, list(_pending.keys()))
+            raise HTTPException(400, "请先获取验证码")
+        if p.get("owner_id") != user.id:
+            raise HTTPException(403, "无权操作该登录会话")
+        client = p.get("client")
+        if client is None:
+            raise HTTPException(400, "验证码发送中，请稍后重试")
+        code_hash = p.get("hash")
     if not client.is_connected():
         log.info("login/code: client 已断开，重新连接...")
         await client.connect()
-    log.info("login/code: phone=%s hash=%s", phone, p["hash"][:8])
+    log.info("login/code: phone=%s hash=%s", phone, (code_hash or "")[:8])
     try:
-        await client.sign_in(phone, body.code.strip(), phone_code_hash=p["hash"])
+        await client.sign_in(phone, body.code.strip(), phone_code_hash=code_hash)
     except SessionPasswordNeededError:
         return {"needs_password": True}
     except PhoneCodeExpiredError:
@@ -346,7 +377,7 @@ async def login_code(body: LoginCode, user: User = Depends(get_current_user),
     except Exception as e:
         log.error("login/code 失败: %s (type=%s)", e, type(e).__name__)
         raise HTTPException(400, f"验证码错误: {e}")
-    return await _finish_phone(phone, p["client"], s, user.id, user.is_admin)
+    return await _finish_phone(phone, client, s, user.id, user.is_admin)
 
 
 async def _resend_after_expired(phone: str, p: dict) -> dict:
@@ -356,7 +387,8 @@ async def _resend_after_expired(phone: str, p: dict) -> dict:
         if not client.is_connected():
             await client.connect()
         sent = await client.send_code_request(phone)
-        p["hash"] = sent.phone_code_hash
+        async with _pending_lock:
+            p["hash"] = sent.phone_code_hash
         log.info("login/code: 验证码已过期，已自动重发 hash=%s", sent.phone_code_hash[:8])
         return {"code_expired": True, "resent": True, "retry_after": 0}
     except FloodWaitError as e:
@@ -371,16 +403,20 @@ async def _resend_after_expired(phone: str, p: dict) -> dict:
 async def login_password(body: LoginPassword, user: User = Depends(get_current_user),
                          s: AsyncSession = Depends(get_session)):
     phone = body.phone.strip()
-    p = _pending.get(phone)
-    if not p:
-        raise HTTPException(400, "登录会话已过期，请重新开始")
-    if p.get("owner_id") != user.id:
-        raise HTTPException(403, "无权操作该登录会话")
+    async with _pending_lock:
+        p = _pending.get(phone)
+        if not p:
+            raise HTTPException(400, "登录会话已过期，请重新开始")
+        if p.get("owner_id") != user.id:
+            raise HTTPException(403, "无权操作该登录会话")
+        client = p.get("client")
+        if client is None:
+            raise HTTPException(400, "验证码发送中，请稍后重试")
     try:
-        await p["client"].sign_in(password=body.password)
+        await client.sign_in(password=body.password)
     except Exception as e:
         raise HTTPException(400, f"两步验证失败: {e}")
-    return await _finish_phone(phone, p["client"], s, user.id, user.is_admin)
+    return await _finish_phone(phone, client, s, user.id, user.is_admin)
 
 
 async def _finish_phone(phone: str, client: TelegramClient, s: AsyncSession,
@@ -390,7 +426,8 @@ async def _finish_phone(phone: str, client: TelegramClient, s: AsyncSession,
                                   allow_owner_change=allow_owner_change)
     finally:
         await client.disconnect()
-        _pending.pop(phone, None)
+        async with _pending_lock:
+            _pending.pop(phone, None)
     log.info("账号登录成功: %s (%s)", acc.name, phone)
     return {"done": True, "account": _out(acc).model_dump(mode="json")}
 
