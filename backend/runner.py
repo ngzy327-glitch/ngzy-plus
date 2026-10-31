@@ -352,6 +352,25 @@ class Runner:
         if not grabbers:
             return
 
+        # 群内红包只有成员点得动：非成员账号跳过，避免空点击 + 失败记录刷屏。
+        # webapp/dm_captcha/fulilai 走 bot /start，不依赖群成员身份，不做过滤。
+        if rp.kind in ("direct", "captcha", "kpay"):
+            async def _member_flag(aid, g):
+                if aid == detector_aid:
+                    return True
+                try:
+                    return await g.is_member(chat_id)
+                except Exception:
+                    return True
+            flags = await asyncio.gather(*(_member_flag(aid, g) for aid, g in grabbers))
+            members = [(aid, g) for (aid, g), m in zip(grabbers, flags) if m]
+            skipped = len(grabbers) - len(members)
+            if skipped:
+                log.info(f"👥 跳过 {skipped} 个非成员账号 [{chat_title}]")
+            grabbers = members
+            if not grabbers:
+                return
+
         kind_label = _KIND_LABEL.get(rp.kind, rp.kind)
         log.info(f"🧧 红包调度 [{chat_title}] {kind_label} → 分发 {len(grabbers)} 账号")
 

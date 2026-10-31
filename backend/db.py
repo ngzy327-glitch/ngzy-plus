@@ -1,4 +1,6 @@
 """数据库连接与会话（PostgreSQL / SQLite 兼容）。"""
+from datetime import datetime, timezone
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
@@ -28,6 +30,19 @@ else:
         pool_timeout=10,        # 取连接最多等 10s（默认 30s），快速失败
     )
 SessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+
+def utc_iso(dt: datetime | None) -> str:
+    """DB 读出的时间补 UTC 时区再序列化。
+
+    SQLite 的 DateTime 不保存时区，server_default=func.now() 存的是 naive UTC；
+    直接 isoformat() 没有时区后缀，前端 `new Date(iso)` 会按本地时区解析，
+    导致北京时间显示比实际早 8 小时（日志看起来「停在 15 点」）。"""
+    if not dt:
+        return ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.isoformat()
 
 
 class Base(DeclarativeBase):

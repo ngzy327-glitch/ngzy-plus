@@ -13,7 +13,7 @@ import time
 from collections import deque
 
 from telethon import TelegramClient, events, functions, types
-from telethon.errors import FloodWaitError
+from telethon.errors import ChannelPrivateError, FloodWaitError, UserNotParticipantError
 from telethon.sessions import StringSession
 
 from .browser import launch_browser
@@ -229,6 +229,7 @@ class OKPayGrabber:
         self._attempts: dict = {}
         self._chat_blocked: dict = {}  # chat_id -> 截止时间
         self._bg_tasks: set = set()  # 后台报告任务（不阻塞点击链路）
+        self._member_cache: dict = {}  # chat_id -> (是否成员, 过期时间戳)
 
     def _bg(self, coro):
         """点击完成后的报告（落库/推送/通知）放后台执行。
@@ -244,6 +245,36 @@ class OKPayGrabber:
             await coro
         except Exception as e:
             log.debug(f"报告写入失败: {e}")
+
+    # ---- 成员判断 ----
+    _MEMBER_TTL = 6 * 3600  # 成员身份缓存 6 小时：入群/退群变化无需秒级同步
+
+    async def is_member(self, chat_id) -> bool:
+        """当前账号是否是群/频道成员（带 TTL 缓存）。
+
+        群内按钮只有成员点得动，非成员账号收不到推送、点了也只会空回执并刷失败记录。
+        webapp/dm_captcha/fulilai 走 bot /start，不需要成员身份，调用方按类型跳过判断。"""
+        if not chat_id or chat_id > 0:
+            return True  # 私聊/用户，不适用
+        now = time.time()
+        cached = self._member_cache.get(chat_id)
+        if cached and cached[1] > now:
+            return cached[0]
+        try:
+            peer = await self.client.get_input_entity(chat_id)
+            await self.client(functions.channels.GetParticipantRequest(
+                channel=peer, participant="me"))
+            member = True
+        except (UserNotParticipantError, ChannelPrivateError):
+            member = False
+        except Exception as e:
+            # 普通群（非频道）/ 实体解析失败：无法判断，保守放行且不缓存
+            log.debug(f"成员判断失败 {chat_id}: {e}")
+            return True
+        if len(self._member_cache) > 2048:
+            self._member_cache.clear()
+        self._member_cache[chat_id] = (member, now + self._MEMBER_TTL)
+        return member
 
     # ---- 生命周期 ----
     async def start(self):

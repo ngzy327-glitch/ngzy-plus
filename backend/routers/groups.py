@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core import cache
 
 from ..auth import get_current_user
-from ..db import SessionLocal, get_session
+from ..db import SessionLocal, get_session, utc_iso
 from ..models import MonitoredGroup, User
 from ..runner import runner
 from ..schemas import GroupBatchToggle, GroupPin, GroupToggle
@@ -67,7 +67,7 @@ def _row_to_dict(row: MonitoredGroup) -> dict:
         "pinned": getattr(row, "pinned", False),
         "source_count": len(ids),
         "source_account_ids": ids,
-        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+        "updated_at": utc_iso(row.updated_at) or None,
     }
 
 

@@ -6,7 +6,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import get_current_user
-from ..db import SessionLocal
+from ..db import SessionLocal, utc_iso
 from ..models import Account, ThinkpacketTrigger, User
 from ..runner import runner
 from ..settings_store import (get_settings, parse_qa_bank, parse_think_settings,
@@ -92,7 +92,7 @@ async def list_triggers(limit: int = 50, status: str | None = None,
             "original_text": (r.original_text or "")[:200],
             "ai_reasoning": r.ai_reasoning, "ai_decision": r.ai_decision,
             "status": r.status, "result_msg": r.result_msg,
-            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "created_at": utc_iso(r.created_at) or None,
         }
         for r in rows
     ]

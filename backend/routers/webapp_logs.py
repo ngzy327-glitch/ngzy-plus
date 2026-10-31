@@ -10,7 +10,7 @@ from sqlalchemy import delete, func, select, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import get_current_user
-from ..db import get_session
+from ..db import get_session, utc_iso
 from ..models import Account, User, WebappLog
 
 router = APIRouter(prefix="/api/webapp-logs", tags=["webapp_logs"])
@@ -46,7 +46,7 @@ def _serialize(r: WebappLog) -> dict:
         "ms_result": r.ms_result,
         "total_ms": r.total_ms,
         "lines": lines,
-        "created_at": r.created_at.isoformat() if r.created_at else "",
+        "created_at": utc_iso(r.created_at),
     }
 
 

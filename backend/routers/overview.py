@@ -9,7 +9,7 @@ from sqlalchemy import case, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import get_current_user
-from ..db import get_session
+from ..db import get_session, utc_iso
 from ..models import Account, GrabRecord, User
 from ..runner import runner
 from core.config import config
@@ -139,7 +139,7 @@ async def overview(user: User = Depends(get_current_user),
             "id": r.id, "account_name": r.account_name or "",
             "chat": r.chat or "", "wallet": r.wallet or "",
             "kind": r.kind or "", "amount": r.amount or "",
-            "created_at": r.created_at.isoformat() if r.created_at else "",
+            "created_at": utc_iso(r.created_at),
         } for r in recent],
         "pool": pool_status(),
     }

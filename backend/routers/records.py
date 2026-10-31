@@ -5,7 +5,7 @@ from sqlalchemy import case, func, select, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import get_current_user
-from ..db import get_session
+from ..db import get_session, utc_iso
 from ..models import Account, GrabRecord, User
 
 router = APIRouter(prefix="/api/records", tags=["records"])
@@ -62,7 +62,7 @@ async def list_records(
                 "amount": r.amount or "",
                 "total_s": r.total_s,
                 "report": r.report or "",
-                "created_at": r.created_at.isoformat() if r.created_at else "",
+                "created_at": utc_iso(r.created_at),
             }
             for r in rows
         ],
