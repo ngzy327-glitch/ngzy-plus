@@ -16,8 +16,8 @@ import time
 from telethon.tl import functions
 from telethon.tl.types import Message
 
-from .base import (BLOCKED_KW, EMPTY_KW, SUCCESS_KW, ClaimResult, extract_amount,
-                   is_already_claimed, is_fail_marked)
+from .base import (BLOCKED_KW, BUSY_KW, EMPTY_KW, PENDING_KW, SUCCESS_KW,
+                   ClaimResult, extract_amount, is_already_claimed, is_fail_marked)
 
 log = logging.getLogger("core.direct")
 
@@ -26,6 +26,10 @@ VERIFY_KW = ("请前往", "请先", "私聊", "机器人验证", "真人验证",
 
 # 流水/门槛未达标（紫荆城等钱包会在回执里报「流水未达标，不能领取」，不能算成功）
 TURNOVER_KW = ("未达标", "不能领取", "无法领取", "流水不足", "流水未", "不满足条件")
+
+# 未知回执里只有带这些正向词才算到账（与 captcha 的 POSITIVE_KW 同口径），
+# 避免把「这不是你的空投」这类拒绝文案当成功
+POSITIVE_KW = ("恭喜", "获得", "到账", "到帳", "存入", "已发放", "已派发", "奖励")
 
 
 # 点击前解析 chat → InputPeer 的缓存上限（群数量到上限后整体清空，避免无限增长）
@@ -110,6 +114,16 @@ class DirectClaimer:
             log.info(f"❌ 明确失败提示: {text.strip()}")
             return ClaimResult(False, amount, retryable=False, error_reason="blocked")
 
+        # 2.7) 只是「获得红包资格，快去抢」→ 本次未到账，可再点一次
+        if any(k in text for k in PENDING_KW):
+            log.info(f"🎫 仅获得资格，本次未到账: {text.strip()}")
+            return ClaimResult(False, amount, retryable=True, error_reason="blocked")
+
+        # 2.8) 瞬时繁忙 → 稍后重试
+        if any(k in text for k in BUSY_KW):
+            log.info(f"⏳ 机器人繁忙，稍后重试: {text.strip()}")
+            return ClaimResult(False, amount, retryable=True)
+
         # 2) 提取到金额 → 成功
         if amount:
             tm["amount"] = time.time()
@@ -122,11 +136,16 @@ class DirectClaimer:
             log.info(f"💰 {text.strip()}")
             return ClaimResult(True, amount, "direct", retryable=False)
 
-        # 4) 有回调文本但无法判定 → 乐观视为成功，展示原文
-        if text:
+        # 4) 未知文案只认正向词，避免把拒绝文案当成功
+        if text and any(k in text for k in POSITIVE_KW):
             tm["amount"] = time.time()
             log.info(f"💰 {text.strip()}")
             return ClaimResult(True, amount, "direct", retryable=False)
+
+        # 5) 有文字但无法判定 → 可重试（可能是未覆盖的拒绝/中间态）
+        if text:
+            log.info(f"❓ 回执无法判定: {text.strip()}")
+            return ClaimResult(False, amount, retryable=True)
 
         # 5) 有链接无文字 → 要求打开网页/注册领取，不是「未抢到」，也不该重试
         if url:

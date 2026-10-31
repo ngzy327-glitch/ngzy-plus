@@ -178,7 +178,8 @@ class OKPayGrabber:
                 log.info(f"🤖 AI 路径成功 [{chat_title}] → button[{decision['button_index']}]")
                 self._bg(self._report_simple(
                     chat_title, rp, ClaimResult(True),
-                    {"detect": time.time(), "done": time.time(), "mode": "ai"},
+                    {"detect": time.time(), "done": time.time(), "mode": "ai",
+                     "feedback": "AI 已提交，结果未确认（未解析到金额）"},
                     chat_id=key[0], msg_id=key[1]))
             return ok
         except Exception as e:
@@ -1217,12 +1218,10 @@ class OKPayGrabber:
         if link:
             push_report += f"\n消息链接: {link}"
 
-        # 点击按钮成功 ≠ 真正领到：只有反馈中解析出金额才推送通知
-        if r.ok and r.amount:
+        # 判定为领取成功即推送（金额能解析就附带金额，解析不到就展示回执原文）
+        if r.ok:
             if not await self.notifier.send(push_report, user_id=self.run.notify_primary_id):
                 log.debug("通知未发出")
-        elif r.ok:
-            log.debug("跳过通知：按钮点击成功但未解析到金额")
         else:
             log.debug("跳过通知：领取失败")
 
@@ -1264,11 +1263,9 @@ class OKPayGrabber:
         if link:
             push_report += f"\n消息链接: {link}"
 
-        # 点击按钮成功 ≠ 真正领到：只有反馈中解析出金额才推送通知
-        if r.ok and r.amount:
+        # 判定为领取成功即推送（金额能解析就附带金额，解析不到就展示回执原文）
+        if r.ok:
             if not await self.notifier.send(push_report, user_id=self.run.notify_primary_id):
                 log.debug("通知未发出")
-        elif r.ok:
-            log.debug("跳过通知：按钮点击成功但未解析到金额")
         else:
             log.debug("跳过通知：领取失败")

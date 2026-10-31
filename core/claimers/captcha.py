@@ -18,8 +18,8 @@ from core.charset import (
     normalize_operand,
     solve_expr_with_buttons,
 )
-from .base import (BLOCKED_KW, EMPTY_KW, SUCCESS_KW, WRONG_KW, ClaimResult,
-                   extract_amount, is_already_claimed, is_fail_marked)
+from .base import (BLOCKED_KW, EMPTY_KW, PENDING_KW, SUCCESS_KW, WRONG_KW,
+                   ClaimResult, extract_amount, is_already_claimed, is_fail_marked)
 
 log = logging.getLogger("core.captcha")
 
@@ -184,6 +184,10 @@ class CaptchaClaimer:
             tm["amount"] = time.time()
             log.info(f"💰 {text.strip()}")
             return ClaimResult(True, amount, "captcha", retryable=False)
+        # 只是「获得红包资格」→ 本次未到账，可再点一次
+        if any(k in text for k in PENDING_KW):
+            log.info(f"🎫 仅获得资格，本次未到账: {text.strip()}")
+            return ClaimResult(False, amount, retryable=True, error_reason="blocked")
         # 未知文案只认正向词，避免把「你不在群组内」这类中性/含糊回执当成功
         if text and any(k in text for k in POSITIVE_KW):
             tm["amount"] = time.time()

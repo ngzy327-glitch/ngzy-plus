@@ -72,11 +72,18 @@ class Notifier:
                 },
             )
             if not r.json().get("ok"):
-                log.debug(f"通知发送失败: {r.text}")
+                # 设置了首要通知账号时，推送失败要能看见（通常是对方还没给 bot 发过 /start）
+                if user_id:
+                    log.warning(f"首要通知账号 {uid} 推送失败: {r.text}")
+                else:
+                    log.debug(f"通知发送失败: {r.text}")
                 return False
             return True
         except Exception as e:
-            log.debug(f"通知发送异常: {e}")
+            if user_id:
+                log.warning(f"首要通知账号 {uid} 推送异常: {e}")
+            else:
+                log.debug(f"通知发送异常: {e}")
             return False
 
     async def close(self):
