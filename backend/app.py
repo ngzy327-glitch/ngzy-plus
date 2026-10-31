@@ -2,6 +2,7 @@
 
 启动：uvicorn backend.app:app --reload --port 8000
 """
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -78,14 +79,25 @@ async def lifespan(app: FastAPI):
         await seed_defaults(s)
         await seed_admin_user(s)
     log.info("✅ 后端就绪（DB 已建表/播种）")
+    # 账号自动恢复放到后台执行，不阻塞 uvicorn 端口监听。
+    # 否则 30+ 账号逐个启动（每个间隔 3s）期间端口不监听，nginx 返回 502。
+    autostart_task = None
     if config.autostart_accounts:
-        await _autostart()
+        autostart_task = asyncio.create_task(_autostart(), name="autostart-accounts")
     else:
         log.info("AUTOSTART_ACCOUNTS=false，跳过自动恢复账号监听")
-    yield
-    await runner.stop_all()
-    from core.cache import close as close_redis
-    await close_redis()
+    try:
+        yield
+    finally:
+        if autostart_task and not autostart_task.done():
+            autostart_task.cancel()
+            try:
+                await autostart_task
+            except asyncio.CancelledError:
+                pass
+        await runner.stop_all()
+        from core.cache import close as close_redis
+        await close_redis()
 
 
 _ENABLE_DOCS = os.getenv("ENABLE_DOCS", "false").lower() == "true"
