@@ -38,7 +38,9 @@ OP_CHARS = r"+\-−×✖*/÷＋－＊／"
 
 # 算式正则（支持半角/全角运算符和等号）
 EXPR_RE = re.compile(rf"(\S+)\s*([{OP_CHARS}])\s*(\S+)")
-MATH_RE = re.compile(rf"(\S+)\s*([{OP_CHARS}])\s*(\S+)\s*[=＝]\s*[?？]")
+# 链式算式：≥2 个操作数（S + 2 + 0 + 0 = ?），整行一次匹配，
+# 避免二元正则只截到尾部两个操作数（旧版把 S+2+0+0 截成 0+0）
+MATH_RE = re.compile(rf"(\S+(?:\s*[{OP_CHARS}]\s*\S+)+)\s*[=＝]\s*[?？]")
 
 
 # ── 字符归一化 ──
@@ -163,8 +165,59 @@ def compute(a: str, op: str, b: str) -> str | None:
     return a + b
 
 
+_CHAIN_TAIL_RE = re.compile(r"^(.*?)\s*[=＝]\s*[?？]\s*$")
+
+
+def _parse_chain(expr: str) -> tuple[list[str], list[str]] | None:
+    """链式算式 'A + B - C = ?' → (归一化操作数列表, 运算符列表)。
+
+    非「= ?」结尾的链式算式、或中间操作数无法归一化（未解码的 emoji
+    占位符）时返回 None。首尾无法归一化的操作数视为行首/行尾装饰
+    （🔐 / 💡 等原生 emoji），剥离后再判断。"""
+    m = _CHAIN_TAIL_RE.match(expr or "")
+    if not m:
+        return None
+    parts = re.split(rf"\s*([{OP_CHARS}])\s*", m.group(1).strip())
+    if len(parts) < 3 or len(parts) % 2 == 0:
+        return None
+    ops = [normalize_operand(p) for p in parts[0::2]]
+    operators = parts[1::2]
+    while len(ops) > 1 and not ops[0]:
+        ops.pop(0)
+        operators.pop(0)
+    while len(ops) > 1 and not ops[-1]:
+        ops.pop()
+        operators.pop()
+    if len(ops) < 2 or any(not o for o in ops):
+        return None
+    return ops, operators
+
+
+def _compute_chain(ops: list[str], operators: list[str]) -> str | None:
+    """链式计算：全数字 → 从左到右算术；含字母且全加号 → 全部拼接。"""
+    if all(o.isdigit() for o in ops):
+        val = int(ops[0])
+        for op, b in zip(operators, ops[1:]):
+            fn = OPERATORS.get(FULLWIDTH_OP.get(op, op))
+            if not fn:
+                return None
+            try:
+                val = int(fn(val, int(b)))
+            except (ZeroDivisionError, ValueError):
+                return None
+        return str(val)
+    if all(FULLWIDTH_OP.get(op, op) == "+" for op in operators):
+        return "".join(ops)
+    return None
+
+
 def solve_expr(expr: str) -> str | None:
-    """解析算式字符串，返回答案。"""
+    """解析算式字符串，返回答案（支持多操作数链式算式）。"""
+    chain = _parse_chain(expr)
+    if chain:
+        res = _compute_chain(*chain)
+        if res is not None:
+            return res
     m = EXPR_RE.search(expr)
     if not m:
         return None
@@ -180,6 +233,53 @@ def solve_expr(expr: str) -> str | None:
 def solve_expr_with_buttons(expr: str, button_labels: list[str]) -> tuple[str | None, dict[str, str]]:
     """解析算式 + 用按钮选项做验证/纠错。
     返回 (答案, 纠错映射 {原字符: 正确字符})。"""
+    btn_set = {normalize_operand(l).upper() for l in button_labels}
+    want_digit = buttons_are_digit(button_labels)
+
+    # 链式算式（含「= ?」）：多操作数算术/拼接 + 单字符形近纠错
+    chain = _parse_chain(expr)
+    if chain:
+        ops, operators = chain
+        if want_digit is not None:
+            ops = [coerce(o, want_digit) for o in ops]
+        answer = _compute_chain(ops, operators)
+        if answer is not None:
+            if answer.upper() in btn_set:
+                return answer, {}
+            # 形近纠错：先单字符替换，再双字符组合（两个 emoji 同时识错，
+            # 如 O+O 都需纠成 0），命中即返回纠错映射
+            joined = "".join(ops)
+            lens = [len(o) for o in ops]
+            subs = [(i, ch, alt) for i, ch in enumerate(joined)
+                    for alt in CONFUSIONS.get(ch, [])]
+
+            def _try(items: list[tuple[int, str, str]]):
+                var = list(joined)
+                for i, _, alt in items:
+                    var[i] = alt
+                var_ops: list[str] = []
+                pos = 0
+                for n in lens:
+                    var_ops.append("".join(var[pos:pos + n]))
+                    pos += n
+                ans = _compute_chain(var_ops, operators)
+                if ans and ans.upper() in btn_set:
+                    return ans, {ch: alt for _, ch, alt in items}
+                return None
+
+            for s1 in subs:
+                hit = _try([s1])
+                if hit:
+                    return hit
+            for i1 in range(len(subs)):
+                for i2 in range(i1 + 1, len(subs)):
+                    if subs[i1][0] == subs[i2][0]:
+                        continue
+                    hit = _try([subs[i1], subs[i2]])
+                    if hit:
+                        return hit
+            return answer, {}
+
     m = EXPR_RE.search(expr)
     if not m:
         return None, {}
@@ -190,12 +290,9 @@ def solve_expr_with_buttons(expr: str, button_labels: list[str]) -> tuple[str | 
     if not a or not b:
         return None, {}
 
-    want_digit = buttons_are_digit(button_labels)
     if want_digit is not None:
         a = coerce(a, want_digit)
         b = coerce(b, want_digit)
-
-    btn_set = {normalize_operand(l).upper() for l in button_labels}
 
     answer = compute(a, op, b)
     if answer and answer.upper() in btn_set:

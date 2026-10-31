@@ -1,7 +1,7 @@
 """API 请求/响应模型。"""
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_serializer
 
 
 # ---- 账号 ----
@@ -171,6 +171,7 @@ class EmojiManualImport(BaseModel):
 
 
 class EmojiManualOut(BaseModel):
+    # doc_id 是 19 位整数，超 JS Number 精度上限；出参序列化为字符串防前端丢精度
     doc_id: int
     character: str
     native_emoji: str | None = None
@@ -178,6 +179,10 @@ class EmojiManualOut(BaseModel):
     source: str
     created_at: datetime
     updated_at: datetime
+
+    @field_serializer("doc_id")
+    def _ser_doc_id(self, v: int) -> str:
+        return str(v)
 
     model_config = {"from_attributes": True}
 
@@ -189,6 +194,11 @@ class EmojiSetFetch(BaseModel):
 
 class EmojiSetItem(BaseModel):
     """emoji 包中的单个 custom emoji。"""
+    # 同 EmojiManualOut：出参字符串化，避免前端 JSON.parse 丢精度
     doc_id: int
     alt: str  # 原生 emoji（如 💦）
     thumb_b64: str  # 缩略图 base64（方便前端展示）
+
+    @field_serializer("doc_id")
+    def _ser_doc_id(self, v: int) -> str:
+        return str(v)

@@ -5,8 +5,9 @@ import { Delete, Plus, Refresh, Download } from "@element-plus/icons-vue"
 import { api } from "@/api"
 import PageHeader from "@/components/PageHeader.vue"
 
+// doc_id 为 19 位整数，超 JS Number 精度上限，全链路用字符串（后端入参兼容字符串）
 interface EmojiItem {
-  doc_id: number
+  doc_id: string
   character: string
   native_emoji: string | null
   note: string | null
@@ -16,7 +17,7 @@ interface EmojiItem {
 }
 
 interface SetEmoji {
-  doc_id: number
+  doc_id: string
   alt: string
   thumb_b64: string
   character: string
@@ -90,10 +91,11 @@ const pairs = computed(() => {
   const aLines = boxA.value.split(/[\s]+/).map((s) => s.trim()).filter((s) => s)
   const bLines = boxB.value.split(/[\s]+/).map((s) => s.trim()).filter((s) => s)
   const n = Math.min(aLines.length, bLines.length)
-  const out: Array<{ doc_id: number; character: string; ok: boolean }> = []
+  const out: Array<{ doc_id: string; character: string; ok: boolean }> = []
   for (let i = 0; i < n; i++) {
-    const docId = Number(aLines[i])
-    const ok = Number.isInteger(docId) && docId > 0
+    // 保持字符串：Number() 会把 19 位 doc_id 丢精度
+    const docId = aLines[i]
+    const ok = /^\d+$/.test(docId)
     out.push({ doc_id: docId, character: bLines[i], ok })
   }
   return out
@@ -134,7 +136,7 @@ async function load() {
   }
 }
 
-async function remove(docId: number) {
+async function remove(docId: string) {
   try {
     await api.deleteEmojiManual(docId)
     list.value = list.value.filter((i) => i.doc_id !== docId)

@@ -249,16 +249,17 @@ export const api = {
       .then((r) => r.data),
   deleteUser: (id: number) =>
     http.delete<{ ok: boolean }>(`/auth/users/${id}`).then((r) => r.data),
+  // doc_id 为 19 位整数，超 JS Number 精度上限，全链路用字符串传输
   listEmojiManual: () =>
-    http.get<Array<{ doc_id: number; character: string; native_emoji: string | null; note: string | null; source: string; created_at: string; updated_at: string }>>(
+    http.get<Array<{ doc_id: string; character: string; native_emoji: string | null; note: string | null; source: string; created_at: string; updated_at: string }>>(
       "/emoji/manual"
     ).then((r) => r.data),
-  importEmojiManual: (items: Array<{ doc_id: number; character: string; native_emoji?: string | null; note?: string | null }>) =>
+  importEmojiManual: (items: Array<{ doc_id: string; character: string; native_emoji?: string | null; note?: string | null }>) =>
     http.post<{ imported: number }>("/emoji/manual", { items }).then((r) => r.data),
-  deleteEmojiManual: (doc_id: number) =>
+  deleteEmojiManual: (doc_id: string) =>
     http.delete<{ deleted: number }>(`/emoji/manual/${doc_id}`).then((r) => r.data),
   fetchEmojiSet: (short_name: string) =>
-    http.post<Array<{ doc_id: number; alt: string; thumb_b64: string }>>(
+    http.post<Array<{ doc_id: string; alt: string; thumb_b64: string }>>(
       "/emoji/set", { short_name }
     ).then((r) => r.data),
 }

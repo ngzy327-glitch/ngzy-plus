@@ -463,14 +463,24 @@ class OKPayGrabber:
         return None
 
     async def _decode_emoji_expr(self, msg, buttons=None) -> str | None:
-        """只解码表达式行（💡 之后）的 Custom Emoji，忽略装饰 emoji。
+        """只解码表达式行的 Custom Emoji，忽略装饰 emoji。
         buttons 用于推断答案类型（数字/字母），传给 AI 提升识别准确率。"""
         raw = getattr(msg, "raw_text", None) or ""
 
-        # 定位表达式行：💡 之后的最后一行
+        # 定位表达式行：优先 💡 之后；无 💡 时取最后一个含「= ?」的行
+        #（各钱包行首标记不同：💡 / 🔐 等，硬编码 💡 会漏解码）
         marker = raw.rfind("💡")
         if marker < 0:
-            return None
+            expr_line = None
+            for line in reversed(raw.split("\n")):
+                if "= ?" in line or "= ？" in line or "=?" in line:
+                    expr_line = line
+                    break
+            if expr_line is None:
+                return None
+            marker = raw.rfind(expr_line)
+            if marker < 0:
+                return None
         expr_area = raw[marker:]
 
         # 构建 UTF-16 offset → Python 索引映射（Telegram entity 用 UTF-16）
