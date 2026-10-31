@@ -44,6 +44,13 @@ class Runner:
         r = self._runs.get(account_id)
         return bool(r and not r["task"].done())
 
+    def grabber(self, account_id: int) -> OKPayGrabber | None:
+        """返回运行中的 grabber（未运行/已结束返回 None）。"""
+        r = self._runs.get(account_id)
+        if r and not r["task"].done():
+            return r["grabber"]
+        return None
+
     def groups_count(self, account_id: int) -> int:
         """该账号监听的群组/频道数（窗口数）。未运行返回 0。"""
         r = self._runs.get(account_id)

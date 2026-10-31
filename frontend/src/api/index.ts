@@ -12,6 +12,7 @@ import type {
   CaptchaStatus,
   FulilaiPoolStatus,
   ImportResult,
+  JoinJob,
   ModuleConfigField,
   ModuleToggle,
   MonitoredGroup,
@@ -207,6 +208,14 @@ export const api = {
       .then((r) => r.data),
   removeGroup: (id: number) =>
     http.delete<{ ok: boolean }>(`/groups/${id}`).then((r) => r.data),
+
+  // —— 批量加群 ——
+  joinGroups: (payload: { account_ids: number[]; text: string; delay?: number }) =>
+    http
+      .post<{ job_id: string; total: number }>("/join/batch", payload)
+      .then((r) => r.data),
+  getJoinJob: (jobId: string) =>
+    http.get<JoinJob>(`/join/jobs/${jobId}`).then((r) => r.data),
 
   // —— 总览 ——
   getOverview: () => http.get<Overview>("/overview").then((r) => r.data),

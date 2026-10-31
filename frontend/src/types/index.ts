@@ -87,6 +87,31 @@ export interface MonitoredGroup {
   updated_at: string | null
 }
 
+// —— 批量加群 ——
+export interface JoinItem {
+  raw: string
+  status: "joined" | "already" | "invalid" | "failed"
+  title: string | null
+  error: string
+}
+
+export interface JoinAccountResult {
+  account_id: number
+  account_name: string
+  status: "running" | "done" | "error"
+  items: JoinItem[]
+  error?: string
+}
+
+export interface JoinJob {
+  id: string
+  state: "running" | "done"
+  total: number
+  done: number
+  created_at: number
+  accounts: JoinAccountResult[]
+}
+
 export interface GrabRecordItem {
   id: number
   account_name: string

@@ -114,6 +114,13 @@ class GroupPin(BaseModel):
     pinned: bool
 
 
+class JoinBatch(BaseModel):
+    """批量加群请求：账号 + 多行群链接 + 每个账号内的加入间隔（秒）。"""
+    account_ids: list[int]
+    text: str
+    delay: float = 2.0
+
+
 # ---- 模块开关 ----
 class ModuleOut(BaseModel):
     key: str

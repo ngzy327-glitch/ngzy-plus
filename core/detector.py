@@ -885,7 +885,7 @@ def classify(msg, direct_keywords: list[str] | None = None,
     # 2) 窗口验证码（群内算式或明文验证码 + callback 选项按钮）
     quiz = find_captcha_quiz(msg, decoded_text)
     if quiz:
-        from core.claimers.captcha import solve_expr
+        from core.charset import solve_expr
         expr, buttons = quiz
         if solve_expr(expr) is not None:
             return _wrap(RedPacket("captcha", captcha_expr=expr, captcha_buttons=buttons))
