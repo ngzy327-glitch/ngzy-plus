@@ -21,7 +21,7 @@ const selected = ref<Account[]>([])
 const page = ref(1)
 const pageSize = ref(20)
 
-const AVATAR_COLORS = ["#ec5b13", "#16a34a", "#fcbb00", "#ef4444", "#0ea5e9", "#a855f7", "#14b8a6"]
+const AVATAR_COLORS = ["#e11d2e", "#16a34a", "#fcbb00", "#ef4444", "#0ea5e9", "#a855f7", "#14b8a6"]
 function avatarColor(id: number) {
   return AVATAR_COLORS[id % AVATAR_COLORS.length]
 }

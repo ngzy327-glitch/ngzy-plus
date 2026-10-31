@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { reactive, ref } from "vue"
 import { useRouter, useRoute } from "vue-router"
-import { Lock, Present, User } from "@element-plus/icons-vue"
+import { Lock, User } from "@element-plus/icons-vue"
 
 import { api } from "@/api"
 import { clearAuth, getUser } from "@/lib/auth"
@@ -43,10 +43,10 @@ if (existing) {
     <div class="login-card chunky-shadow">
       <div class="brand">
         <div class="brand-logo">
-          <el-icon :size="22"><Present /></el-icon>
+          <img class="brand-img" src="/logo.png" alt="浅秋科技3.0" />
         </div>
         <div class="brand-text">
-          <span class="brand-name">浅秋科技2.0</span>
+          <span class="brand-name">浅秋科技3.0</span>
           <span class="brand-sub">红包系统</span>
         </div>
       </div>
@@ -128,8 +128,16 @@ if (existing) {
   height: 40px;
   border-radius: 50%;
   border: 2px solid #000;
-  background: var(--memphis-orange);
+  background: var(--memphis-red);
   color: #fff;
+  overflow: hidden;
+}
+
+.brand-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .brand-text {

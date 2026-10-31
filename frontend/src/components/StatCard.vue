@@ -51,7 +51,7 @@ withDefaults(
 }
 
 .sc-icon--primary {
-  background: var(--memphis-orange);
+  background: var(--memphis-red);
   color: #fff;
 }
 .sc-icon--success {

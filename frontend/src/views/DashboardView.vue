@@ -21,7 +21,7 @@ const loading = ref(true)
 
 // ECharts Memphis 亮色调色板（与主题 token 对齐）
 const C = {
-  primary: "#ec5b13",
+  primary: "#e11d2e",
   success: "#16a34a",
   warning: "#f59e0b",
   danger: "#ef4444",

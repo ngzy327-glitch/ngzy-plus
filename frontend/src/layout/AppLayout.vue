@@ -11,7 +11,6 @@ import {
   Grid,
   Monitor,
   Odometer,
-  Present,
   Setting,
   SwitchButton,
   User,
@@ -110,10 +109,10 @@ usePolling(loadStatus, 10000)
     >
       <div class="brand">
         <div class="brand-logo chunky-shadow-sm">
-          <el-icon :size="20"><Present /></el-icon>
+          <img class="brand-img" src="/logo.png" alt="浅秋科技3.0" />
         </div>
         <div v-if="!collapsed" class="brand-text">
-          <span class="brand-name">浅秋科技2.0</span>
+          <span class="brand-name">浅秋科技3.0</span>
           <span class="brand-sub">红包系统</span>
         </div>
       </div>
@@ -252,9 +251,17 @@ usePolling(loadStatus, 10000)
   height: 36px;
   border-radius: 50%;
   border: 2px solid #000;
-  background: var(--memphis-orange);
+  background: var(--memphis-red);
   color: #fff;
   flex-shrink: 0;
+  overflow: hidden;
+}
+
+.brand-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .brand-text {
@@ -301,7 +308,7 @@ usePolling(loadStatus, 10000)
 }
 
 .menu :deep(.el-menu-item.is-active) {
-  background: var(--memphis-orange);
+  background: var(--memphis-red);
   color: #fff;
   border-color: #000;
   box-shadow: var(--chunky-shadow);

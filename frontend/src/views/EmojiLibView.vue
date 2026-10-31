@@ -517,7 +517,7 @@ onMounted(load)
   text-align: center;
   font-size: 24px;
   font-weight: 800;
-  color: var(--memphis-orange);
+  color: var(--memphis-red);
 }
 
 .pair-preview {
@@ -551,7 +551,7 @@ onMounted(load)
 }
 
 .pair-chip b {
-  color: var(--memphis-orange);
+  color: var(--memphis-red);
   font-weight: 700;
 }
 
