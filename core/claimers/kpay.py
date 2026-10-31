@@ -725,14 +725,39 @@ class KpayClaimer:
         log.info(f"🎯 KPay 领取开始 answer={answer} 已知槽位={known or '-'} "
                  f"顺序={[label for label, _ in order]}")
 
+        def _success(raw_now: str) -> ClaimResult:
+            tm["amount"] = time.time()
+            amount = extract_amount(raw_now) or extract_amount(raw0)
+            log.info("💰 静默到账（红包状态已更新）")
+            return ClaimResult(True, amount, "kpay", retryable=False)
+
+        async def click_retry(label: str, data: bytes) -> tuple[str, str | None]:
+            """点击按钮；无文本时重试最多 3 次。
+
+            答对但 bot 尚在冷却/验证刚生效时会返回空文本，直接判失败会漏领，
+            所以无文本时先回查红包状态，未变则隔 1.5s 再点同一按钮。"""
+            for attempt in range(3):
+                try:
+                    res = await self.client(functions.messages.GetBotCallbackAnswerRequest(
+                        peer=peer, msg_id=msg_id, data=data))
+                    text = (res.message or "").strip()
+                except Exception as e:
+                    log.info(f"⚠️ 槽位 {label} 点击异常: {e}")
+                    text = ""
+                if text:
+                    return text, None
+                ok, raw_now = await self._confirm_claimed(chat_id, msg_id, before_remaining)
+                if ok:
+                    return "", raw_now
+                if attempt < 2:
+                    log.info(f"↻ 槽位 {label} 无提示，2s 后重试")
+                    await asyncio.sleep(2.0)
+            return "", None
+
         for i, (label, data) in enumerate(order):
-            try:
-                res = await self.client(functions.messages.GetBotCallbackAnswerRequest(
-                    peer=peer, msg_id=msg_id, data=data))
-                text = (res.message or "").strip()
-            except Exception as e:
-                log.info(f"⚠️ 槽位 {label}({i+1}/{len(order)}) 点击异常: {e}")
-                continue
+            text, claimed_raw = await click_retry(label, data)
+            if claimed_raw is not None:
+                return _success(claimed_raw)
 
             tm["feedback"] = text
             log.info(f"👆 槽位 {label}({i+1}/{len(order)}) 返回: {text[:80]}")
@@ -743,15 +768,13 @@ class KpayClaimer:
                 unlocked_once = True
                 log.info("🔐 需先完成 @kpay 真人验证，开始自动解锁")
                 unlocked = await self._ensure_unlocked()
+                # 验证通过后 bot 需要一点时间刷新账号状态，立刻点容易返回「答案错误」
+                await asyncio.sleep(1.0)
                 # 即使私聊验证未明确回传「已通过」，也回群重点一次
                 # （验证可能已静默生效，重试是唯一准确的判定方式）
-                try:
-                    res = await self.client(functions.messages.GetBotCallbackAnswerRequest(
-                        peer=peer, msg_id=msg_id, data=data))
-                    text = (res.message or "").strip()
-                except Exception as e:
-                    log.info(f"⚠️ 解锁后重试槽位 {label} 异常: {e}")
-                    return ClaimResult(False, retryable=True)
+                text, claimed_raw = await click_retry(label, data)
+                if claimed_raw is not None:
+                    return _success(claimed_raw)
                 tm["feedback"] = text
                 log.info(f"👆 解锁后重试槽位 {label} 返回: {text[:80]}")
                 if not unlocked and any(k in text for k in ASK_VERIFY_KW):
@@ -759,15 +782,6 @@ class KpayClaimer:
                     return ClaimResult(False, retryable=False, error_reason="blocked")
 
             if not text:
-                # KPay 答对时会「静默到账」——callback 不返回任何提示，
-                # 只把群内红包消息改成「已被抢完 / 🥇 金额(时间) - 昵称」。
-                # 所以无文本不能直接判失败，要以红包状态为准。
-                ok, raw_now = await self._confirm_claimed(chat_id, msg_id, before_remaining)
-                if ok:
-                    tm["amount"] = time.time()
-                    amount = extract_amount(raw_now) or extract_amount(getattr(msg, "raw_text", "") or "")
-                    log.info("💰 静默到账（红包状态已更新）")
-                    return ClaimResult(True, amount, "kpay", retryable=False)
                 log.info("⚠️ 无提示且红包状态未变，换下一个候选")
                 continue
 
