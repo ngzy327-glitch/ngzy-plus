@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from "vue"
+import { computed, onMounted, ref, watch } from "vue"
 import {
   Refresh,
   ArrowDown,
@@ -14,7 +14,8 @@ import { api } from "@/api"
 import { usePolling } from "@/composables/usePolling"
 import { mergeById } from "@/lib/merge"
 import { authUrl } from "@/lib/auth"
-import type { Account, JoinJob, MonitoredGroup } from "@/types"
+import BatchJoinDialog from "@/components/BatchJoinDialog.vue"
+import type { Account, MonitoredGroup } from "@/types"
 
 const groups = ref<MonitoredGroup[]>([])
 const accounts = ref<Account[]>([])
@@ -225,119 +226,8 @@ usePolling(silentRefresh, 8000, false)
 
 // ── 批量加群 ──
 const joinVisible = ref(false)
-const joinRunning = ref(false)
-const joinForm = reactive({ account_ids: [] as number[], text: "", delay: 2 })
-const joinJob = ref<JoinJob | null>(null)
-let joinTimer: number | undefined
-
-const joinAccountOptions = computed(() =>
-  accounts.value
-    .filter((a) => a.has_session)
-    .map((a) => ({
-      id: a.id,
-      label: `${a.name || a.username || a.phone}${a.running ? "" : "（未运行）"}`,
-    }))
-)
-
 function openJoin() {
-  joinJob.value = null
-  joinForm.text = ""
-  joinForm.delay = 2
-  joinForm.account_ids = accounts.value
-    .filter((a) => a.has_session && a.enabled && a.running)
-    .map((a) => a.id)
   joinVisible.value = true
-}
-
-async function startJoin() {
-  if (joinRunning.value) return
-  if (!joinForm.account_ids.length) {
-    ElMessage.warning("请选择至少一个账号")
-    return
-  }
-  if (!joinForm.text.trim()) {
-    ElMessage.warning("请粘贴群链接或 @用户名")
-    return
-  }
-  joinRunning.value = true
-  try {
-    const r = await api.joinGroups({
-      account_ids: joinForm.account_ids,
-      text: joinForm.text,
-      delay: joinForm.delay,
-    })
-    joinJob.value = {
-      id: r.job_id,
-      state: "running",
-      total: r.total,
-      done: 0,
-      created_at: Date.now() / 1000,
-      accounts: [],
-    }
-    startJoinPoll()
-  } catch (e) {
-    joinRunning.value = false
-    ElMessage.error("加群失败：" + (e as Error).message)
-  }
-}
-
-function startJoinPoll() {
-  stopJoinPoll()
-  joinTimer = window.setInterval(async () => {
-    if (!joinJob.value) return
-    try {
-      const job = await api.getJoinJob(joinJob.value.id)
-      joinJob.value = job
-      if (job.state === "done") {
-        stopJoinPoll()
-        joinRunning.value = false
-        await load()
-        const joined = job.accounts.reduce(
-          (n, a) => n + a.items.filter((it) => it.status === "joined").length,
-          0
-        )
-        ElMessage.success(`批量加群完成，新加入 ${joined} 个`)
-      }
-    } catch (e) {
-      stopJoinPoll()
-      joinRunning.value = false
-      ElMessage.error("查询进度失败：" + (e as Error).message)
-    }
-  }, 1500)
-}
-
-function stopJoinPoll() {
-  if (joinTimer) {
-    window.clearInterval(joinTimer)
-    joinTimer = undefined
-  }
-}
-
-function closeJoin() {
-  if (joinRunning.value) return
-  joinVisible.value = false
-  stopJoinPoll()
-}
-
-const joinPct = computed(() => {
-  const j = joinJob.value
-  if (!j || !j.total) return 0
-  return Math.round((j.done / j.total) * 100)
-})
-
-const JOIN_STATUS: Record<string, { label: string; type: "success" | "info" | "danger" }> = {
-  joined: { label: "已加入", type: "success" },
-  already: { label: "已在群中", type: "info" },
-  invalid: { label: "无效", type: "danger" },
-  failed: { label: "失败", type: "danger" },
-}
-
-function joinStatusLabel(s: string) {
-  return JOIN_STATUS[s]?.label || s
-}
-
-function joinStatusType(s: string) {
-  return JOIN_STATUS[s]?.type || "info"
 }
 </script>
 
@@ -524,93 +414,7 @@ function joinStatusType(s: string) {
     </div>
   </el-card>
 
-  <el-dialog
-    v-model="joinVisible"
-    title="批量加群"
-    width="720px"
-    :close-on-click-modal="!joinRunning"
-    :close-on-press-escape="!joinRunning"
-    :show-close="!joinRunning"
-  >
-    <el-form label-position="top" :disabled="joinRunning">
-      <el-form-item label="选择账号">
-        <el-select
-          v-model="joinForm.account_ids"
-          multiple
-          filterable
-          placeholder="选择要加群的账号"
-          style="width: 100%"
-        >
-          <el-option
-            v-for="a in joinAccountOptions"
-            :key="a.id"
-            :label="a.label"
-            :value="a.id"
-          />
-        </el-select>
-      </el-form-item>
-      <el-form-item
-        label="群链接 / 用户名（每行一个，支持 @用户名、t.me/xxx、t.me/+邀请码）"
-      >
-        <el-input
-          v-model="joinForm.text"
-          type="textarea"
-          :rows="8"
-          placeholder="每行一个：&#10;@groupname&#10;https://t.me/groupname&#10;https://t.me/+AbCdEfGh"
-        />
-      </el-form-item>
-      <el-form-item label="每个账号内的加入间隔（秒，越大越安全）">
-        <el-input-number
-          v-model="joinForm.delay"
-          :min="1"
-          :max="10"
-          :step="0.5"
-        />
-      </el-form-item>
-    </el-form>
-
-    <div v-if="joinJob" class="join-result">
-      <div class="join-progress">
-        <el-progress
-          :percentage="joinPct"
-          :status="joinJob.state === 'done' ? 'success' : undefined"
-        />
-        <span class="join-progress-text">{{ joinJob.done }} / {{ joinJob.total }}</span>
-      </div>
-      <div v-for="a in joinJob.accounts" :key="a.account_id" class="join-acc">
-        <div class="join-acc-head">
-          <span class="join-acc-name">{{ a.account_name }}</span>
-          <el-tag v-if="a.status === 'error'" type="danger" size="small">
-            {{ a.error || "出错" }}
-          </el-tag>
-          <el-tag v-else-if="a.status === 'done'" type="success" size="small">
-            完成
-          </el-tag>
-          <el-tag v-else size="small">进行中</el-tag>
-        </div>
-        <div v-for="it in a.items" :key="it.raw" class="join-item">
-          <el-tag :type="joinStatusType(it.status)" size="small">
-            {{ joinStatusLabel(it.status) }}
-          </el-tag>
-          <span class="join-target">{{ it.raw }}</span>
-          <span class="join-title">{{ it.title || "" }}</span>
-          <span class="join-error">{{ it.error }}</span>
-        </div>
-      </div>
-    </div>
-
-    <template #footer>
-      <el-button :disabled="joinRunning" @click="closeJoin">关闭</el-button>
-      <el-button
-        type="primary"
-        :loading="joinRunning"
-        :disabled="joinRunning"
-        @click="startJoin"
-      >
-        开始加群
-      </el-button>
-    </template>
-  </el-dialog>
+  <BatchJoinDialog v-model="joinVisible" :accounts="accounts" @done="load" />
 </template>
 
 <style scoped>
@@ -743,73 +547,5 @@ function joinStatusType(s: string) {
 .stat-info {
   font-size: 13px;
   color: var(--el-text-color-secondary);
-}
-
-/* 批量加群结果 */
-.join-result {
-  margin-top: 8px;
-  max-height: 320px;
-  overflow-y: auto;
-  border-top: 1px dashed var(--el-border-color);
-  padding-top: 12px;
-}
-
-.join-progress {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.join-progress :deep(.el-progress) {
-  flex: 1;
-}
-
-.join-progress-text {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.join-acc {
-  margin-top: 12px;
-}
-
-.join-acc-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-
-.join-acc-name {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.join-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 0;
-  font-size: 12px;
-  border-bottom: 1px solid var(--el-fill-color-lighter);
-}
-
-.join-target {
-  color: var(--el-text-color-regular);
-  max-width: 260px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.join-title {
-  color: var(--el-text-color-secondary);
-}
-
-.join-error {
-  color: var(--el-color-danger);
-  margin-left: auto;
 }
 </style>
