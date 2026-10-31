@@ -486,6 +486,23 @@ class OKPayGrabber:
         # 每群独立开关：默认开启，只有显式关闭的群才忽略
         return chat_id not in self.run.disabled_chat_ids
 
+    _CHAT_BLOCK_CAP = 2000  # 超过此阈值时清理已过期条目，防止字典无限增长
+
+    def _is_chat_blocked(self, chat_id: int) -> bool:
+        """检查群是否被临时屏蔽；若已过期则顺手移除该条目。"""
+        deadline = self._chat_blocked.get(chat_id, 0)
+        if time.time() >= deadline:
+            self._chat_blocked.pop(chat_id, None)
+            return False
+        return True
+
+    def _block_chat(self, chat_id: int, seconds: int = 60):
+        """临时屏蔽群 N 秒；超过容量阈值时清理全部已过期条目。"""
+        self._chat_blocked[chat_id] = time.time() + seconds
+        if len(self._chat_blocked) > self._CHAT_BLOCK_CAP:
+            now = time.time()
+            self._chat_blocked = {k: v for k, v in self._chat_blocked.items() if v > now}
+
     def _blocked(self, event, msg) -> str | None:
         """屏蔽规则命中检测（群/频道/用户/机器人）。
 
@@ -866,7 +883,7 @@ class OKPayGrabber:
         if not msg:
             return None
 
-        if time.time() < self._chat_blocked.get(chat_id, 0):
+        if self._is_chat_blocked(chat_id):
             return None
 
         self._inflight.add(key)
@@ -965,7 +982,7 @@ class OKPayGrabber:
         """direct / captcha 跨账号快路径：仅凭 callback data 点击，不 re-fetch 群消息。
 
         非检测账号无 _last_emoji_mapping，无法重识别 emoji，故 wrong_captcha 不空转重试。"""
-        if time.time() < self._chat_blocked.get(chat_id, 0):
+        if self._is_chat_blocked(chat_id):
             return None
         tm0 = {"detect": time.time(), "msg_date": time.time()}
         result = last = None
@@ -1004,7 +1021,7 @@ class OKPayGrabber:
             if not r.retryable:
                 self._done.add(key)
                 if r.amount is None and any(kw in (tm.get("feedback") or "") for kw in BLOCKED_KW):
-                    self._chat_blocked[chat_id] = time.time() + 60
+                    self._block_chat(chat_id)
                 break
             await asyncio.sleep(_RETRY_DELAY)
 
@@ -1073,7 +1090,7 @@ class OKPayGrabber:
             if not r.retryable:
                 self._done.add(key)
                 if r.amount is None and any(kw in (tm.get("feedback") or "") for kw in BLOCKED_KW):
-                    self._chat_blocked[msg.chat_id] = time.time() + 60
+                    self._block_chat(msg.chat_id)
                 break
             await asyncio.sleep(_RETRY_DELAY)
 

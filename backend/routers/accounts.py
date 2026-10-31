@@ -466,8 +466,11 @@ async def qr_start(user: User = Depends(get_current_user)):
             entry["needs_password"] = True
         except asyncio.TimeoutError:
             entry["expired"] = True
+            # QR 过期后无人轮询时，client 会一直连接 → 主动断连释放资源
+            asyncio.create_task(_safe_disconnect(entry["client"]))
         except Exception as exc:
             entry["error"] = str(exc)
+            asyncio.create_task(_safe_disconnect(entry["client"]))
         finally:
             done_event.set()
 
@@ -483,6 +486,8 @@ async def qr_start(user: User = Depends(get_current_user)):
 @router.post("/login/qr/poll")
 async def qr_poll(body: QRLoginPoll, user: User = Depends(get_current_user),
                   s: AsyncSession = Depends(get_session)):
+    # 清理过期 QR 会话（_bg_wait 已断连 client，这里清掉 dict 条目）
+    _prune_pending_qr()
     entry = _pending_qr.get(body.bind_id)
     if not entry:
         raise HTTPException(400, "QR 登录会话不存在或已过期")
