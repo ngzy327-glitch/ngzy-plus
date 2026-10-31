@@ -71,10 +71,14 @@ export const api = {
       .then((r) => r.data),
   loginCode: (phone: string, code: string) =>
     http
-      .post<{ needs_password?: boolean; done?: boolean; account?: Account }>(
-        "/accounts/login/code",
-        { phone, code }
-      )
+      .post<{
+        needs_password?: boolean
+        done?: boolean
+        account?: Account
+        code_expired?: boolean
+        resent?: boolean
+        retry_after?: number
+      }>("/accounts/login/code", { phone, code })
       .then((r) => r.data),
   loginPassword: (phone: string, password: string) =>
     http

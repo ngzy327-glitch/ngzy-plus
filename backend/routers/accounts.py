@@ -25,7 +25,13 @@ from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import TelegramClient
-from telethon.errors import SessionPasswordNeededError
+from telethon.errors import (
+    FloodWaitError,
+    PhoneCodeEmptyError,
+    PhoneCodeExpiredError,
+    PhoneCodeInvalidError,
+    SessionPasswordNeededError,
+)
 from telethon.sessions import StringSession
 
 from core import cache
@@ -287,6 +293,9 @@ async def login_start(body: LoginStart, user: User = Depends(get_current_user)):
     await client.connect()
     try:
         sent = await client.send_code_request(phone)
+    except FloodWaitError as e:
+        await client.disconnect()
+        raise HTTPException(429, f"请求过于频繁，请 {e.seconds} 秒后再获取验证码")
     except Exception as e:
         await client.disconnect()
         raise HTTPException(400, f"发送验证码失败: {e}")
@@ -320,10 +329,42 @@ async def login_code(body: LoginCode, user: User = Depends(get_current_user),
         await client.sign_in(phone, body.code.strip(), phone_code_hash=p["hash"])
     except SessionPasswordNeededError:
         return {"needs_password": True}
+    except PhoneCodeExpiredError:
+        # 验证码过期（+888 匿名号的码由 Fragment 投递，重新获取后旧码立即失效）。
+        # 尽量立即补发一条新码；被 Telegram 冷却限流时把剩余秒数返回给前端。
+        return await _resend_after_expired(phone, p)
+    except PhoneCodeInvalidError:
+        log.info("login/code: 验证码错误 phone=%s", phone)
+        raise HTTPException(
+            400,
+            "验证码错误，请检查后重新输入（注意：重新获取验证码后，旧验证码会立即失效）",
+        )
+    except PhoneCodeEmptyError:
+        raise HTTPException(400, "请输入验证码")
+    except FloodWaitError as e:
+        raise HTTPException(429, f"操作过于频繁，请 {e.seconds} 秒后再试")
     except Exception as e:
         log.error("login/code 失败: %s (type=%s)", e, type(e).__name__)
         raise HTTPException(400, f"验证码错误: {e}")
     return await _finish_phone(phone, p["client"], s, user.id, user.is_admin)
+
+
+async def _resend_after_expired(phone: str, p: dict) -> dict:
+    """验证码过期：自动重发。重发有冷却（通常 60s），冷却中返回还需等待的秒数。"""
+    client = p["client"]
+    try:
+        if not client.is_connected():
+            await client.connect()
+        sent = await client.send_code_request(phone)
+        p["hash"] = sent.phone_code_hash
+        log.info("login/code: 验证码已过期，已自动重发 hash=%s", sent.phone_code_hash[:8])
+        return {"code_expired": True, "resent": True, "retry_after": 0}
+    except FloodWaitError as e:
+        log.info("login/code: 验证码过期，重发冷却中 %ss", e.seconds)
+        return {"code_expired": True, "resent": False, "retry_after": e.seconds}
+    except Exception as e:
+        log.warning("login/code: 验证码过期，重发失败: %s", e)
+        return {"code_expired": True, "resent": False, "retry_after": 60}
 
 
 @router.post("/login/password")
