@@ -65,7 +65,7 @@ const NAV = [
   { index: "/records", label: "秒包记录", icon: DataLine, adminOnly: false },
   { index: "/webapp-logs", label: "WebApp 日志", icon: Monitor, adminOnly: false },
   { index: "/users", label: "用户管理", icon: UserFilled, adminOnly: true },
-  { index: "/settings", label: "系统配置", icon: Setting, adminOnly: true },
+  { index: "/settings", label: "系统配置", icon: Setting, adminOnly: false },
   { index: "/thinkpacket", label: "思考红包", icon: ChatDotRound, adminOnly: true },
   { index: "/emoji-lib", label: "Emoji 映射库", icon: Collection, adminOnly: true },
 ]

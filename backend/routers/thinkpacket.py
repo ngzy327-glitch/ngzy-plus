@@ -65,7 +65,8 @@ async def write_config(body: ThinkConfig, user: User = Depends(get_current_user)
             "captcha_qa_bank": body.qa_bank,
         })
         st = await get_settings(s)
-    runner.hot_reload_settings(**parse_think_settings(st),
+    # 思考红包策略是管理员全局配置，只热推给管理员自己的账号（子账户有独立副本）
+    runner.hot_reload_settings(owner_id=None, **parse_think_settings(st),
                               qa_bank=parse_qa_bank(st))
     return {"ok": True, **parse_think_settings(st)}
 

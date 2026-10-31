@@ -5,6 +5,7 @@ import logging
 import re
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from core.config import RunConfig, _parse_models, config
 from core.crypto import decrypt_session
@@ -124,6 +125,51 @@ def _defaults() -> dict:
     }
 
 
+# —— 系统配置按归属分离 ——
+# 管理员 = 全局原始 key（owner_id=None）；子账户 = 前缀 `u{uid}:` 的独立 key。
+# 子账户首次使用配置时复制管理员当前值作为初始策略，之后互不影响。
+_OWNER_KEY_RE = re.compile(r"u\d+:")
+
+
+def setting_key(key: str, owner_id: int | None) -> str:
+    """配置 key 的归属命名空间：管理员原样，子账户加 `u{uid}:` 前缀。"""
+    return key if owner_id is None else f"u{owner_id}:{key}"
+
+
+def _is_owner_scoped(key: str) -> bool:
+    """是否属于某个账号的私有 key（含屏蔽策略/种子标记），不应混入管理员视图。"""
+    return bool(_OWNER_KEY_RE.match(key)) or key.startswith("block_private:") \
+        or key.startswith("block_seed_done:") or key.startswith("settings_seed_done:")
+
+
+async def ensure_settings_seed(session, user: User) -> None:
+    """子账户首次使用系统配置时，复制管理员当前全局配置作为自己的初始值。
+
+    只复制一次（settings marker 记录）；已存在的自有 key 不覆盖。
+    之后子账户怎么改都只影响自己的账号，管理员也一样。"""
+    if user.is_admin:
+        return
+    marker = f"settings_seed_done:{user.id}"
+    if await session.get(Setting, marker):
+        return
+    raw = {r.key: r.value
+           for r in (await session.execute(select(Setting))).scalars().all()}
+    prefix = f"u{user.id}:"
+    for k, v in raw.items():
+        # 私信开关由屏蔽策略自己的种子维护（block_private:{uid}），避免双写
+        if _is_owner_scoped(k) or k == "block_private":
+            continue
+        own = f"{prefix}{k}"
+        if own not in raw:
+            session.add(Setting(key=own, value=v))
+    session.add(Setting(key=marker, value="1"))
+    try:
+        await session.commit()
+    except IntegrityError:
+        # 并发首次请求撞主键：另一个请求已完成播种，直接使用其结果
+        await session.rollback()
+
+
 # 屏蔽规则：群/频道 → 按 chat_id 拦；用户/机器人 → 按发送者/via_bot id 拦
 _BLOCK_CHAT_TYPES = {"group", "channel"}
 _BLOCK_SENDER_TYPES = {"user", "bot"}
@@ -177,13 +223,16 @@ async def ensure_block_seed(session, user: User) -> None:
 
 
 async def resolve_block_owner(session, owner_id: int | None) -> int | None:
-    """账号归属 → 屏蔽策略 owner：管理员（或无人属）用全局 None，子账户用其 user id。"""
+    """账号归属 → 策略/配置 owner：管理员（或无人属）用全局 None，子账户用其 user id。
+
+    首次解析子账户时同时播种屏蔽策略与系统配置（复制管理员当前值）。"""
     if not owner_id:
         return None
     user = await session.get(User, owner_id)
     if user is None or user.is_admin:
         return None
     await ensure_block_seed(session, user)
+    await ensure_settings_seed(session, user)
     return owner_id
 
 
@@ -382,24 +431,41 @@ async def _migrate_to_module_configs(session):
         await session.commit()
 
 
-async def get_settings(session) -> dict:
+async def get_settings(session, owner_id: int | None = None) -> dict:
+    """读取指定归属的有效系统配置。
+
+    owner_id=None = 管理员全局配置；int = 该子账户自己的配置（缺失项回退全局/默认）。
+    子账户的私有 key 不会混入管理员视图。"""
     rows = (await session.execute(select(Setting))).scalars().all()
-    d = {r.key: r.value for r in rows}
+    raw = {r.key: r.value for r in rows}
+    d = {k: v for k, v in raw.items() if not _is_owner_scoped(k)}
+    if owner_id is not None:
+        prefix = f"u{owner_id}:"
+        d.update({k[len(prefix):]: v for k, v in raw.items() if k.startswith(prefix)})
+        # 私信开关沿用屏蔽策略的独立 key
+        bp = f"block_private:{owner_id}"
+        if bp in raw:
+            d["block_private"] = raw[bp]
     for k, v in _defaults().items():
         d.setdefault(k, v or "")
     return d
 
 
-async def update_settings(session, data: dict):
+async def update_settings(session, data: dict, owner_id: int | None = None):
+    """写入指定归属的系统配置（管理员全局 / 子账户私有命名空间）。"""
     rows = {r.key: r for r in (await session.execute(select(Setting))).scalars().all()}
     for k, v in data.items():
         if k not in SETTING_KEYS and not k.startswith("block_private:"):
             continue
+        if k == "block_private":
+            # 屏蔽策略开关由 blocklist 写入 block_private:{uid}，避免双写
+            continue
+        db_key = setting_key(k, owner_id)
         val = "" if v is None else str(v)
-        if k in rows:
-            rows[k].value = val
+        if db_key in rows:
+            rows[db_key].value = val
         else:
-            session.add(Setting(key=k, value=val))
+            session.add(Setting(key=db_key, value=val))
     await session.commit()
 
 
@@ -502,9 +568,9 @@ async def build_runconfig(session, account) -> RunConfig:
     DB 往返优化：原先 6 次顺序查询 → 现 2 次。
     ① get_settings 一次拉全量 settings（已含 mod.* 键，模块配置直接解析，省 3 次）；
     ② modules_dict 与 disabled groups 用独立 session 并行（gather）。"""
-    s = await get_settings(session)
-    # 屏蔽策略按 owner 分离：管理员账号走全局策略，子账户走自己的策略
+    # 策略/配置按 owner 分离：管理员账号走全局，子账户走自己的配置（首次自动复制管理员值）
     block_owner = await resolve_block_owner(session, getattr(account, "owner_id", None))
+    s = await get_settings(session, block_owner)
 
     # 模块独立配置：从 settings dict 解析，零额外查询
     webapp_cfg = _module_cfg_from_settings(s, "webapp")
@@ -593,7 +659,8 @@ async def build_runconfig(session, account) -> RunConfig:
         blocked_chat_ids=blocked_chats,
         blocked_sender_ids=blocked_senders,
         block_owner_id=block_owner,
-        block_private=(s.get(block_private_key(block_owner)) or "0") == "1",
+        settings_owner_id=block_owner,
+        block_private=(s.get("block_private") or "0") == "1",
         **parse_filter_settings(s),
         **parse_think_settings(s),
         qa_bank=parse_qa_bank(s),

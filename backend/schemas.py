@@ -84,6 +84,7 @@ class SettingsUpdate(BaseModel):
     filter_block_wallets: str | None = None    # 逗号分隔钱包标识 kkpay,dlqb,...
     filter_block_tokens: str | None = None     # 逗号分隔币种/代币关键词 kkcoin,kk币,jbcoin,...
     wallet_whitelist: str | None = None         # 逗号/换行分隔 bot username（钱包白名单）
+    poll_groups: str | None = None              # 游牧群轮询（每行 群,账号ID,间隔秒）
 
 
 # ---- 秒包群组 ----

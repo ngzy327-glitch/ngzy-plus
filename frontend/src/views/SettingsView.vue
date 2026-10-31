@@ -3,7 +3,10 @@ import { onMounted, reactive, ref } from "vue"
 import { Delete, Plus } from "@element-plus/icons-vue"
 
 import { api } from "@/api"
+import { getUser } from "@/lib/auth"
 import type { Settings } from "@/types"
+
+const isAdmin = getUser()?.is_admin ?? false
 
 // —— 基础配置 ——
 const form = reactive<Pick<Settings, "max_attempts" | "notify_bot_token">>({
@@ -214,7 +217,10 @@ onMounted(load)
     <el-card shadow="never">
       <template #header>
         <div class="card-title">系统配置</div>
-        <div class="card-desc">全局重试次数与通知机器人。各模块的 AI / 密钥配置请在「红包模块」中按模块单独设置。</div>
+        <div class="card-desc">
+          {{ isAdmin ? "全局配置，作用于管理员账号。" : "当前账号的独立配置，首次使用自动继承管理员策略。" }}
+          保存后仅影响本账号名下的账号，其他用户不受影响。各模块的 AI / 密钥配置请在「红包模块」中按模块单独设置。
+        </div>
       </template>
 
       <el-skeleton v-if="loading" :rows="3" animated />
@@ -227,7 +233,10 @@ onMounted(load)
 
         <el-form-item label="通知机器人 Token">
           <el-input v-model="form.notify_bot_token" type="password" show-password />
-          <div class="hint">领取结果由该 bot 私聊推送给账号本人。</div>
+          <div class="hint">
+            领取结果由该 bot 私聊推送给账号本人。
+            <span v-if="!isAdmin">当前值显示为 ***，填写新值才会替换，直接保存不会覆盖。</span>
+          </div>
         </el-form-item>
 
         <div class="form-footer">

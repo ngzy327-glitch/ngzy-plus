@@ -23,12 +23,13 @@ from core.reporter import build_detect_report, build_summary_report
 
 from .db import SessionLocal
 from .models import Account, GrabRecord, WebappLog
-from .settings_store import (block_private_key, build_runconfig, get_settings,
+from .settings_store import (build_runconfig, get_settings,
                              load_blocklist, parse_vision_providers)
 
 log = logging.getLogger("backend.runner")
 
 _KIND_LABEL = KIND_LABELS  # 唯一文案来源在 detector.KIND_LABELS
+_ALL_OWNERS = object()  # hot_reload_settings 的默认作用域：不按归属过滤
 
 
 class Runner:
@@ -93,18 +94,27 @@ class Runner:
             if claim is not None:
                 r["grabber"].run.claim_enabled = claim
 
-    def hot_reload_settings(self, **kwargs):
-        """热更新所有运行中 grabber 的配置字段（无需重启）。
-        支持: direct_keywords, max_attempts, modules 等 RunConfig 上的属性。"""
+    def hot_reload_settings(self, owner_id=_ALL_OWNERS, **kwargs):
+        """热更新运行中 grabber 的配置字段（无需重启）。
+
+        支持: direct_keywords, max_attempts, modules 等 RunConfig 上的属性。
+        owner_id 传 None/用户 id 时只更新该归属的账号（系统配置按账号分离，
+        管理员改动不影响子账户）；不传 = 更新全部（如全局模块开关）。"""
+        count = 0
+        scope = "全部账号" if owner_id is _ALL_OWNERS else f"owner={owner_id}"
         for aid, info in self._runs.items():
             if info["task"].done():
                 continue
             run = info["grabber"].run
+            if owner_id is not _ALL_OWNERS \
+                    and getattr(run, "settings_owner_id", None) != owner_id:
+                continue
             for k, v in kwargs.items():
                 if hasattr(run, k):
                     setattr(run, k, v)
-        if kwargs:
-            log.info(f"热更新配置: {list(kwargs.keys())} → {len(self._runs)} 账号")
+            count += 1
+        if kwargs and count:
+            log.info(f"热更新配置（{scope}）: {list(kwargs.keys())} → {count} 账号")
 
     def hot_reload_module_config(self, module_key: str, cfg: dict):
         """热更新单个模块的独立配置到所有运行中 grabber。"""
@@ -259,8 +269,8 @@ class Runner:
         for owner in owners:
             async with SessionLocal() as s:
                 chats, senders = await load_blocklist(s, owner)
-                gs = await get_settings(s)
-                private = (gs.get(block_private_key(owner)) or "0") == "1"
+                gs = await get_settings(s, owner)
+                private = (gs.get("block_private") or "0") == "1"
             loaded[owner] = (chats, senders, private)
         count = 0
         for aid, info in self._runs.items():
