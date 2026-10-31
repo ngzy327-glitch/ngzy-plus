@@ -32,13 +32,13 @@ export const router = createRouter({
         {
           path: "modules",
           name: "modules",
-          meta: { title: "红包模块" },
+          meta: { title: "红包模块", admin: true },
           component: () => import("@/views/ModulesView.vue"),
         },
         {
           path: "groups",
           name: "groups",
-          meta: { title: "秒包管理" },
+          meta: { title: "秒包管理", admin: true },
           component: () => import("@/views/GroupsView.vue"),
         },
         {
@@ -62,19 +62,19 @@ export const router = createRouter({
         {
           path: "settings",
           name: "settings",
-          meta: { title: "系统配置" },
+          meta: { title: "系统配置", admin: true },
           component: () => import("@/views/SettingsView.vue"),
         },
         {
           path: "thinkpacket",
           name: "thinkpacket",
-          meta: { title: "思考红包" },
+          meta: { title: "思考红包", admin: true },
           component: () => import("@/views/ThinkpacketView.vue"),
         },
         {
           path: "emoji-lib",
           name: "emoji-lib",
-          meta: { title: "Emoji 映射库" },
+          meta: { title: "Emoji 映射库", admin: true },
           component: () => import("@/views/EmojiLibView.vue"),
         },
         {

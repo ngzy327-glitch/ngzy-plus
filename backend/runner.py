@@ -37,6 +37,7 @@ class Runner:
     def __init__(self):
         self._runs: dict[int, dict] = {}  # account_id -> {grabber, task}
         self._start_lock = asyncio.Lock()  # 启动节流器
+        self._registry_lock = asyncio.Lock()  # 注册/去重启动：避免并发 start 同一账号
         self._last_start_ts = 0.0  # 上一个账号启动时间戳
 
     def is_running(self, account_id: int) -> bool:
@@ -321,9 +322,13 @@ class Runner:
         grabber = OKPayGrabber(
             run=run, on_record=on_record, on_ready=on_ready,
             on_redpacket=on_redpacket, on_webapp_log=on_webapp_log)
-        task = asyncio.create_task(self._run(aid, grabber))
-        self._runs[aid] = {"grabber": grabber, "task": task, "started_at": time.time()}
-        await self._set_status(aid, "running")
+        # 检查与注册放在同一把锁内：并发点“启动”不会创建两个任务
+        async with self._registry_lock:
+            if self.is_running(aid):
+                return
+            task = asyncio.create_task(self._run(aid, grabber))
+            self._runs[aid] = {"grabber": grabber, "task": task, "started_at": time.time()}
+            await self._set_status(aid, "running")
         log.info(f"账号 {aid} 已启动监听")
 
     async def _on_redpacket(self, detector_aid, chat_id, msg_id, rp, chat_title, msg):
@@ -422,7 +427,9 @@ class Runner:
             log.error(f"账号 {aid} 运行异常: {e}")
             final_status, final_enabled = "error", False
         finally:
-            if aid in self._runs:
+            # 仅当当前任务仍是注册表中的那个任务时才写状态：
+            # 否则 stop 后立刻重启时，旧任务的 finally 会把新任务状态覆盖成 stopped
+            if self._runs.get(aid, {}).get("task") is asyncio.current_task():
                 await self._set_status(aid, final_status, enabled=final_enabled)
 
     async def stop(self, account_id: int):
@@ -434,6 +441,11 @@ class Runner:
         except Exception as e:
             log.debug(f"停止账号 {account_id} 异常: {e}")
         r["task"].cancel()
+        try:
+            # 等旧任务真正退出：避免它稍后在 finally 里覆盖新任务的状态
+            await asyncio.wait_for(r["task"], timeout=5)
+        except (asyncio.CancelledError, asyncio.TimeoutError):
+            pass
         await self._set_status(account_id, "stopped")
         log.info(f"账号 {account_id} 已停止")
 

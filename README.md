@@ -42,11 +42,20 @@ deploy/           nginx 配置脚本
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/playwright install chromium   # webapp 网页验证码需要（不需要该模块可跳过）
 cp .env.example .env      # 填 API_ID / API_HASH / DATABASE_URL / REDIS_URL 等
+
+# 构建前端（后端直接托管 frontend/dist，不构建则 http://localhost:8000 只有 404）
+cd frontend && npm ci && npm run build && cd ..
+
 .venv/bin/python -m uvicorn backend.app:app --host 0.0.0.0 --port 8000
 ```
 
-打开 `http://localhost:8000`，默认管理员账号在首次启动时由 `seed_admin_user` 创建。
+打开 `http://localhost:8000`。首次启动且 `web_users` 为空时会创建管理员：
+配置了 `ADMIN_PASSWORD` 就用它，未配置则生成随机密码并打印一次到启动日志。
+
+可选系统依赖：`ffmpeg`（WebM 动画贴纸提帧，缺失时退化为缩略图识别）；SQLite 模式需
+`aiosqlite`（已列入 requirements）。
 
 ## 必改项
 
@@ -61,7 +70,8 @@ cp .env.example .env
 | 模块 | 领取方式 | 跨账号共享 |
 |---|---|---|
 | direct | 点群内 callback 按钮 | callback data 固定，所有号共用 |
-| captcha | 解算式后点对应按钮 | 答案存 Redis 共享 |
+| captcha | 解算式后点对应按钮（含 tcqb Emoji 题） | 答案存 Redis 共享 |
+| kpay | KPay 自定义 Emoji 验证 | 答案存 Redis 共享 |
 | webapp | /start 取 WebView → AI 解图验证码 | 仅 start_param 共享，验证码各解各的 |
 | dm_captcha | 私聊 bot 解算式 | start_param 共享 |
 | fulilai | hCaptcha token + HTTP | 一 token 一号 |

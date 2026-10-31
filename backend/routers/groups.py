@@ -91,6 +91,8 @@ async def _hot_reload(s: AsyncSession):
 @router.get("")
 async def list_groups(user: User = Depends(get_current_user),
                       s: AsyncSession = Depends(get_session)):
+    # 群组表是全局的，没有归属字段：仅管理员可见，避免普通用户看到全部监听群
+    _require_admin(user)
     rows = (await s.execute(_ordered())).scalars().all()
     return [_row_to_dict(r) for r in rows]
 
@@ -100,6 +102,7 @@ async def scan_groups(user: User = Depends(get_current_user),
                       s: AsyncSession = Depends(get_session)):
     """触发扫描：遍历所有运行中账号的对话列表，汇总去重后 upsert 到 DB。
     保留已有群的 enabled / pinned 状态，新群默认开启。"""
+    _require_admin(user)
     groups = await runner.scan_all_groups()
     if not groups:
         # 没有运行中的账号，直接返回已存的列表

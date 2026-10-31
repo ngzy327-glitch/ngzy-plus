@@ -20,7 +20,8 @@ _FILTER_KEYS = {"filter_keywords", "filter_currency_mode", "filter_currencies",
 
 
 # 仅管理员可见的敏感配置键：普通用户读取时一律打码，避免泄露第三方 API Key / Bot Token
-_SENSITIVE_KEYS = {"vision_api_key", "notify_bot_token", "capmonster_key", "twocaptcha_key"}
+_SENSITIVE_KEYS = {"vision_api_key", "vision_providers_json",
+                   "notify_bot_token", "capmonster_key", "twocaptcha_key"}
 
 
 @router.get("")

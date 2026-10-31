@@ -39,8 +39,9 @@ async def _visible_account_ids(user: User, s: AsyncSession) -> list[int] | None:
 
 # === GET /api/thinkpacket/config （必须先于 /{tid} 注册）===
 @router.get("/config")
-async def read_config(_=Depends(get_current_user)):
-    """思考红包独立策略：开关 / 接管钱包 / 单包最低金额 / 答题库。"""
+async def read_config(user: User = Depends(get_current_user)):
+    """思考红包独立策略：开关 / 接管钱包 / 单包最低金额 / 答题库（全局配置，仅管理员可读）。"""
+    _require_admin(user)
     async with SessionLocal() as s:
         st = await get_settings(s)
     return {

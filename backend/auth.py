@@ -4,6 +4,7 @@
 - Token：HMAC-SHA256 签名，格式 user_id.expire.signature（无第三方依赖）
 - 首次启动若无用户，自动创建 admin（密码来自 .env ADMIN_PASSWORD；未配置则生成随机密码并打印一次）
 """
+import asyncio
 import hashlib
 import hmac
 import logging
@@ -28,7 +29,44 @@ if not _TOKEN_SECRET:
     _TOKEN_SECRET = secrets.token_hex(32)
     log.warning("TOKEN_SECRET 未配置，已生成临时密钥：重启后所有登录态失效，请在 .env 设置 TOKEN_SECRET")
 _TOKEN_TTL = 7 * 86400  # 7 天
-_PBKDF2_ITERS = 100_000
+_PBKDF2_ITERS = int(os.getenv("PBKDF2_ITERS", "600000"))
+
+# 登录失败限流：同一 IP + 用户名在窗口内失败达到上限后临时锁定（进程内实现）
+_LOGIN_MAX_FAILS = int(os.getenv("LOGIN_MAX_FAILS", "5"))
+_LOGIN_LOCK_SECONDS = int(os.getenv("LOGIN_LOCK_SECONDS", "300"))
+_login_failures: dict[str, list[float]] = {}
+_login_lock = asyncio.Lock()
+
+
+def login_attempt_key(username: str, request: Request) -> str:
+    host = request.client.host if request.client else "?"
+    return f"{host}:{(username or '').strip().lower()}"
+
+
+async def check_login_allowed(key: str):
+    now = time.time()
+    async with _login_lock:
+        fails = [t for t in _login_failures.get(key, []) if now - t < _LOGIN_LOCK_SECONDS]
+        if fails:
+            _login_failures[key] = fails
+        else:
+            _login_failures.pop(key, None)
+        if len(fails) >= _LOGIN_MAX_FAILS:
+            retry = max(1, int(_LOGIN_LOCK_SECONDS - (now - fails[0]) + 1))
+            raise HTTPException(429, f"尝试次数过多，请 {retry} 秒后再试")
+
+
+async def record_login_failure(key: str):
+    now = time.time()
+    async with _login_lock:
+        fails = [t for t in _login_failures.get(key, []) if now - t < _LOGIN_LOCK_SECONDS]
+        fails.append(now)
+        _login_failures[key] = fails
+
+
+async def clear_login_failures(key: str):
+    async with _login_lock:
+        _login_failures.pop(key, None)
 
 
 def hash_password(pw: str) -> str:

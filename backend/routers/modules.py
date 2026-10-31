@@ -57,6 +57,10 @@ async def batch_toggle_modules(body: ModuleBatchToggle,
     return {"ok": True, "count": len(mods), "enabled": body.enabled}
 
 
+_SENSITIVE_MODULE_KEYS = {"vision_api_key", "vision_providers_json",
+                          "capmonster_key", "twocaptcha_key"}
+
+
 @router.get("/{key}/config")
 async def read_module_config(key: str, user: User = Depends(get_current_user),
                              s: AsyncSession = Depends(get_session)):
@@ -64,9 +68,9 @@ async def read_module_config(key: str, user: User = Depends(get_current_user),
         raise HTTPException(404, "该模块无独立配置")
     fields = await get_module_config(s, key)
     if not user.is_admin:
-        # 普通用户只读：password 类型字段（API Key / Token）不返回真实值
-        fields = [{**f, "value": "***"} if f.get("type") == "password" and f.get("value") else f
-                  for f in fields]
+        # 普通用户只读：按字段名打码，覆盖 JSON 里内嵌 api_key 的 textarea 字段
+        fields = [{**f, "value": "***"} if f.get("key") in _SENSITIVE_MODULE_KEYS and f.get("value")
+                  else f for f in fields]
     return fields
 
 

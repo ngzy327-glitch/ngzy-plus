@@ -87,7 +87,12 @@ async def lifespan(app: FastAPI):
     await close_redis()
 
 
-app = FastAPI(title="浅秋科技v1", lifespan=lifespan)
+_ENABLE_DOCS = os.getenv("ENABLE_DOCS", "false").lower() == "true"
+
+app = FastAPI(title="浅秋科技v1", lifespan=lifespan,
+              docs_url="/docs" if _ENABLE_DOCS else None,
+              redoc_url=None,
+              openapi_url="/openapi.json" if _ENABLE_DOCS else None)
 
 # 跨域默认关闭（前端同源部署 / Vite 代理无需 CORS）；确需跨域时用 CORS_ORIGINS 显式放行
 _cors_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
@@ -148,11 +153,16 @@ class _UserCreate(BaseModel):
 
 
 @app.post("/api/auth/login")
-async def auth_login(body: _LoginIn, s=Depends(get_session)):
+async def auth_login(body: _LoginIn, request: Request, s=Depends(get_session)):
     from sqlalchemy import select as _sel
+    from .auth import check_login_allowed, clear_login_failures, login_attempt_key, record_login_failure
+    key = login_attempt_key(body.username, request)
+    await check_login_allowed(key)
     user = (await s.execute(_sel(User).where(User.username == body.username))).scalar_one_or_none()
     if not user or not verify_password(body.password, user.password_hash):
+        await record_login_failure(key)
         raise HTTPException(401, "用户名或密码错误")
+    await clear_login_failures(key)
     token = make_token(user.id)
     return {"token": token, "user": {"id": user.id, "username": user.username, "is_admin": user.is_admin}}
 
@@ -167,6 +177,8 @@ async def create_user(body: _UserCreate, user: User = Depends(get_current_user),
                       s=Depends(get_session)):
     if not user.is_admin:
         raise HTTPException(403, "仅管理员可创建用户")
+    if len(body.password) < 8:
+        raise HTTPException(400, "密码至少 8 位")
     from sqlalchemy import select as _sel
     exists = (await s.execute(_sel(User).where(User.username == body.username))).scalar_one_or_none()
     if exists:
@@ -198,9 +210,17 @@ async def delete_user(uid: int, user: User = Depends(get_current_user),
     target = await s.get(User, uid)
     if not target:
         raise HTTPException(404, "用户不存在")
+    # 先停止其名下所有监听，避免删除用户后账号继续在后台领取红包
+    accs = (await s.execute(
+        select(Account).where(Account.owner_id == uid))).scalars().all()
+    for acc in accs:
+        await runner.stop(acc.id)
+        acc.enabled = False
+        acc.status = "stopped"
+        acc.owner_id = None
     await s.delete(target)
     await s.commit()
-    return {"ok": True}
+    return {"ok": True, "accounts_detached": len(accs)}
 
 
 _DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"

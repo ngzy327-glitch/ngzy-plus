@@ -60,15 +60,15 @@ const me: WebUser | null = getUser()
 const NAV = [
   { index: "/dashboard", label: "总览", icon: Odometer, adminOnly: false },
   { index: "/accounts", label: "账号管理", icon: User, adminOnly: false },
-  { index: "/modules", label: "红包模块", icon: Grid, adminOnly: false },
-  { index: "/groups", label: "秒包管理", icon: ChatLineSquare, adminOnly: false },
+  { index: "/modules", label: "红包模块", icon: Grid, adminOnly: true },
+  { index: "/groups", label: "秒包管理", icon: ChatLineSquare, adminOnly: true },
   { index: "/blocklist", label: "屏蔽管理", icon: CircleClose, adminOnly: false },
   { index: "/records", label: "秒包记录", icon: DataLine, adminOnly: false },
   { index: "/webapp-logs", label: "WebApp 日志", icon: Monitor, adminOnly: false },
   { index: "/users", label: "用户管理", icon: UserFilled, adminOnly: true },
   { index: "/settings", label: "系统配置", icon: Setting, adminOnly: true },
-  { index: "/thinkpacket", label: "思考红包", icon: ChatDotRound },
-  { index: "/emoji-lib", label: "Emoji 映射库", icon: Collection },
+  { index: "/thinkpacket", label: "思考红包", icon: ChatDotRound, adminOnly: true },
+  { index: "/emoji-lib", label: "Emoji 映射库", icon: Collection, adminOnly: true },
 ]
 
 const visibleNav = computed(() =>
