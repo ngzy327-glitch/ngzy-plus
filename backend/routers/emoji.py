@@ -1,8 +1,11 @@
 """Custom Emoji 手动映射库路由：导入 / 查询 / 删除。
 
 用户把「会员符号 doc_id → 字母/数字」喂入此库，解码时优先命中，
-不再依赖 AI 识别。
+不再依赖 AI 识别。导入时同时按缩略图 MD5 写 hash 级映射：
+钱包每题换新包（doc_id 不复用），但同字形缩略图字节一致，
+hash 级映射让一次导入对新包同样生效。
 """
+import asyncio
 import base64
 import io
 import logging
@@ -54,6 +57,34 @@ def _parse_short_name(raw: str) -> str:
     return raw.strip()
 
 
+async def _open_client(s: AsyncSession) -> TelegramClient:
+    """取一个「已登录」账号的 session 并连接（拉包 / 导入映射共用）。"""
+    account = (await s.execute(
+        select(Account)
+        .where(Account.session_string.isnot(None))
+        .order_by(
+            case((Account.status == "running", 0),
+                 (Account.status == "authorized", 1), else_=2),
+            Account.id,
+        )
+        .limit(1)
+    )).scalar_one_or_none()
+    if not account:
+        raise HTTPException(500, "没有可用的已登录账号")
+    try:
+        session = decrypt_session(account.session_string)
+    except Exception as e:
+        log.exception("解密账号 session 失败")
+        raise HTTPException(500, f"账号 session 解密失败：{e}")
+    client = TelegramClient(StringSession(session), config.api_id, config.api_hash)
+    try:
+        await client.connect()
+    except Exception as e:
+        log.exception("Telegram 连接失败")
+        raise HTTPException(502, f"Telegram 连接失败：{e}")
+    return client
+
+
 @router.get("/manual", response_model=list[EmojiManualOut])
 async def list_manual(user: User = Depends(get_current_user),
                       s: AsyncSession = Depends(get_session)):
@@ -96,6 +127,37 @@ async def import_manual(body: EmojiManualImport,
     await s.commit()
     if backfill:
         await cache.mset(backfill)
+
+    # 同步写 hash 级映射：缩略图 MD5 跨包稳定，一次导入对新包（新 doc_id）同样生效。
+    # 失败不影响 doc_id 级映射（已落库 + 已写 Redis），仅记警告。
+    char_map = {it.doc_id: it.character for it in body.items}
+    try:
+        from telethon.tl.functions.messages import GetCustomEmojiDocumentsRequest
+        from core.emoji_decoder import _download_thumb, _save_by_hash
+        client = await _open_client(s)
+    except Exception as e:
+        log.warning(f"hash 级映射跳过（无可用账号/连接失败，doc_id 映射已生效）: {e}")
+        return {"imported": len(body.items)}
+    try:
+        docs = await client(GetCustomEmojiDocumentsRequest(document_id=doc_ids))
+        thumbs = await asyncio.gather(*[_download_thumb(client, d) for d in docs])
+        dochash_kv: dict[str, str] = {}
+        for did, h, _b in thumbs:
+            ch = char_map.get(did)
+            if not (h and ch):
+                continue
+            await _save_by_hash(h, ch, doc_id=did)
+            dochash_kv[f"emoji:dochash:{did}"] = h
+        if dochash_kv:
+            await cache.mset(dochash_kv)
+            log.info(f"导入映射同步写入 {len(dochash_kv)} 条 hash 级映射")
+    except Exception as e:
+        log.warning(f"hash 级映射写入失败（doc_id 映射已生效）: {e}")
+    finally:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
     return {"imported": len(body.items)}
 
 
@@ -124,34 +186,8 @@ async def fetch_emoji_set(body: EmojiSetFetch,
     if not short_name:
         raise HTTPException(400, "请提供 emoji 包名称或链接")
 
-    # 取一个「已登录」账号的 session（优先 running / authorized，避免挑到未登录账号）
-    account = (await s.execute(
-        select(Account)
-        .where(Account.session_string.isnot(None))
-        .order_by(
-            case((Account.status == "running", 0),
-                 (Account.status == "authorized", 1), else_=2),
-            Account.id,
-        )
-        .limit(1)
-    )).scalar_one_or_none()
-    if not account:
-        raise HTTPException(500, "没有可用的已登录账号")
-
-    try:
-        session = decrypt_session(account.session_string)
-    except Exception as e:
-        log.exception("解密账号 session 失败")
-        raise HTTPException(500, f"账号 session 解密失败：{e}")
-
-    client = TelegramClient(StringSession(session), config.api_id, config.api_hash)
+    client = await _open_client(s)
     items: list[EmojiSetItem] = []
-    try:
-        await client.connect()
-    except Exception as e:
-        log.exception("Telegram 连接失败")
-        raise HTTPException(502, f"Telegram 连接失败：{e}")
-
     try:
         try:
             result = await client(GetStickerSetRequest(
