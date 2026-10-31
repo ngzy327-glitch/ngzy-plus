@@ -2,11 +2,13 @@
 
 - 密码：pbkdf2_hmac(sha256)，salt 内嵌，格式 pbkdf2$iter$salt$hash
 - Token：HMAC-SHA256 签名，格式 user_id.expire.signature（无第三方依赖）
-- 首次启动若无用户，自动创建 admin（密码来自 .env ADMIN_PASSWORD，默认 admin123）
+- 首次启动若无用户，自动创建 admin（密码来自 .env ADMIN_PASSWORD；未配置则生成随机密码并打印一次）
 """
 import hashlib
 import hmac
+import logging
 import os
+import secrets
 import time
 from typing import Optional
 
@@ -19,7 +21,14 @@ from core.config import config
 from .db import get_session
 from .models import User
 
-_TOKEN_SECRET = os.getenv("TOKEN_SECRET", os.getenv("SESSION_ENCRYPT_KEY", "changeme-secret"))
+log = logging.getLogger("backend.auth")
+
+# 签名密钥：优先 TOKEN_SECRET，其次复用 SESSION_ENCRYPT_KEY；都没有则生成随机会话密钥，
+# 避免使用可预测的 "changeme-secret" 被伪造 token（代价是重启后登录态失效）。
+_TOKEN_SECRET = os.getenv("TOKEN_SECRET") or os.getenv("SESSION_ENCRYPT_KEY")
+if not _TOKEN_SECRET:
+    _TOKEN_SECRET = secrets.token_hex(32)
+    log.warning("TOKEN_SECRET 未配置，已生成临时密钥：重启后所有登录态失效，请在 .env 设置 TOKEN_SECRET")
 _TOKEN_TTL = 7 * 86400  # 7 天
 _PBKDF2_ITERS = 100_000
 
@@ -97,14 +106,20 @@ async def get_current_user(
 
 
 async def seed_admin_user(session: AsyncSession):
-    """首次启动创建默认管理员（admin / ADMIN_PASSWORD 或 admin123）。"""
+    """首次启动创建默认管理员（密码来自 ADMIN_PASSWORD，未配置则生成随机密码）。"""
     existing = (await session.execute(select(User))).scalars().first()
     if existing:
         return
-    admin_pw = os.getenv("ADMIN_PASSWORD", "admin123")
+    admin_pw = os.getenv("ADMIN_PASSWORD", "").strip()
+    generated = False
+    if not admin_pw:
+        admin_pw = secrets.token_urlsafe(12)
+        generated = True
     admin = User(username="admin", password_hash=hash_password(admin_pw), is_admin=True)
     session.add(admin)
     await session.commit()
-    import logging
-    logging.getLogger("backend.auth").info(
-        f"已创建默认管理员: admin / {admin_pw}（请在 .env 设置 ADMIN_PASSWORD 后重启）")
+    if generated:
+        log.warning(f"未配置 ADMIN_PASSWORD，已创建默认管理员 admin，随机密码: {admin_pw}"
+                    f"（请登录后修改密码并写入 .env）")
+    else:
+        log.info("已创建默认管理员: admin（密码来自 .env ADMIN_PASSWORD）")

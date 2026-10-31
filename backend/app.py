@@ -76,7 +76,10 @@ async def lifespan(app: FastAPI):
         await seed_defaults(s)
         await seed_admin_user(s)
     log.info("✅ 后端就绪（DB 已建表/播种）")
-    await _autostart()
+    if config.autostart_accounts:
+        await _autostart()
+    else:
+        log.info("AUTOSTART_ACCOUNTS=false，跳过自动恢复账号监听")
     yield
     await runner.stop_all()
     from core.cache import close as close_redis

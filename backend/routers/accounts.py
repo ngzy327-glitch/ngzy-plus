@@ -282,7 +282,7 @@ async def login_code(body: LoginCode, user: User = Depends(get_current_user),
     if not client.is_connected():
         log.info("login/code: client 已断开，重新连接...")
         await client.connect()
-    log.info("login/code: phone=%s code=%s hash=%s", phone, body.code.strip(), p["hash"][:8])
+    log.info("login/code: phone=%s hash=%s", phone, p["hash"][:8])
     try:
         await client.sign_in(phone, body.code.strip(), phone_code_hash=p["hash"])
     except SessionPasswordNeededError:

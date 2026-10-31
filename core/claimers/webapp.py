@@ -150,6 +150,9 @@ class WebappClaimer:
         self.client = client
         self.solver = solver
         self.browser = browser
+        # 同一账号的 webapp 领取串行化：事件处理器只按 bot_id 过滤，
+        # 并发领取会互相消费对方的 WebView/回执，导致串包。
+        self._claim_lock = asyncio.Lock()
         # 多厂商并发优先（每模型独立 api_key+base_url）；
         # 回退到旧 models（单厂商 model+tag 元组）
         if providers:
@@ -198,6 +201,13 @@ class WebappClaimer:
 
     async def claim(self, msg: Message | None, start_param: str, tm: dict,
                     bot_username: str | None = None, direct_url: str | None = None) -> ClaimResult:
+        """串行化同一账号的领取，避免并发领取互抢 WebView/回执。"""
+        async with self._claim_lock:
+            return await self._claim_locked(msg, start_param, tm, bot_username, direct_url)
+
+    async def _claim_locked(self, msg: Message | None, start_param: str, tm: dict,
+                            bot_username: str | None = None,
+                            direct_url: str | None = None) -> ClaimResult:
         """direct_url：红包消息自带 WebView 按钮的直连 URL（万能领取路径），
         有值时跳过 /start 往返，直接 RequestWebView。"""
         tm["mode"] = "verify"
