@@ -18,7 +18,8 @@ from core.charset import (
     normalize_operand,
     solve_expr_with_buttons,
 )
-from .base import BLOCKED_KW, EMPTY_KW, SUCCESS_KW, WRONG_KW, ClaimResult, extract_amount
+from .base import (BLOCKED_KW, EMPTY_KW, SUCCESS_KW, WRONG_KW, ClaimResult,
+                   extract_amount, is_fail_marked)
 
 log = logging.getLogger("core.captcha")
 
@@ -164,6 +165,10 @@ class CaptchaClaimer:
         if any(k in text for k in BLOCKED_KW):
             log.info(f"🚫 {text.strip()}")
             return ClaimResult(False, amount, retryable=False)
+        # 机器人用 ❌/⛔/🚫 明确拒绝 → 不能按「非空文本」乐观判成功
+        if is_fail_marked(text):
+            log.info(f"❌ 明确失败提示: {text.strip()}")
+            return ClaimResult(False, amount, retryable=False, error_reason="blocked")
         if amount:
             tm["amount"] = time.time()
             log.info(f"💰 {text.strip()}")

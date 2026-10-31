@@ -16,7 +16,8 @@ import time
 from telethon.tl import functions
 from telethon.tl.types import Message
 
-from .base import BLOCKED_KW, EMPTY_KW, SUCCESS_KW, ClaimResult, extract_amount
+from .base import (BLOCKED_KW, EMPTY_KW, SUCCESS_KW, ClaimResult, extract_amount,
+                   is_fail_marked)
 
 log = logging.getLogger("core.direct")
 
@@ -98,6 +99,11 @@ class DirectClaimer:
         # 2.5) 要求先去验证 → 未领取，不能按「非空文本」乐观判成功
         if any(k in text for k in VERIFY_KW):
             log.info(f"🔐 需先完成验证，本次未领取: {text.strip()}")
+            return ClaimResult(False, amount, retryable=False, error_reason="blocked")
+
+        # 2.6) 机器人用 ❌/⛔/🚫 明确拒绝 → 同样不能乐观判成功
+        if is_fail_marked(text):
+            log.info(f"❌ 明确失败提示: {text.strip()}")
             return ClaimResult(False, amount, retryable=False, error_reason="blocked")
 
         # 2) 提取到金额 → 成功

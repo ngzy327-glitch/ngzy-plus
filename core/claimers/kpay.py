@@ -40,6 +40,7 @@ from .base import (
     SUCCESS_KW,
     ClaimResult,
     extract_amount,
+    is_fail_marked,
 )
 
 log = logging.getLogger("core.kpay")
@@ -796,6 +797,11 @@ class KpayClaimer:
             if any(k in text for k in BLOCKED_KW):
                 log.info(f"🚫 {text}")
                 return ClaimResult(False, retryable=False)
+
+            # ❌/⛔/🚫 明确拒绝 → 不能落入乐观成功分支
+            if is_fail_marked(text):
+                log.info(f"❌ 明确失败提示: {text}")
+                return ClaimResult(False, retryable=False, error_reason="blocked")
 
             if any(k in text for k in SUCCESS_KW) or extract_amount(text):
                 tm["amount"] = time.time()
