@@ -14,7 +14,8 @@ from ..models import User
 from ..runner import runner
 from ..schemas import SettingsUpdate
 from ..settings_store import (ensure_settings_seed, get_settings, parse_filter_settings,
-                              parse_wallet_whitelist, update_settings)
+                              parse_notify_primary_id, parse_wallet_whitelist,
+                              update_settings)
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -65,6 +66,9 @@ async def write_settings(body: SettingsUpdate, user: User = Depends(get_current_
 
     # 热更新运行中的 grabber
     hot = {}
+    if "notify_primary_id" in data:
+        # 首要通知账号：保存后立即切换运行中账号的通知目标（按归属隔离）
+        hot["notify_primary_id"] = parse_notify_primary_id(result)
     if "direct_keywords" in data:
         raw = data["direct_keywords"]
         hot["direct_keywords"] = [k.strip() for k in raw.split(",") if k.strip()]

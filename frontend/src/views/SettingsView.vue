@@ -9,9 +9,10 @@ import type { Settings } from "@/types"
 const isAdmin = getUser()?.is_admin ?? false
 
 // —— 基础配置 ——
-const form = reactive<Pick<Settings, "max_attempts" | "notify_bot_token">>({
+const form = reactive<Pick<Settings, "max_attempts" | "notify_bot_token" | "notify_primary_id">>({
   max_attempts: "4",
   notify_bot_token: "",
+  notify_primary_id: "",
 })
 
 // —— 领取策略过滤 ——
@@ -62,6 +63,7 @@ const savingPoll = ref(false)
 function applySettings(s: Settings) {
   form.max_attempts = s.max_attempts || "4"
   form.notify_bot_token = s.notify_bot_token || ""
+  form.notify_primary_id = s.notify_primary_id || ""
 
   filterKeywords.value = s.filter_keywords || ""
   const mode = s.filter_currency_mode
@@ -112,6 +114,7 @@ async function save() {
     const payload: Partial<Settings> = {
       max_attempts: String(parseInt(form.max_attempts || "4", 10) || 4),
       notify_bot_token: form.notify_bot_token,
+      notify_primary_id: form.notify_primary_id.trim(),
     }
     applySettings(await api.updateSettings(payload))
     ElMessage.success("配置已保存")
@@ -234,8 +237,18 @@ onMounted(load)
         <el-form-item label="通知机器人 Token">
           <el-input v-model="form.notify_bot_token" type="password" show-password />
           <div class="hint">
-            领取结果由该 bot 私聊推送给账号本人。
+            领取结果由该 bot 私聊推送。
             <span v-if="!isAdmin">当前值显示为 ***，填写新值才会替换，直接保存不会覆盖。</span>
+          </div>
+        </el-form-item>
+
+        <el-form-item label="首要通知账号">
+          <el-input v-model="form.notify_primary_id" inputmode="numeric"
+                    placeholder="Telegram 数字用户 ID，如 890xxxxxx（留空=各账号通知本人）" />
+          <div class="hint">
+            填写后，本账号名下所有登录账号的领取通知统一发给这一个账号，不再逐个通知本人；
+            该账号需先与上面的通知 bot 私聊发送过 /start。
+            {{ isAdmin ? "管理员的通知只覆盖管理员名下的账号。" : "只覆盖你自己名下的账号，不影响管理员或其他子账户。" }}
           </div>
         </el-form-item>
 

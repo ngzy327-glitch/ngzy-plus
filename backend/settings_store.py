@@ -18,6 +18,9 @@ log = logging.getLogger("backend.settings")
 # 全局设置（系统配置页）
 SETTING_KEYS = ["vision_api_key", "vision_base_url", "vision_model",
                 "vision_models", "vision_providers_json", "max_attempts", "notify_bot_token",
+                # 首要通知账号（Telegram 数字用户 ID）：填写后该归属下所有账号的领取通知
+                # 统一发给它，而不是各账号通知本人
+                "notify_primary_id",
                 "direct_keywords", "capmonster_key",
                 # 领取策略过滤（core/filters.py）
                 "filter_keywords", "filter_currency_mode", "filter_currencies",
@@ -100,6 +103,7 @@ def _defaults() -> dict:
         "vision_providers_json": "",   # 留空=用 vision_models 单厂商；填 JSON=多厂商并发
         "max_attempts": str(config.max_attempts),
         "notify_bot_token": config.notify_bot_token,
+        "notify_primary_id": "",      # 留空=各账号通知本人；填写=统一通知该数字 ID
         "direct_keywords": "领取",
         "capmonster_key": "",
         # 领取策略过滤：默认全部不启用
@@ -142,15 +146,34 @@ def _is_owner_scoped(key: str) -> bool:
         or key.startswith("block_seed_done:") or key.startswith("settings_seed_done:")
 
 
+# 个人类配置：不继承管理员的值，子账户一律从空开始（避免通知串到别人账号）
+_PERSONAL_SETTING_KEYS = {"notify_primary_id"}
+
+
+async def _ensure_personal_settings(session, uid: int) -> bool:
+    """补齐个人类配置的自有隔离值（空），避免回退到管理员的个人设置。"""
+    changed = False
+    for k in _PERSONAL_SETTING_KEYS:
+        own = f"u{uid}:{k}"
+        if await session.get(Setting, own) is None:
+            session.add(Setting(key=own, value=""))
+            changed = True
+    return changed
+
+
 async def ensure_settings_seed(session, user: User) -> None:
     """子账户首次使用系统配置时，复制管理员当前全局配置作为自己的初始值。
 
     只复制一次（settings marker 记录）；已存在的自有 key 不覆盖。
+    个人类配置（首要通知账号）不继承管理员值，固定从空开始，保证通知隔离。
     之后子账户怎么改都只影响自己的账号，管理员也一样。"""
     if user.is_admin:
         return
     marker = f"settings_seed_done:{user.id}"
     if await session.get(Setting, marker):
+        # 老种子补齐个人类隔离值（新增配置项时也走这里）
+        if await _ensure_personal_settings(session, user.id):
+            await session.commit()
         return
     raw = {r.key: r.value
            for r in (await session.execute(select(Setting))).scalars().all()}
@@ -161,7 +184,7 @@ async def ensure_settings_seed(session, user: User) -> None:
             continue
         own = f"{prefix}{k}"
         if own not in raw:
-            session.add(Setting(key=own, value=v))
+            session.add(Setting(key=own, value="" if k in _PERSONAL_SETTING_KEYS else v))
     session.add(Setting(key=marker, value="1"))
     try:
         await session.commit()
@@ -292,6 +315,20 @@ def parse_wallet_whitelist(s: dict) -> set:
     return {u.strip().lstrip("@").lower()
             for u in (s.get("wallet_whitelist") or "").replace("\n", ",").split(",")
             if u.strip()}
+
+
+def parse_notify_primary_id(s: dict) -> int | None:
+    """首要通知账号：解析 Telegram 数字用户 ID；空/非法返回 None（通知账号本人）。
+
+    settings 路由热推送与 build_runconfig 共用，保证口径一致。"""
+    digits = re.sub(r"[^0-9]", "", (s.get("notify_primary_id") or "").strip())
+    if not digits:
+        return None
+    try:
+        uid = int(digits)
+    except ValueError:
+        return None
+    return uid if uid > 0 else None
 
 
 def parse_poll_groups(s: dict, account_id: int) -> list[dict]:
@@ -633,6 +670,7 @@ async def build_runconfig(session, account) -> RunConfig:
         vision_providers=vision_providers,
         max_attempts=max_att,
         notify_bot_token=s.get("notify_bot_token", ""),
+        notify_primary_id=parse_notify_primary_id(s),
         chrome_path=config.chrome_path,
         modules={
             "direct": mods.get("direct", True),

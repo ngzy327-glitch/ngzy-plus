@@ -1219,7 +1219,7 @@ class OKPayGrabber:
 
         # 点击按钮成功 ≠ 真正领到：只有反馈中解析出金额才推送通知
         if r.ok and r.amount:
-            if not await self.notifier.send(push_report):
+            if not await self.notifier.send(push_report, user_id=self.run.notify_primary_id):
                 log.debug("通知未发出")
         elif r.ok:
             log.debug("跳过通知：按钮点击成功但未解析到金额")
@@ -1266,7 +1266,7 @@ class OKPayGrabber:
 
         # 点击按钮成功 ≠ 真正领到：只有反馈中解析出金额才推送通知
         if r.ok and r.amount:
-            if not await self.notifier.send(push_report):
+            if not await self.notifier.send(push_report, user_id=self.run.notify_primary_id):
                 log.debug("通知未发出")
         elif r.ok:
             log.debug("跳过通知：按钮点击成功但未解析到金额")

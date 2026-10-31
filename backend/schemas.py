@@ -73,6 +73,7 @@ class SettingsUpdate(BaseModel):
     vision_providers_json: str | None = None   # 多厂商并发配置（JSON 数组）
     max_attempts: int | str | None = None
     notify_bot_token: str | None = None
+    notify_primary_id: str | None = None        # 首要通知账号（Telegram 数字 ID，留空=通知本人）
     direct_keywords: str | None = None
     capmonster_key: str | None = None
     # 领取策略过滤（均为字符串形态，解析见 settings_store.parse_filter_settings）

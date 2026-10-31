@@ -58,6 +58,7 @@ export interface Settings {
   vision_providers_json: string   // 多厂商并发配置（JSON 数组，留空用单厂商）
   max_attempts: string
   notify_bot_token: string
+  notify_primary_id: string      // 首要通知账号（Telegram 数字 ID，留空=通知账号本人）
   direct_keywords: string
   capmonster_key: string
   // —— 领取策略过滤（字符串形态，与后端 settings KV 对齐）——
