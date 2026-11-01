@@ -1275,7 +1275,7 @@ class OKPayGrabber:
 
     # callback 领取后提示需私聊验证的关键词（携程等钱包：点领取→私聊出算式题）
     _DM_VERIFY_KW = ("私聊", "请前往", "去验证", "真人验证", "完成验证",
-                     "请先", "机器人验证", "验证后领取", "验证后")
+                     "机器人验证", "验证后领取", "验证后")
 
     @staticmethod
     def _needs_dm_verification(r, tm: dict) -> bool:
