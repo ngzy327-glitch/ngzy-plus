@@ -591,6 +591,17 @@ class OKPayGrabber:
         buttons 用于推断答案类型（数字/字母），传给 AI 提升识别准确率。"""
         raw = getattr(msg, "raw_text", None) or ""
 
+        # 算式级缓存：同一红包的 emoji 解码结果共享，避免多账号重复解码
+        # （含下载缩略图/AI 识别/轮询等待，单账号可达数秒）。
+        from . import cache
+        expr_cache_key = f"emoji:expr:{msg.chat_id}:{msg.id}"
+        try:
+            cached = await cache.get(expr_cache_key)
+            if cached:
+                return cached
+        except Exception:
+            pass
+
         # 定位表达式行：优先 💡 之后；无 💡 时取最后一个含「= ?」的行
         #（各钱包行首标记不同：💡 / 🔐 等，硬编码 💡 会漏解码）
         marker = raw.rfind("💡")
@@ -654,6 +665,13 @@ class OKPayGrabber:
 
         decoded = "".join(result)
         log.info(f"🔤 表达式解码: {expr_area.strip()!r} → {decoded[marker:].strip()!r}")
+
+        # 写入缓存供其他账号复用（TTL 覆盖红包生命周期）
+        try:
+            await cache.set(expr_cache_key, decoded, ex=300)
+        except Exception:
+            pass
+
         return decoded
 
     async def _check_monitor_notify(self, event):
