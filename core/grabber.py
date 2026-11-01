@@ -284,6 +284,22 @@ class OKPayGrabber:
         except Exception as e:
             log.debug(f"报告写入失败: {e}")
 
+    def _bg_claim(self, coro):
+        """红包领取调度放后台执行，不阻塞事件循环。
+
+        on_redpacket 内部会 gather 所有账号的领取，若同步 await 会阻塞
+        事件循环，导致后续红包消息的「响应」时间（detect - msg_date）飙高
+        （可达数十秒）。早期 Redis 去重已完成，后台调度不会重复领取。"""
+        task = asyncio.create_task(self._safe_claim(coro))
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    async def _safe_claim(self, coro):
+        try:
+            await coro
+        except Exception as e:
+            log.error(f"后台领取调度异常: {e}")
+
     # ---- 成员判断 ----
     _MEMBER_TTL = 6 * 3600  # 成员身份缓存 6 小时：入群/退群变化无需秒级同步
 
@@ -856,9 +872,9 @@ class OKPayGrabber:
                 return
 
         if self.on_redpacket:
-            await self.on_redpacket(msg.chat_id, msg.id, rp, chat_title, msg)
+            self._bg_claim(self.on_redpacket(msg.chat_id, msg.id, rp, chat_title, msg))
         else:
-            await self.claim_remote(msg.chat_id, msg.id, rp, chat_title, msg)
+            self._bg_claim(self.claim_remote(msg.chat_id, msg.id, rp, chat_title, msg))
 
     async def _broadcast_locked(self, msg, rp, chat_title):
         """未解锁红包 → 频道结构化广播（去重，只通知不领取）。"""
