@@ -1109,6 +1109,20 @@ class OKPayGrabber:
             tm = dict(tm0)
             if rp.kind == "direct":
                 r = await self._direct.claim_fast(chat_id, msg_id, rp.direct_data, tm)
+                # 携程等钱包：callback 领取后 bot 私聊出算式题 → 转私聊解题
+                if not r.ok and self._needs_dm_verification(r, tm):
+                    bot_id = None
+                    try:
+                        m = await self.client.get_messages(chat_id, ids=msg_id)
+                        if m:
+                            bot_id = self._bot_from_msg(m)
+                    except Exception:
+                        pass
+                    if bot_id:
+                        log.info(f"🔐 callback 回执提示私聊验证，转私聊解题 [{chat_title}]")
+                        dm_r = await self._dm_captcha.claim_after_callback(bot_id, tm)
+                        if dm_r.ok:
+                            r = dm_r
             else:  # captcha
                 r = await self._captcha.claim_fast(chat_id, msg_id, rp.captcha_expr, rp.captcha_buttons, tm,
                                                    emoji_answer=rp.emoji_answer)
@@ -1142,6 +1156,23 @@ class OKPayGrabber:
         if result:
             r, tm = result
             r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
+            # 空回执未到账 → 可能是携程类钱包：callback 空回执，bot 私聊发题
+            if (not r.ok and r.error_reason == "no_feedback"
+                    and rp.kind == "direct"):
+                bot_id = None
+                try:
+                    m = await self.client.get_messages(chat_id, ids=msg_id)
+                    if m:
+                        bot_id = self._bot_from_msg(m)
+                except Exception:
+                    pass
+                if bot_id:
+                    log.info(f"🔐 空回执，尝试私聊解题 [{chat_title}]")
+                    dm_r = await self._dm_captcha.claim_after_callback(bot_id, tm)
+                    if dm_r.ok:
+                        r = dm_r
+                        self._done.add(key)
+                        self.stats["success"] += 1
             await self._report_simple(chat_title, rp, r, tm, chat_id=chat_id, msg_id=msg_id)
             return r
         return None
@@ -1166,6 +1197,14 @@ class OKPayGrabber:
             tm = dict(tm0)
             if rp.kind == "direct":
                 r = await self._direct.claim(event, msg, rp.direct_data, tm)
+                # 携程等钱包：callback 领取后 bot 私聊出算式题（6x6=?）→ 转私聊解题
+                if not r.ok and self._needs_dm_verification(r, tm):
+                    bot_id = self._bot_from_msg(msg)
+                    if bot_id:
+                        log.info(f"🔐 callback 回执提示私聊验证，转私聊解题 [{chat_title}]")
+                        dm_r = await self._dm_captcha.claim_after_callback(bot_id, tm)
+                        if dm_r.ok:
+                            r = dm_r
             elif rp.kind == "captcha":
                 r = await self._captcha.claim(event, msg, rp.captcha_expr, rp.captcha_buttons, tm,
                                               emoji_answer=rp.emoji_answer)
@@ -1221,8 +1260,45 @@ class OKPayGrabber:
                 tm["feedback"] = "机器人无文字回执，已按红包剩余减少确认为到账"
                 self._done.add(key)
                 self.stats["success"] += 1
+            elif rp.kind == "direct":
+                # 静默到账未命中 → 可能是携程类钱包：callback 空回执，bot 私聊发题
+                bot_id = self._bot_from_msg(msg)
+                if bot_id:
+                    log.info(f"🔐 空回执且未静默到账，尝试私聊解题 [{chat_title}]")
+                    dm_r = await self._dm_captcha.claim_after_callback(bot_id, tm)
+                    if dm_r.ok:
+                        r = dm_r
+                        self._done.add(key)
+                        self.stats["success"] += 1
         self._bg(self._report(msg, chat_title, rp, r, tm))
         return r
+
+    # callback 领取后提示需私聊验证的关键词（携程等钱包：点领取→私聊出算式题）
+    _DM_VERIFY_KW = ("私聊", "请前往", "去验证", "真人验证", "完成验证",
+                     "请先", "机器人验证", "验证后领取", "验证后")
+
+    @staticmethod
+    def _needs_dm_verification(r, tm: dict) -> bool:
+        """callback 领取失败且回执明确提示需私聊验证 → 转私聊解题。
+
+        仅回执含「私聊/请前往/验证」等关键词时触发；
+        空回执（no_feedback）先走静默到账检测，失败后再由调用方决定是否私聊解题。"""
+        if getattr(r, "ok", False):
+            return False
+        feedback = (tm.get("feedback") or "")
+        return any(k in feedback for k in OKPayGrabber._DM_VERIFY_KW)
+
+    @staticmethod
+    def _bot_from_msg(msg) -> int | None:
+        """从红包消息提取 bot 的 user_id（via_bot_id 优先，from_id 兜底）。"""
+        via = getattr(msg, "via_bot_id", None)
+        if via:
+            return via
+        from_id = getattr(msg, "from_id", None)
+        uid = getattr(from_id, "user_id", None)
+        if uid:
+            return uid
+        return None
 
     async def _confirm_silent_direct(self, chat_id, msg_id, before_text):
         """空回执确认：1s 后回查红包消息，剩余份数减少 → 判定本次已到账。
