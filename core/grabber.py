@@ -1323,6 +1323,26 @@ class OKPayGrabber:
         """从消息对象构造直达链接（兼容旧调用）。"""
         return OKPayGrabber._build_msg_link(getattr(msg, "chat_id", None), getattr(msg, "id", None))
 
+    @staticmethod
+    def _is_unconfirmed(r, tm: dict) -> bool:
+        """领取成功但金额未确认（AI 已提交 / webapp 已提交验证）→ 不推送个人通知。
+
+        判定：ok=True 且无金额，且满足以下任一：
+          - 反馈/输出含「未确认/已提交/等待/未解析」等未确认措辞
+          - 模式为 ai 或 webapp（这两类无金额必然是已提交未确认）
+        direct 模式关键词命中但金额解析失败的，仍按成功推送（有真实回执文本）。
+        """
+        if not getattr(r, "ok", False):
+            return False
+        if getattr(r, "amount", None):
+            return False  # 有金额 = 已确认到账
+        feedback = (tm.get("feedback") or "") + " " + (tm.get("output") or "")
+        if any(k in feedback for k in ("未确认", "已提交", "等待", "未解析")):
+            return True
+        if tm.get("mode") in ("ai", "webapp"):
+            return True
+        return False
+
     def _notify_text(self, report: str) -> str:
         """通知正文顶部标注来源账号（统一通知到首要账号后，用于区分是哪个号领的）。"""
         me = getattr(self, "me", None)
@@ -1367,9 +1387,11 @@ class OKPayGrabber:
         if link:
             push_report += f"\n消息链接: {link}"
 
-        # 判定为领取成功即推送（金额能解析就附带金额，解析不到就展示回执原文）
+        # 仅推送已确认到账（有金额）的成功；AI/webapp 已提交但金额未确认的不推送
         if r.ok:
-            if not await self.notifier.send(push_report, user_id=self.run.notify_primary_id):
+            if self._is_unconfirmed(r, tm):
+                log.debug("跳过通知：已提交但金额未确认")
+            elif not await self.notifier.send(push_report, user_id=self.run.notify_primary_id):
                 log.debug("通知未发出")
         else:
             log.debug("跳过通知：领取失败")
@@ -1412,9 +1434,11 @@ class OKPayGrabber:
         if link:
             push_report += f"\n消息链接: {link}"
 
-        # 判定为领取成功即推送（金额能解析就附带金额，解析不到就展示回执原文）
+        # 仅推送已确认到账（有金额）的成功；AI/webapp 已提交但金额未确认的不推送
         if r.ok:
-            if not await self.notifier.send(push_report, user_id=self.run.notify_primary_id):
+            if self._is_unconfirmed(r, tm):
+                log.debug("跳过通知：已提交但金额未确认")
+            elif not await self.notifier.send(push_report, user_id=self.run.notify_primary_id):
                 log.debug("通知未发出")
         else:
             log.debug("跳过通知：领取失败")

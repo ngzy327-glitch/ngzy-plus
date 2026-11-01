@@ -249,7 +249,10 @@ def build_summary_report(rp, results: list[tuple[str, object]], chat_title: str)
         cost = f" ｜ {t:.2f}s" if t else ""
         if getattr(r, "ok", False):
             amt = getattr(r, "amount", None)
-            lines.append(f"✅ {name}：{('+' + amt) if amt else '已领取'}{cost}")
+            if amt:
+                lines.append(f"✅ {name}：+{amt}{cost}")
+            else:
+                lines.append(f"📤 {name}：已提交（未确认到账）{cost}")
         else:
             reason = ERROR_REASON_LABELS.get(getattr(r, "error_reason", None), "未抢到")
             lines.append(f"❌ {name}：{reason}{cost}")
