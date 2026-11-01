@@ -835,20 +835,9 @@ class OKPayGrabber:
         if not self.run.modules.get(rp.kind, True):
             return
 
-        # 早期去重
-        from . import cache
-        early_key = f"rp:detect:{msg.chat_id}:{msg.id}"
-        try:
-            first = await cache.setnx(early_key, "1", ex=300)
-        except Exception:
-            first = True
-        if not first:
-            return
-
         _diag_dump(msg, chat_title, f"已识别({rp.kind})")
 
-        # 领取策略过滤（关键词/币种/金额/条件）：与账号无关，检测侧一次判定，
-        # 命中即整体跳过——不分发、不广播、不消耗领取次数
+        # 领取策略过滤（关键词/币种/金额/条件）：命中即跳过——不广播、不消耗领取次数
         skip = check_filters(rp, text, self.run)
         if skip:
             log.info(f"⏭️ 跳过红包({_KIND_LABEL.get(rp.kind, rp.kind)}) [{chat_title}]：{skip}")
@@ -871,10 +860,27 @@ class OKPayGrabber:
                 log.warning("Custom Emoji 解码失败")
                 return
 
-        if self.on_redpacket:
-            self._bg_claim(self.on_redpacket(msg.chat_id, msg.id, rp, chat_title, msg))
-        else:
-            self._bg_claim(self.claim_remote(msg.chat_id, msg.id, rp, chat_title, msg))
+        # 检测广播（全局去重只广播一次；各账号独立领取，不做跨账号分发）
+        from . import cache
+        bc_key = f"rp:broadcast:{msg.chat_id}:{msg.id}:{rp.kind}"
+        try:
+            first_bc = await cache.setnx(bc_key, "1", ex=600)
+        except Exception:
+            first_bc = True
+        if first_bc:
+            from .config import config as app_config
+            from .notifier import broadcast_channel
+            from .reporter import build_detect_report
+            cid_str = str(msg.chat_id).replace("-100", "") if msg.chat_id < 0 else str(msg.chat_id)
+            link = f"https://t.me/c/{cid_str}/{msg.id}"
+            bc_buttons = [{"text": f"直达「{chat_title}」", "url": link}]
+            asyncio.create_task(
+                broadcast_channel(app_config.notify_bot_token, app_config.broadcast_channel,
+                                  build_detect_report(rp, chat_title, None),
+                                  bc_buttons))
+
+        # 每个账号只抢自己所在群的红包，不跟随任何其他账号
+        self._bg_claim(self.claim_remote(msg.chat_id, msg.id, rp, chat_title, msg))
 
     async def _broadcast_locked(self, msg, rp, chat_title):
         """未解锁红包 → 频道结构化广播（去重，只通知不领取）。"""
