@@ -8,6 +8,7 @@
 """
 import asyncio
 import logging
+import os
 import re
 import time
 from collections import deque
@@ -135,6 +136,31 @@ _RETRY_DELAY = 0.003
 
 # 本地去重集合容量上限：Redis 已按 TTL 全局去重，本地仅兜底，超阈值清空防长跑内存增长
 _DEDUP_CAP = 4000
+
+# 诊断群：对这些群把红包原文与全部按钮（含 callback data）打进日志，便于定位识别/答题类红包
+# 配置：DIAG_CHAT_IDS=-1003180174047,-100xxxx（逗号分隔）
+_DIAG_CHAT_IDS = {
+    int(x) for x in (os.getenv("DIAG_CHAT_IDS") or "").split(",")
+    if x.strip().lstrip("-").isdigit()
+}
+
+
+def _diag_dump(msg, chat_title: str, tag: str) -> None:
+    """把红包消息的完整正文与全部按钮写入日志（仅对 _DIAG_CHAT_IDS 生效）。"""
+    if getattr(msg, "chat_id", None) not in _DIAG_CHAT_IDS:
+        return
+    from .buttons import btn_text, btn_type, cb_data
+    rows = []
+    for i, row in enumerate(getattr(getattr(msg, "reply_markup", None), "rows", None) or []):
+        cells = []
+        for b in (getattr(row, "buttons", None) or []):
+            d = cb_data(b)
+            cells.append(f"[{btn_type(b)}]{btn_text(b)!r} data={repr(d)[:80] if d else None}")
+        rows.append(f"r{i}: " + " | ".join(cells))
+    log.info(
+        f"🩺 诊断 {tag} [{chat_title}] chat_id={msg.chat_id} msg_id={msg.id} "
+        f"文本={(msg.text or '')[:1500]!r} 按钮={rows}"
+    )
 
 
 def _parse_proxy(url: str | None):
@@ -785,6 +811,7 @@ class OKPayGrabber:
                 log.info(f"🔍 未识别红包 [{chat_title}] chat_id={msg.chat_id} "
                          f"wallet={wallet} 正文关键词={kw_hit} 按钮关键词={btn_kw_hit} "
                          f"buttons={btn_texts} 文本={head!r} 尾部={tail!r}")
+                _diag_dump(msg, chat_title, "未识别")
             return
 
         if not self._chat_allowed(msg.chat_id):
@@ -801,6 +828,8 @@ class OKPayGrabber:
             first = True
         if not first:
             return
+
+        _diag_dump(msg, chat_title, f"已识别({rp.kind})")
 
         # 领取策略过滤（关键词/币种/金额/条件）：与账号无关，检测侧一次判定，
         # 命中即整体跳过——不分发、不广播、不消耗领取次数
