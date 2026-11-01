@@ -671,6 +671,7 @@ async def build_runconfig(session, account) -> RunConfig:
         max_attempts=max_att,
         notify_bot_token=s.get("notify_bot_token", ""),
         notify_primary_id=parse_notify_primary_id(s),
+        monitor_bot_token=config.monitor_bot_token,
         monitor_usernames=set(config.monitor_usernames),
         chrome_path=config.chrome_path,
         modules={

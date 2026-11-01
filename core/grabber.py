@@ -218,6 +218,8 @@ class OKPayGrabber:
         self.solver = CaptchaSolver(
             self.run.vision_api_key, self.run.vision_base_url, self.run.vision_model)
         self.notifier = Notifier(self.run.notify_bot_token)
+        # 监控通知机器人：独立于领取通知；未配置时复用 notify_bot_token
+        self.monitor_notifier = Notifier(self.run.monitor_bot_token or self.run.notify_bot_token)
         self.me = None
         self.groups_count = 0  # 监听的群组/频道数（窗口数）
         self.groups: list[dict] = []  # 群组列表 [{chat_id, title, username, members_count}]
@@ -342,6 +344,12 @@ class OKPayGrabber:
             await self.notifier.bind(self.client, self.me)
         except Exception as e:
             log.debug(f"通知绑定失败: {e}")
+        # 监控通知机器人绑定（独立 token 时单独绑定；复用同一 bot 则幂等）
+        if self.monitor_notifier.token != self.notifier.token:
+            try:
+                await self.monitor_notifier.bind(self.client, self.me)
+            except Exception as e:
+                log.debug(f"监控通知绑定失败: {e}")
         # 仅 webapp 模块开启时才启动浏览器（每号独立实例，指纹/profile 不共享）
         # 关闭 webapp 的号只走 Telegram 快路径，省下 ~360MB/号
         if (self.run.modules or {}).get("webapp"):
@@ -360,6 +368,7 @@ class OKPayGrabber:
     async def stop(self):
         try:
             await self.notifier.close()
+            await self.monitor_notifier.close()
             if self._browser_close:
                 await self._browser_close()
         finally:
@@ -669,7 +678,7 @@ class OKPayGrabber:
             f"{text}"
         )
         try:
-            await self.notifier.send(notify_text, user_id=self.run.notify_primary_id)
+            await self.monitor_notifier.send(notify_text, user_id=self.run.notify_primary_id)
             log.debug(f"📢 监控通知已推送: @{username} in {chat_title}")
         except Exception as e:
             log.debug(f"监控通知推送失败: {e}")
