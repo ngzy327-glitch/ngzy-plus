@@ -239,6 +239,7 @@ class OKPayGrabber:
         self._chat_blocked: dict = {}  # chat_id -> 截止时间
         self._bg_tasks: set = set()  # 后台报告任务（不阻塞点击链路）
         self._member_cache: dict = {}  # chat_id -> (是否成员, 过期时间戳)
+        self._monitor_notified: dict = {}  # (sender_id, chat_id) -> 上次通知时间戳（冷却防抖）
 
     def _bg(self, coro):
         """点击完成后的报告（落库/推送/通知）放后台执行。
@@ -604,6 +605,75 @@ class OKPayGrabber:
         log.info(f"🔤 表达式解码: {expr_area.strip()!r} → {decoded[marker:].strip()!r}")
         return decoded
 
+    async def _check_monitor_notify(self, event):
+        """监控通知：指定用户/机器人发消息时推送提醒。
+
+        匹配来源（任一命中即推送）：
+        - msg.sender.username  （普通发送者 / 机器人直发）
+        - msg.via_bot.username （inline bot 发送）
+        冷却：同一 (sender_id, chat_id) 10 秒内只推一次，避免连发刷屏。
+        """
+        targets = self.run.monitor_usernames
+        if not targets:
+            return
+        msg = getattr(event, "message", None)
+        if msg is None:
+            return
+        # 取发送者：优先 via_bot（inline），否则 sender
+        via = getattr(msg, "via_bot", None)
+        sender = via or getattr(msg, "sender", None)
+        if sender is None:
+            return
+        username = (getattr(sender, "username", None) or "").lower()
+        if not username or username not in targets:
+            return
+        sender_id = getattr(sender, "id", 0)
+        chat_id = getattr(msg, "chat_id", 0)
+        key = (sender_id, chat_id)
+        now = time.time()
+        last = self._monitor_notified.get(key, 0)
+        if now - last < 10:  # 10 秒冷却
+            return
+        self._monitor_notified[key] = now
+        # 超限清理：避免长期运行 dict 无限增长
+        if len(self._monitor_notified) > 500:
+            self._monitor_notified = {k: v for k, v in self._monitor_notified.items()
+                                      if now - v < 300}
+
+        # 组装通知内容
+        chat = getattr(event, "chat", None)
+        chat_title = (getattr(chat, "title", None)
+                      or getattr(chat, "first_name", None) or "私聊")
+        text = getattr(msg, "text", None) or getattr(msg, "raw_text", None) or ""
+        # 图片/文件等无文本时给个占位
+        if not text:
+            if getattr(msg, "photo", None):
+                text = "[图片]"
+            elif getattr(msg, "video", None):
+                text = "[视频]"
+            elif getattr(msg, "document", None):
+                text = "[文件]"
+            elif getattr(msg, "sticker", None):
+                text = "[贴纸]"
+            else:
+                text = "[媒体消息]"
+        text = text[:300]  # 截断防刷屏
+        from datetime import datetime
+        ts = datetime.now().strftime("%H:%M:%S")
+        notify_text = (
+            f"🔔 监控通知\n"
+            f"👤 @{username}\n"
+            f"💬 {chat_title}\n"
+            f"🕐 {ts}\n"
+            f"━━━━━━━━━━\n"
+            f"{text}"
+        )
+        try:
+            await self.notifier.send(notify_text, user_id=self.run.notify_primary_id)
+            log.debug(f"📢 监控通知已推送: @{username} in {chat_title}")
+        except Exception as e:
+            log.debug(f"监控通知推送失败: {e}")
+
     async def _on_message(self, event):
         try:
             await self._handle_message(event)
@@ -611,6 +681,9 @@ class OKPayGrabber:
             log.error(f"消息处理异常（不影响监听）: {e}")
 
     async def _handle_message(self, event):
+        # 监控通知：命中名单的用户/机器人发消息时推送提醒（独立于红包监控开关）
+        await self._check_monitor_notify(event)
+
         if not self.run.monitor_enabled:
             return
 
