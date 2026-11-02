@@ -1595,8 +1595,14 @@ class OKPayGrabber:
         if r.ok:
             if self._is_unconfirmed(r, tm):
                 log.debug("跳过通知：已提交但金额未确认")
-            elif not await self.notifier.send(push_report, user_id=self.run.notify_primary_id):
-                log.debug("通知未发出")
+            else:
+                from . import cache
+                if chat_id and msg_id and not await cache.setnx(
+                    f"notify:claimed:{chat_id}:{msg_id}", "1", ex=3600
+                ):
+                    log.debug("跳过通知：该红包已推送过")
+                elif not await self.notifier.send(push_report, user_id=self.run.notify_primary_id):
+                    log.debug("通知未发出")
         else:
             log.debug("跳过通知：领取失败")
 
@@ -1642,7 +1648,14 @@ class OKPayGrabber:
         if r.ok:
             if self._is_unconfirmed(r, tm):
                 log.debug("跳过通知：已提交但金额未确认")
-            elif not await self.notifier.send(push_report, user_id=self.run.notify_primary_id):
-                log.debug("通知未发出")
+            else:
+                from . import cache
+                mid = getattr(msg, "id", None)
+                if cid and mid and not await cache.setnx(
+                    f"notify:claimed:{cid}:{mid}", "1", ex=3600
+                ):
+                    log.debug("跳过通知：该红包已推送过")
+                elif not await self.notifier.send(push_report, user_id=self.run.notify_primary_id):
+                    log.debug("通知未发出")
         else:
             log.debug("跳过通知：领取失败")
