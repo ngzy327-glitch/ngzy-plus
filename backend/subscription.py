@@ -33,6 +33,13 @@ def _rand_password(length: int = 12) -> str:
     return "".join(secrets.choice(alphabet) for _ in range(length))
 
 
+def _naive_utc(dt: datetime) -> datetime:
+    """把任意 datetime 归一化为 naive UTC。naive 视为已是 UTC 直接返回。"""
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
 def _gen_order_no() -> str:
     return f"HB{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}{secrets.randbelow(9000)+1000}"
 
@@ -67,9 +74,10 @@ async def find_or_create_sub_user(session, buyer_tg_id: int, buyer_username: str
         select(User).where(User.buyer_tg_id == buyer_tg_id, User.source == "payment")
     )).scalar_one_or_none()
 
-    now = datetime.now(timezone.utc)
+    now = datetime.utcnow()
     if existing:
-        base = existing.expires_at if existing.expires_at and existing.expires_at > now else now
+        exp = _naive_utc(existing.expires_at) if existing.expires_at else None
+        base = exp if exp and exp > now else now
         existing.expires_at = base + timedelta(days=days)
         await session.commit()
         await session.refresh(existing)
@@ -186,7 +194,7 @@ async def expire_scan() -> int:
     管理员手动开通的（expires_at=NULL）以及 is_admin=True 的不受影响。
     返回销毁数量。
     """
-    now = datetime.now(timezone.utc)
+    now = datetime.utcnow()
     async with SessionLocal() as s:
         rows = (await s.execute(
             select(User).where(
@@ -218,7 +226,7 @@ def check_user_active(user: User) -> None:
     """登录/鉴权时校验子账号是否到期。管理员和永久账号不受限。"""
     if user.is_admin or not user.expires_at:
         return
-    if user.expires_at < datetime.now(timezone.utc):
+    if _naive_utc(user.expires_at) < datetime.utcnow():
         raise HTTPException(403, "账号已到期，请联系管理员续费")
 
 
