@@ -267,6 +267,7 @@ class OKPayGrabber:
         self._chat_blocked: dict = {}  # chat_id -> 截止时间
         self._bg_tasks: set = set()  # 后台报告任务（不阻塞点击链路）
         self._member_cache: dict = {}  # chat_id -> (是否成员, 过期时间戳)
+        self._monitor_extra: set = set()  # 群内命令动态添加的监控 username（Redis 持久化）
 
     def _bg(self, coro):
         """点击完成后的报告（落库/推送/通知）放后台执行。
@@ -391,6 +392,15 @@ class OKPayGrabber:
                 await self.monitor_notifier.bind(self.client, self.me)
             except Exception as e:
                 log.debug(f"监控通知绑定失败: {e}")
+        # 加载群内命令动态添加的监控名单（Redis 持久化）
+        try:
+            from . import cache
+            extra = await cache.hgetall("monitor:users")
+            self._monitor_extra = set(extra.keys())
+            if self._monitor_extra:
+                log.info(f"👀 已加载动态监控名单: {sorted(self._monitor_extra)}")
+        except Exception as e:
+            log.debug(f"动态监控名单加载失败: {e}")
         # 仅 webapp 模块开启时才启动浏览器（每号独立实例，指纹/profile 不共享）
         # 关闭 webapp 的号只走 Telegram 快路径，省下 ~360MB/号
         if (self.run.modules or {}).get("webapp"):
@@ -673,6 +683,47 @@ class OKPayGrabber:
 
         return decoded
 
+    async def _handle_bot_command(self, event, msg):
+        """群内 @监控机器人 发「监控 @xxx」→ 添加监控名单（Redis 持久化）。
+
+        仅首要通知账号（管理员）可操作；命令回复用监控 bot 发到当前群/通知群。
+        """
+        text = getattr(msg, "text", None) or getattr(msg, "raw_text", None) or ""
+        bot_user = (getattr(self.monitor_notifier, "bot_username", None)
+                    or getattr(self.notifier, "bot_username", None) or "").lower()
+        if not bot_user or f"@{bot_user}" not in text.lower():
+            return
+        m = re.search(r"监控\s*@?([A-Za-z][A-Za-z0-9_]{3,31})", text)
+        if not m:
+            return
+        target = m.group(1).lower()
+        sender = getattr(msg, "sender", None)
+        uid = getattr(sender, "id", 0)
+        admin = self.run.notify_primary_id
+        if admin and uid != admin:
+            log.info(f"⛔ 非管理员({uid})的监控命令被忽略")
+            return
+        from . import cache
+        # 全局去重：同一条命令被 N 个账号同时收到，只处理/回复一次
+        try:
+            first = await cache.setnx(f"cmd:monitor:{msg.chat_id}:{msg.id}", "1", ex=300)
+        except Exception:
+            first = True
+        if not first:
+            return
+        try:
+            await cache.hset("monitor:users", target, "1")
+        except Exception:
+            pass
+        self._monitor_extra.add(target)
+        log.info(f"➕ 添加监控 @{target}（操作者 {uid}）")
+        reply = f"✅ 已添加监控 @{target}"
+        try:
+            await self.monitor_notifier.send(
+                reply, user_id=getattr(msg, "chat_id", 0) or self.run.monitor_chat_id)
+        except Exception as e:
+            log.debug(f"命令回复失败: {e}")
+
     async def _check_monitor_notify(self, event):
         """监控通知：指定用户/机器人发消息时推送提醒。
 
@@ -681,7 +732,7 @@ class OKPayGrabber:
         - msg.via_bot.username （inline bot 发送）
         冷却：同一 (sender_id, chat_id) 10 秒内只推一次，避免连发刷屏。
         """
-        targets = self.run.monitor_usernames
+        targets = set(self.run.monitor_usernames or ()) | self._monitor_extra
         if not targets:
             return
         msg = getattr(event, "message", None)
@@ -769,6 +820,10 @@ class OKPayGrabber:
             log.error(f"消息处理异常（不影响监听）: {e}")
 
     async def _handle_message(self, event):
+        # 群内 @监控机器人 命令：「监控 @xxx」添加监控（独立于红包监控开关）
+        _cmd_msg = getattr(event, "message", None)
+        if _cmd_msg is not None:
+            await self._handle_bot_command(event, _cmd_msg)
         # 监控通知：命中名单的用户/机器人发消息时推送提醒（独立于红包监控开关）
         await self._check_monitor_notify(event)
 
