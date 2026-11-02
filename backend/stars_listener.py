@@ -57,6 +57,24 @@ async def _notify_buyer(buyer_tg_id: int, user, raw_password: str, order: Order)
 
 async def _handle_stars(event):
     msg = event.message
+    # 诊断：打印收到的消息结构，用于确认钱包到账通知格式
+    try:
+        sender = await event.get_sender()
+        log.info("DIAG msg from=@%s(%s) chat=%s id=%s text=%r",
+                 getattr(sender, "username", None), getattr(sender, "id", None),
+                 msg.chat_id, msg.id, (msg.text or "")[:500])
+        if msg.reply_markup:
+            try:
+                for r in msg.reply_markup.rows:
+                    for b in r.buttons:
+                        log.info("DIAG btn text=%r data=%r url=%r",
+                                 getattr(b, "text", None), getattr(b, "data", None),
+                                 getattr(b, "url", None))
+            except Exception:
+                pass
+    except Exception:
+        pass
+
     action = msg.action
     if not isinstance(action, MessageActionPaymentSentMe):
         return
