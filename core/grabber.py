@@ -684,24 +684,26 @@ class OKPayGrabber:
         return decoded
 
     async def _handle_bot_command(self, event, msg):
-        """群内 @监控机器人 发「监控 @xxx」→ 添加监控名单（Redis 持久化）。
+        """群内 @监控机器人 命令：
+        - 「监控 @xxx」→ 添加监控（Redis 持久化）
+        - 「查看监听」→ 列出当前监控名单与监听窗口数
 
-        仅首要通知账号（管理员）可操作；命令回复用监控 bot 发到当前群/通知群。
+        仅首要通知账号（管理员）可操作；命令回复用监控 bot 发到当前群。
         """
         text = getattr(msg, "text", None) or getattr(msg, "raw_text", None) or ""
         bot_user = (getattr(self.monitor_notifier, "bot_username", None)
                     or getattr(self.notifier, "bot_username", None) or "").lower()
         if not bot_user or f"@{bot_user}" not in text.lower():
             return
-        m = re.search(r"监控\s*@?([A-Za-z][A-Za-z0-9_]{3,31})", text)
-        if not m:
-            return
-        target = m.group(1).lower()
         sender = getattr(msg, "sender", None)
         uid = getattr(sender, "id", 0)
         admin = self.run.notify_primary_id
         if admin and uid != admin:
-            log.info(f"⛔ 非管理员({uid})的监控命令被忽略")
+            log.info(f"⛔ 非管理员({uid})的机器人命令被忽略")
+            return
+        is_list = "查看监听" in text or "监听列表" in text
+        m = re.search(r"监控\s*@?([A-Za-z][A-Za-z0-9_]{3,31})", text)
+        if not is_list and not m:
             return
         from . import cache
         # 全局去重：同一条命令被 N 个账号同时收到，只处理/回复一次
@@ -711,16 +713,26 @@ class OKPayGrabber:
             first = True
         if not first:
             return
+        target_chat = getattr(msg, "chat_id", 0) or self.run.monitor_chat_id
+        if is_list:
+            names = sorted(set(self.run.monitor_usernames or ()) | self._monitor_extra)
+            if names:
+                body = "\n".join(f"• @{n}" for n in names)
+                reply = f"👀 当前监控名单（{len(names)}）\n{body}"
+            else:
+                reply = "👀 当前没有监控对象，发送「监控 @xxx」添加"
+            reply += f"\n\n📡 监听窗口：{self.groups_count} 个"
+        else:
+            target = m.group(1).lower()
+            try:
+                await cache.hset("monitor:users", target, "1")
+            except Exception:
+                pass
+            self._monitor_extra.add(target)
+            log.info(f"➕ 添加监控 @{target}（操作者 {uid}）")
+            reply = f"✅ 已添加监控 @{target}"
         try:
-            await cache.hset("monitor:users", target, "1")
-        except Exception:
-            pass
-        self._monitor_extra.add(target)
-        log.info(f"➕ 添加监控 @{target}（操作者 {uid}）")
-        reply = f"✅ 已添加监控 @{target}"
-        try:
-            await self.monitor_notifier.send(
-                reply, user_id=getattr(msg, "chat_id", 0) or self.run.monitor_chat_id)
+            await self.monitor_notifier.send(reply, user_id=target_chat)
         except Exception as e:
             log.debug(f"命令回复失败: {e}")
 
