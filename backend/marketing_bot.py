@@ -142,20 +142,7 @@ async def handle_update(token: str, upd: dict):
                 except ValueError as e:
                     await _tg(token, "sendMessage", chat_id=cid, text=f"❌ {e}")
                     return
-                stars = _invoice_amount(product)
-                payee = config.stars_payee_user_id
-                if payee:
-                    payee_link = f"tg://user?id={payee}"
-                    text = (f"💰 订单 {order.order_no}\n"
-                            f"请向 [收款账号]({payee_link}) 转账 **{stars} Stars**\n"
-                            f"（点击上面的收款账号 → 转账 → 输入 {stars}）\n\n"
-                            f"到账后自动开通，账号密码会发送到这里。")
-                else:
-                    text = f"⚠️ 收款账号未配置，请联系管理员。订单 {order.order_no}"
-                await _tg(token, "sendMessage", chat_id=cid, text=text, parse_mode="Markdown",
-                          reply_markup={"inline_keyboard": [[
-                              {"text": "我已转账，查询状态",
-                               "callback_data": f"query:{order.order_no}"}]]})
+                await _send_invoice(token, cid, product, order.order_no)
         elif data.startswith("query:"):
             order_no = data.split(":", 1)[1]
             async with SessionLocal() as s:
