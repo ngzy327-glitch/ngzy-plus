@@ -267,7 +267,6 @@ class OKPayGrabber:
         self._chat_blocked: dict = {}  # chat_id -> 截止时间
         self._bg_tasks: set = set()  # 后台报告任务（不阻塞点击链路）
         self._member_cache: dict = {}  # chat_id -> (是否成员, 过期时间戳)
-        self._monitor_notified: dict = {}  # (sender_id, chat_id) -> 上次通知时间戳（冷却防抖）
 
     def _bg(self, coro):
         """点击完成后的报告（落库/推送/通知）放后台执行。
@@ -698,16 +697,28 @@ class OKPayGrabber:
             return
         sender_id = getattr(sender, "id", 0)
         chat_id = getattr(msg, "chat_id", 0)
-        key = (sender_id, chat_id)
-        now = time.time()
-        last = self._monitor_notified.get(key, 0)
-        if now - last < 10:  # 10 秒冷却
+        msg_id = getattr(msg, "id", 0)
+
+        # 全局去重（Redis 跨账号共享）：同一条消息只推一次，避免 N 个账号各推一遍。
+        # 需要解锁的红包分两个阶段各推一次：
+        #   locked（发出来时未解锁）→ 一次；ready（解锁后）→ 再一次。
+        stage = "msg"
+        try:
+            from .detector import classify as _classify
+            rp = _classify(msg, self.run.direct_keywords,
+                           wallet_whitelist=getattr(self.run, "wallet_whitelist", None))
+            if rp is not None:
+                stage = "locked" if rp.kind == "locked" else "ready"
+        except Exception:
+            pass
+        from . import cache
+        monitor_key = f"rp:monitor:{sender_id}:{chat_id}:{msg_id}:{stage}"
+        try:
+            first = await cache.setnx(monitor_key, "1", ex=600)
+        except Exception:
+            first = True
+        if not first:
             return
-        self._monitor_notified[key] = now
-        # 超限清理：避免长期运行 dict 无限增长
-        if len(self._monitor_notified) > 500:
-            self._monitor_notified = {k: v for k, v in self._monitor_notified.items()
-                                      if now - v < 300}
 
         # 组装通知内容
         chat = getattr(event, "chat", None)
@@ -884,9 +895,9 @@ class OKPayGrabber:
                 log.warning("Custom Emoji 解码失败")
                 return
 
-        # 检测广播（全局去重只广播一次；各账号独立领取，不做跨账号分发）
+        # 检测广播（全局去重只广播一次；不含 kind，避免解锁前后 kind 变化导致重复推送）
         from . import cache
-        bc_key = f"rp:broadcast:{msg.chat_id}:{msg.id}:{rp.kind}"
+        bc_key = f"rp:broadcast:{msg.chat_id}:{msg.id}"
         try:
             first_bc = await cache.setnx(bc_key, "1", ex=600)
         except Exception:
