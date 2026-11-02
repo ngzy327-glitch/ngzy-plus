@@ -614,6 +614,24 @@ def _has_quiz_buttons(msg) -> bool:
     return count >= 2
 
 
+# 设置类 callback data 关键词：红包卡片上的币种/参数设置按钮，不是验证码选项。
+# 典型：rpg 卡片带 USDT/CNY/JIBA 按钮，data=game--setBetCurrency--usdt，
+# 按钮文字是短字母 → 会被误当验证码答案，点下去只返回「✅ 更改成功」。
+_SETTING_CB_KW = ("setbetcurrency", "setcurrency", "betcurrency", "setbet",
+                  "setamount", "setmoney", "setparam", "setconfig", "settings")
+
+
+def _is_setting_callback(data) -> bool:
+    """callback data 是否为设置类动作（切换币种/改参数），而非领取/答题选项。"""
+    if not data:
+        return False
+    try:
+        s = data.decode("utf-8", "ignore").lower()
+    except Exception:
+        s = str(data).lower()
+    return any(k in s for k in _SETTING_CB_KW)
+
+
 def _collect_quiz_buttons(msg) -> list[tuple[str, bytes]]:
     buttons: list[tuple[str, bytes]] = []
     for row in _rows(msg):
@@ -621,8 +639,12 @@ def _collect_quiz_buttons(msg) -> list[tuple[str, bytes]]:
             if btn_type(btn) != "callback":
                 continue
             label = clean(btn_text(btn)).strip()
-            if label and "领取" not in label:
-                buttons.append((label, cb_data(btn)))
+            if not label or "领取" in label:
+                continue
+            # 设置类回调（币种切换等）不是验证码选项：点下去只会「✅ 更改成功」
+            if _is_setting_callback(cb_data(btn)):
+                continue
+            buttons.append((label, cb_data(btn)))
     return buttons
 
 
@@ -718,6 +740,8 @@ def _has_quiz_button_set(msg) -> bool:
     for row in _rows(msg):
         for btn in row.buttons:
             if btn_type(btn) != "callback":
+                continue
+            if _is_setting_callback(cb_data(btn)):
                 continue
             label = clean(btn_text(btn)).strip()
             if not label or "领取" in label:

@@ -30,6 +30,10 @@ _buttons_are_digit = buttons_are_digit
 # 未知文案的正向词：只有带这些词才按成功处理
 POSITIVE_KW = ("恭喜", "获得", "到账", "到帳", "存入", "已发放", "已派发", "奖励")
 
+# 非红包回执：设置/更改类动作成功（改币种、改参数、改资料），不是红包到账
+_NOT_REDPACKET_KW = ("更改成功", "修改成功", "保存成功", "设置成功", "更换成功",
+                     "已更改", "已修改", "已设置", "已保存", "更新成功")
+
 
 class CaptchaClaimer:
     def __init__(self, client):
@@ -136,6 +140,14 @@ class CaptchaClaimer:
             tm["feedback"] = f"答案 {answer} 不在选项中"
             return ClaimResult(False, retryable=False)
 
+        # 防御：设置类回调（币种切换/改参数）不是红包，绝不点击。
+        # 这类按钮的短字母标签易被当成验证码答案，点下去只会「✅ 更改成功」。
+        from core.detector import _is_setting_callback
+        if _is_setting_callback(target_data):
+            log.warning(f"⛔ 疑似设置类按钮（非红包），跳过点击: {answer}")
+            tm["feedback"] = "设置类按钮，非红包"
+            return ClaimResult(False, retryable=False, error_reason="not_red_packet")
+
         try:
             if event is not None:
                 peer = await event.get_input_chat()
@@ -162,6 +174,10 @@ class CaptchaClaimer:
                 pass
             tm["wrong_captcha"] = True
             return ClaimResult(False, amount, retryable=True)
+        # 设置/更改类回执（改币种、改参数）不是红包到账：不能因含「成功」判成功
+        if any(k in text for k in _NOT_REDPACKET_KW):
+            log.info(f"⛔ 非红包回执: {text.strip()}")
+            return ClaimResult(False, amount, retryable=False, error_reason="not_red_packet")
         if any(k in text for k in EMPTY_KW):
             log.info(f"🈳 {text.strip()}")
             return ClaimResult(False, amount, retryable=False)
