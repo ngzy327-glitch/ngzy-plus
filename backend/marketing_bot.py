@@ -31,20 +31,20 @@ async def _tg(token: str, method: str, **kwargs):
         return r.json()
 
 
-def _invoice_amount(price: float) -> int:
+def _invoice_amount(product: Product) -> int:
     """Telegram 发票金额。
 
-    - XTR(Stars)：按汇率 ¥→USDT→Stars 换算，结果向上取整
-      stars = ceil(price / cny_per_usdt * stars_per_usdt)
+    - XTR(Stars)：优先用商品固定 stars；否则按汇率 ¥→USDT→Stars 向上取整
     - 法币：最小单位（分）
     """
     import math
     cur = config.payment_currency.upper()
     if cur == "XTR":
-        usdt = price / config.cny_per_usdt
-        stars = math.ceil(usdt * config.stars_per_usdt)
-        return max(1, stars)
-    return int(round(price * 100))
+        if product.stars:
+            return max(1, int(product.stars))
+        usdt = product.price / config.cny_per_usdt
+        return max(1, math.ceil(usdt * config.stars_per_usdt))
+    return int(round(product.price * 100))
 
 
 async def _products_keyboard():
@@ -73,7 +73,7 @@ async def _send_invoice(token, chat_id, product: Product, order_no: str):
               description=f"{product.name} · {product.days}天控制台使用权",
               payload=order_no,
               currency=currency,
-              prices=[{"label": product.name, "amount": _invoice_amount(product.price)}],
+              prices=[{"label": product.name, "amount": _invoice_amount(product)}],
               need_name=False,
               need_phone_number=False,
               need_email=False,

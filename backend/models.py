@@ -246,7 +246,8 @@ class Product(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(64))           # 如「月卡」
-    price: Mapped[float] = mapped_column(Float, default=0)  # 售价（元/USDT 由支付通道决定）
+    price: Mapped[float] = mapped_column(Float, default=0)  # 法币售价（元）
+    stars: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 固定 Stars 数，覆盖汇率换算
     days: Mapped[int] = mapped_column(Integer, default=30)  # 开通后的有效期天数
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     sort: Mapped[int] = mapped_column(Integer, default=0)

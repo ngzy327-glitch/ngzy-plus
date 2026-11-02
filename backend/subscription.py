@@ -43,6 +43,7 @@ async def seed_default_products(session):
     if cnt:
         return
     defaults = [
+        Product(name="天卡", price=1.0, stars=10, days=1, sort=0, note="1天体验"),
         Product(name="周卡", price=18.88, days=7, sort=1, note="体验套餐，7 天有效"),
         Product(name="月卡", price=50.0, days=30, sort=2, note="推荐，30 天有效"),
         Product(name="季卡", price=120.0, days=90, sort=3, note="90 天有效，更划算"),

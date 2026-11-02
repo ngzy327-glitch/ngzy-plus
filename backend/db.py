@@ -69,6 +69,7 @@ _COLUMN_MIGRATIONS = [
     "ALTER TABLE web_users ADD COLUMN IF NOT EXISTS buyer_tg_id BIGINT",
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS telegram_charge_id VARCHAR(128)",
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS provider_charge_id VARCHAR(128)",
+    "ALTER TABLE products ADD COLUMN IF NOT EXISTS stars INTEGER",
 ]
 
 
