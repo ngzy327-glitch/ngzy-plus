@@ -24,6 +24,7 @@ from .routers import (accounts, blocklist, emoji, groups, join, modules, overvie
                       reclaim, records, settings, webapp_logs, thinkpacket)
 from .runner import runner
 from .settings_store import seed_defaults
+from .subscription import expire_scan, router as sub_router, seed_default_products
 
 logging.basicConfig(
     level=logging.INFO,
@@ -78,23 +79,44 @@ async def lifespan(app: FastAPI):
     async with SessionLocal() as s:
         await seed_defaults(s)
         await seed_admin_user(s)
+        await seed_default_products(s)
     log.info("✅ 后端就绪（DB 已建表/播种）")
     # 账号自动恢复放到后台执行，不阻塞 uvicorn 端口监听。
-    # 否则 30+ 账号逐个启动（每个间隔 3s）期间端口不监听，nginx 返回 502。
     autostart_task = None
     if config.autostart_accounts:
         autostart_task = asyncio.create_task(_autostart(), name="autostart-accounts")
     else:
         log.info("AUTOSTART_ACCOUNTS=false，跳过自动恢复账号监听")
+
+    # 到期子账号销毁扫描（每分钟一次）
+    async def _expire_loop():
+        while True:
+            try:
+                n = await expire_scan()
+                if n:
+                    log.info(f"⏰ 到期销毁扫描：销毁 {n} 个子账号")
+            except Exception as e:
+                log.exception(f"到期扫描异常: {e}")
+            await asyncio.sleep(60)
+    expire_task = asyncio.create_task(_expire_loop(), name="expire-sub-accounts")
+
+    # 营销 bot（独立 token 时启动）
+    marketing_task = None
+    if config.marketing_bot_token:
+        from .marketing_bot import run as run_marketing_bot
+        marketing_task = asyncio.create_task(run_marketing_bot(), name="marketing-bot")
+        log.info("🤖 营销 bot 已启动")
+
     try:
         yield
     finally:
-        if autostart_task and not autostart_task.done():
-            autostart_task.cancel()
-            try:
-                await autostart_task
-            except asyncio.CancelledError:
-                pass
+        for t in (autostart_task, expire_task, marketing_task):
+            if t and not t.done():
+                t.cancel()
+                try:
+                    await t
+                except asyncio.CancelledError:
+                    pass
         await runner.stop_all()
         from core.cache import close as close_redis
         await close_redis()
@@ -129,6 +151,7 @@ app.include_router(blocklist.router)
 app.include_router(overview.router)
 app.include_router(thinkpacket.router)
 app.include_router(emoji.router)
+app.include_router(sub_router)
 
 
 _ERR_MAP = {
@@ -177,6 +200,9 @@ async def auth_login(body: _LoginIn, request: Request, s=Depends(get_session)):
     if not user or not verify_password(body.password, user.password_hash):
         await record_login_failure(key)
         raise HTTPException(401, "用户名或密码错误")
+    # 子账号到期校验（管理员/永久账号放行）
+    from .subscription import check_user_active
+    check_user_active(user)
     await clear_login_failures(key)
     token = make_token(user.id)
     return {"token": token, "user": {"id": user.id, "username": user.username, "is_admin": user.is_admin}}

@@ -102,6 +102,10 @@ class Config:
     # —— 监控通知推送目标群（负数群 ID；0=私聊 notify_primary_id）——
     monitor_chat_id: int = int(os.getenv("MONITOR_CHAT_ID") or "0")
 
+    # —— 营销 bot（独立，售卖控制台子账号）——
+    marketing_bot_token: str = os.getenv("MARKETING_BOT_TOKEN", "")
+    console_url: str = os.getenv("CONSOLE_URL", "https://wudie.work")
+
     # —— 验证码视觉识别 ——
     vision_api_key: str = os.getenv("VISION_API_KEY", "")
     vision_base_url: str = os.getenv(

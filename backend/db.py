@@ -63,6 +63,10 @@ _COLUMN_MIGRATIONS = [
     # 屏蔽策略按 owner 分离后，旧的 (target_type,target_id) 唯一约束会阻止子账户与
     # 管理员策略同时存在同一个目标，因此移除。
     "ALTER TABLE block_rules DROP CONSTRAINT IF EXISTS uq_block_target",
+    # 营销模块：web_users 到期/来源字段
+    "ALTER TABLE web_users ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP WITH TIME ZONE",
+    "ALTER TABLE web_users ADD COLUMN IF NOT EXISTS source VARCHAR(16) DEFAULT 'manual'",
+    "ALTER TABLE web_users ADD COLUMN IF NOT EXISTS buyer_tg_id BIGINT",
 ]
 
 
@@ -103,6 +107,13 @@ async def _migrate_block_rules_sqlite(conn):
     await conn.execute(text("CREATE INDEX ix_block_rules_target_id ON block_rules (target_id)"))
 
 
+async def _add_col_sqlite(conn, table: str, col: str, ddl: str):
+    """SQLite 专用：列不存在时才 ADD COLUMN（SQLite 不支持 IF NOT EXISTS）。"""
+    cols = [r[1] for r in (await conn.execute(text(f"PRAGMA table_info({table})"))).all()]
+    if col not in cols:
+        await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
+
+
 async def init_db():
     """建表（首次启动自动创建）+ 增量列迁移（SQLite 不支持 IF NOT EXISTS，单独处理）。"""
     from . import models  # noqa: F401  注册映射
@@ -110,6 +121,9 @@ async def init_db():
         await conn.run_sync(Base.metadata.create_all)
         if _is_sqlite:
             await _migrate_block_rules_sqlite(conn)
+            await _add_col_sqlite(conn, "web_users", "expires_at", "DATETIME")
+            await _add_col_sqlite(conn, "web_users", "source", "VARCHAR(16) DEFAULT 'manual'")
+            await _add_col_sqlite(conn, "web_users", "buyer_tg_id", "BIGINT")
         else:
             for stmt in _COLUMN_MIGRATIONS:
                 await conn.execute(text(stmt))

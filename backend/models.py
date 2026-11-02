@@ -25,6 +25,12 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255))
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 到期时间（NULL = 永久，管理员手动开通的子账户不受期限制约）
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    # 来源：manual（管理员手动）/ payment（营销 bot 自动开通）
+    source: Mapped[str] = mapped_column(String(16), default="manual")
+    # 付款买家的 Telegram user_id（便于 bot 回访）
+    buyer_tg_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -232,3 +238,42 @@ class ThinkpacketTrigger(Base):
     status: Mapped[str] = mapped_column(String(16), default="pending")
     result_msg: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Product(Base):
+    """营销商品：售卖控制台子账号的时长套餐。"""
+    __tablename__ = "products"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(64))           # 如「月卡」
+    price: Mapped[float] = mapped_column(Float, default=0)  # 售价（元/USDT 由支付通道决定）
+    days: Mapped[int] = mapped_column(Integer, default=30)  # 开通后的有效期天数
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    sort: Mapped[int] = mapped_column(Integer, default=0)
+    note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Order(Base):
+    """支付订单：营销 bot 下单 → 支付回调 → 开通子账号。"""
+    __tablename__ = "orders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_no: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), index=True)
+    product_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    buyer_tg_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    buyer_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    amount: Mapped[float] = mapped_column(Float, default=0)
+    days: Mapped[int] = mapped_column(Integer, default=0)
+    # pending / paid / delivered / expired / failed
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    pay_channel: Mapped[str | None] = mapped_column(String(16), nullable=True)   # okpay / kkpay
+    pay_order_no: Mapped[str | None] = mapped_column(String(128), nullable=True)  # 第三方订单号
+    pay_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    raw_callback: Mapped[str | None] = mapped_column(Text, nullable=True)
+    web_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("web_users.id", ondelete="SET NULL"), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -151,6 +151,9 @@ async def get_current_user(
     user = await s.get(User, user_id)
     if not user:
         raise HTTPException(401, "用户不存在")
+    # 子账号到期校验
+    from .subscription import check_user_active
+    check_user_active(user)
     return user
 
 
