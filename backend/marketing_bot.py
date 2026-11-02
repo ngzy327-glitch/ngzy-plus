@@ -1,10 +1,12 @@
-"""营销 bot：售卖控制台子账号。
+"""营销 bot：售卖控制台子账号（Telegram 内置支付）。
 
 - /start → 商品列表（inline keyboard）
-- 点击商品 → 选择支付通道（OkPay / KKPay）→ 调后端下单 → 返回支付链接
-- 支付成功后由后端 deliver_order 通过本 bot 给买家发账号密码
+- 点击商品 → 创建订单 + 发送 Telegram 发票（sendInvoice）
+- 用户支付 → pre_checkout_query 确认 → successful_payment 后自动开通并通知
 
-用 Bot API getUpdates 长轮询，无第三方依赖。token 来自 config.marketing_bot_token。
+用 Bot API getUpdates 长轮询。支付配置：
+  PAYMENT_PROVIDER_TOKEN：BotFather → Payments 获取（Stars 支付留空）
+  PAYMENT_CURRENCY：XTR（Stars）或 CNY/USD（法币）
 """
 from __future__ import annotations
 
@@ -16,8 +18,8 @@ from sqlalchemy import select
 
 from core.config import config
 from .db import SessionLocal
-from .models import Product
-from .subscription import place_order
+from .models import Order, Product
+from .subscription import deliver_order, place_order
 
 log = logging.getLogger("marketing-bot")
 _API = "https://api.telegram.org/bot{token}/{method}"
@@ -27,6 +29,13 @@ async def _tg(token: str, method: str, **kwargs):
     async with httpx.AsyncClient(timeout=35) as c:
         r = await c.post(_API.format(token=token, method=method), json=kwargs)
         return r.json()
+
+
+def _invoice_amount(price: float) -> int:
+    """Telegram 发票金额：Stars 用整数，法币用最小单位（分）。"""
+    if config.payment_currency.upper() == "XTR":
+        return max(1, int(round(price)))
+    return int(round(price * 100))
 
 
 async def _products_keyboard():
@@ -43,17 +52,50 @@ async def _products_keyboard():
     return {"inline_keyboard": kb}
 
 
-async def _channel_keyboard(product_id: int):
-    return {"inline_keyboard": [
-        [{"text": "💳 OkPay", "callback_data": f"pay:{product_id}:okpay"},
-         {"text": "💳 KKPay", "callback_data": f"pay:{product_id}:kkpay"}],
-    ]}
+async def _send_invoice(token, chat_id, product: Product, order_no: str):
+    """发送 Telegram 发票。"""
+    currency = config.payment_currency.upper()
+    provider_token = config.payment_provider_token
+    # Stars 支付 provider_token 为空串
+    payload = {"provider_token": provider_token} if provider_token else {}
+    await _tg(token, "sendInvoice",
+              chat_id=chat_id,
+              title=product.name,
+              description=f"{product.name} · {product.days}天控制台使用权",
+              payload=order_no,
+              currency=currency,
+              prices=[{"label": product.name, "amount": _invoice_amount(product.price)}],
+              need_name=False,
+              need_phone_number=False,
+              need_email=False,
+              **payload)
 
 
 async def handle_update(token: str, upd: dict):
+    # —— 结算支付成功 ——
     if "message" in upd:
         msg = upd["message"]
         chat_id = msg["chat"]["id"]
+        if "successful_payment" in msg:
+            sp = msg["successful_payment"]
+            order_no = sp.get("invoice_payload")
+            async with SessionLocal() as s:
+                o = (await s.execute(
+                    select(Order).where(Order.order_no == order_no)
+                )).scalar_one_or_none()
+                if not o:
+                    await _tg(token, "sendMessage", chat_id=chat_id,
+                              text=f"❌ 订单 {order_no} 不存在")
+                    return
+                if o.status == "delivered":
+                    return  # 幂等：已交付不再重复开通
+                o.status = "paid"
+                from datetime import datetime, timezone
+                o.paid_at = datetime.now(timezone.utc)
+                o.telegram_charge_id = sp.get("telegram_payment_charge_id")
+                o.provider_charge_id = sp.get("provider_payment_charge_id")
+                await deliver_order(s, o)
+            return
         text = msg.get("text", "")
         if text in ("/start", "/start@" + (await _bot_username(token))):
             kb = await _products_keyboard()
@@ -64,38 +106,36 @@ async def handle_update(token: str, upd: dict):
                           text="🛒 选择套餐：", reply_markup=kb)
         return
 
+    # —— 预结算校验（必须 10s 内响应）——
+    if "pre_checkout_query" in upd:
+        pq = upd["pre_checkout_query"]
+        await _tg(token, "answerPreCheckoutQuery",
+                  pre_checkout_query_id=pq["id"], ok=True)
+        return
+
+    # —— 按钮回调 ——
     if "callback_query" in upd:
         cb = upd["callback_query"]
         cid = cb["message"]["chat"]["id"]
-        mid = cb["message"]["message_id"]
         data = cb.get("data", "")
         await _tg(token, "answerCallbackQuery", callback_query_id=cb["id"])
         if data.startswith("buy:"):
             pid = int(data.split(":")[1])
-            await _tg(token, "editMessageReplyMarkup", chat_id=cid, message_id=mid,
-                      reply_markup=await _channel_keyboard(pid))
-        elif data.startswith("pay:"):
-            _, pid, ch = data.split(":")
             buyer = cb["from"]
-            buyer_id = buyer["id"]
-            buyer_un = buyer.get("username")
             async with SessionLocal() as s:
+                product = await s.get(Product, pid)
+                if not product or not product.enabled:
+                    await _tg(token, "sendMessage", chat_id=cid, text="❌ 商品不存在或已下架")
+                    return
                 try:
-                    order = await place_order(s, int(pid), buyer_id, buyer_un, ch)
+                    order = await place_order(s, pid, buyer["id"],
+                                              buyer.get("username"), "telegram")
                 except ValueError as e:
                     await _tg(token, "sendMessage", chat_id=cid, text=f"❌ {e}")
                     return
-            text = (f"💰 订单 {order.order_no}\n"
-                    f"金额：¥{order.amount}\n"
-                    f"请完成支付：{order.pay_url}\n\n"
-                    f"支付成功后账号密码会自动发送到这里。")
-            await _tg(token, "sendMessage", chat_id=cid, text=text,
-                      reply_markup={"inline_keyboard": [[
-                          {"text": "我已支付，查询状态",
-                           "callback_data": f"query:{order.order_no}"}]]})
+                await _send_invoice(token, cid, product, order.order_no)
         elif data.startswith("query:"):
             order_no = data.split(":", 1)[1]
-            from .models import Order
             async with SessionLocal() as s:
                 o = (await s.execute(
                     select(Order).where(Order.order_no == order_no))).scalar_one_or_none()
@@ -103,7 +143,7 @@ async def handle_update(token: str, upd: dict):
                 await _tg(token, "sendMessage", chat_id=cid, text="订单不存在")
             elif o.status == "delivered":
                 await _tg(token, "sendMessage", chat_id=cid,
-                          text=f"✅ 订单 {order_no} 已交付，账号已发至本对话（如未收到请联系客服）")
+                          text=f"✅ 订单 {order_no} 已交付，账号已发至本对话")
             else:
                 await _tg(token, "sendMessage", chat_id=cid,
                           text=f"⏳ 订单 {order_no} 状态：{o.status}，支付成功后自动开通")
@@ -129,14 +169,17 @@ async def run():
     if not token:
         log.warning("MARKETING_BOT_TOKEN 未配置，营销 bot 不启动")
         return
+    if not config.payment_provider_token and config.payment_currency.upper() != "XTR":
+        log.warning("PAYMENT_PROVIDER_TOKEN 未配置且非 Stars 支付，发票可能无法发送")
     offset = 0
-    log.info("🤖 营销 bot 启动")
+    log.info(f"🤖 营销 bot 启动（支付货币：{config.payment_currency}）")
     while True:
         try:
             async with httpx.AsyncClient(timeout=40) as c:
                 r = await c.get(_API.format(token=token, method="getUpdates"),
                                 params={"offset": offset, "timeout": 30,
-                                        "allowed_updates": ["message", "callback_query"]})
+                                        "allowed_updates": ["message", "callback_query",
+                                                            "pre_checkout_query"]})
                 data = r.json()
             if not data.get("ok"):
                 log.warning(f"getUpdates 失败: {data}")

@@ -105,6 +105,9 @@ class Config:
     # —— 营销 bot（独立，售卖控制台子账号）——
     marketing_bot_token: str = os.getenv("MARKETING_BOT_TOKEN", "")
     console_url: str = os.getenv("CONSOLE_URL", "https://wudie.work")
+    # Telegram 内置支付：BotFather → Payments → 选提供商获取 token（Stars 支付留空）
+    payment_provider_token: str = os.getenv("PAYMENT_PROVIDER_TOKEN", "")
+    payment_currency: str = os.getenv("PAYMENT_CURRENCY", "XTR")  # XTR=Stars, CNY/USD=法币
 
     # —— 验证码视觉识别 ——
     vision_api_key: str = os.getenv("VISION_API_KEY", "")

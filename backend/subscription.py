@@ -97,7 +97,7 @@ async def place_order(session, product_id: int, buyer_tg_id: int,
     product = await session.get(Product, product_id)
     if not product or not product.enabled:
         raise ValueError("商品不存在或已下架")
-    if pay_channel not in ("okpay", "kkpay"):
+    if pay_channel not in ("okpay", "kkpay", "telegram"):
         raise ValueError("不支持的支付通道")
     order = Order(
         order_no=_gen_order_no(),
@@ -113,6 +113,9 @@ async def place_order(session, product_id: int, buyer_tg_id: int,
     session.add(order)
     await session.commit()
     await session.refresh(order)
+    if pay_channel == "telegram":
+        # Telegram 内置支付：由 bot 直接发 invoice，无需外部下单
+        return order
     try:
         if pay_channel == "okpay":
             from core.pay import okpay as pay_mod

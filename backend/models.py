@@ -277,3 +277,6 @@ class Order(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Telegram 内置支付的 charge id（便于对账）
+    telegram_charge_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    provider_charge_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
