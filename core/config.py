@@ -99,6 +99,9 @@ class Config:
     # —— 跨账号红包共享：通信频道（用 notify bot 广播红包事件，记录可见）——
     broadcast_channel: int = int(os.getenv("BROADCAST_CHANNEL") or "0")
 
+    # —— 监控通知推送目标群（负数群 ID；0=私聊 notify_primary_id）——
+    monitor_chat_id: int = int(os.getenv("MONITOR_CHAT_ID") or "0")
+
     # —— 验证码视觉识别 ——
     vision_api_key: str = os.getenv("VISION_API_KEY", "")
     vision_base_url: str = os.getenv(
@@ -167,6 +170,7 @@ class RunConfig:
     notify_primary_id: int | None = None  # 首要通知账号（None=通知账号本人）
     monitor_bot_token: str = ""           # 监控通知机器人 token（空=复用 notify_bot_token）
     monitor_usernames: set[str] = None    # 监控通知名单（小写 username，命中即推送提醒）
+    monitor_chat_id: int = 0              # 监控通知目标群（负数群 ID；0=私聊 notify_primary_id）
     disabled_chat_ids: set[int] = None   # 关闭了秒包的 chat_id 集合（不在集合内=默认开启）
     monitor_enabled: bool = True         # 是否监控红包消息
     claim_enabled: bool = True           # 是否参与秒包领取

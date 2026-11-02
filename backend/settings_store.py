@@ -673,6 +673,7 @@ async def build_runconfig(session, account) -> RunConfig:
         notify_primary_id=parse_notify_primary_id(s),
         monitor_bot_token=config.monitor_bot_token,
         monitor_usernames=set(config.monitor_usernames),
+        monitor_chat_id=config.monitor_chat_id,
         chrome_path=config.chrome_path,
         modules={
             "direct": mods.get("direct", True),

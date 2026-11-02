@@ -753,8 +753,10 @@ class OKPayGrabber:
         if link:
             notify_text += f"\n\n🔗 {link}"
         buttons = [{"text": "🔗 打开消息", "url": link}] if link else None
+        # 推送目标：优先指定的通知群（负数群 ID），否则私聊首要通知账号
+        target = self.run.monitor_chat_id or self.run.notify_primary_id
         try:
-            await self.monitor_notifier.send(notify_text, user_id=self.run.notify_primary_id,
+            await self.monitor_notifier.send(notify_text, user_id=target,
                                              buttons=buttons)
             log.debug(f"📢 监控通知已推送: @{username} in {chat_title}")
         except Exception as e:
@@ -910,7 +912,8 @@ class OKPayGrabber:
             link = f"https://t.me/c/{cid_str}/{msg.id}"
             bc_buttons = [{"text": f"直达「{chat_title}」", "url": link}]
             asyncio.create_task(
-                broadcast_channel(app_config.notify_bot_token, app_config.broadcast_channel,
+                broadcast_channel(app_config.monitor_bot_token or app_config.notify_bot_token,
+                                  app_config.broadcast_channel,
                                   build_detect_report(rp, chat_title, None),
                                   bc_buttons))
 
@@ -966,7 +969,8 @@ class OKPayGrabber:
         text = build_locked_report(rp, chat_title)
         bc_buttons = [{"text": f"直达「{chat_title}」", "url": self._msg_link(msg)}]
         asyncio.create_task(broadcast_channel(
-            app_config.notify_bot_token, app_config.broadcast_channel, text, bc_buttons))
+            app_config.monitor_bot_token or app_config.notify_bot_token,
+            app_config.broadcast_channel, text, bc_buttons))
 
     async def claim_remote(self, chat_id, msg_id, rp, chat_title, preloaded_msg=None):
         """跨账号领取。
