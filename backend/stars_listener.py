@@ -1,12 +1,14 @@
 """Stars 到账监听器。
 
-用收款账号（config.stars_payee_user_id）的 Telegram 会话启动一个独立的
-telethon client，监听收到的 Stars 转账消息（MessageActionPaymentSentMe），
-匹配买家 pending 订单并自动交付。
+优先复用 runner 中收款账号已有的 telethon client（避免同 session 重复连接
+导致互相踢下线）；若收款账号未在 runner 中运行，则独立启动一个 client。
+监听收到的 Stars 转账消息（MessageActionPaymentSentMe），匹配买家 pending
+订单并自动交付。
 """
 import asyncio
 import logging
 import math
+import sqlite3
 
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
@@ -20,11 +22,11 @@ from backend.subscription import deliver_order
 
 log = logging.getLogger("stars_listener")
 
-_listener_client: TelegramClient | None = None
+_client: TelegramClient | None = None
+_reused = False  # 是否复用了 runner 的 client
 
 
 def _stars_for_product(p: Product) -> int:
-    """商品应收 Stars 数（与 marketing_bot._invoice_amount 一致）。"""
     if p.stars:
         return max(1, int(p.stars))
     usdt = p.price / config.cny_per_usdt
@@ -32,7 +34,6 @@ def _stars_for_product(p: Product) -> int:
 
 
 async def _notify_buyer(buyer_tg_id: int, user, raw_password: str, order: Order):
-    """用营销 bot 通知买家开通结果。"""
     if not config.marketing_bot_token:
         return
     from backend.marketing_bot import _tg
@@ -93,35 +94,64 @@ async def _handle_stars(event):
         log.info("订单交付成功 order=%s", matched.order_no)
 
 
+def _payee_account_id() -> int | None:
+    c = sqlite3.connect("hongbao.db")
+    row = c.execute(
+        "SELECT id FROM accounts WHERE user_id=?", (config.stars_payee_user_id,)
+    ).fetchone()
+    c.close()
+    return row[0] if row else None
+
+
 async def start_stars_listener():
-    global _listener_client
+    global _client, _reused
     if not config.stars_payee_user_id:
         log.info("未配置 STARS_PAYEE_USER_ID，跳过 Stars 监听")
         return
-    import sqlite3
-    c = sqlite3.connect("hongbao.db")
-    row = c.execute(
-        "SELECT session_string FROM accounts WHERE user_id=?",
-        (config.stars_payee_user_id,),
-    ).fetchone()
-    c.close()
-    if not row or not row[0]:
-        log.error("收款账号 %s 未登录，无法启动 Stars 监听", config.stars_payee_user_id)
+
+    acc_id = _payee_account_id()
+    if acc_id is None:
+        log.error("收款账号 %s 未登录", config.stars_payee_user_id)
         return
-    ss = decrypt_session(row[0])
-    _listener_client = TelegramClient(
-        StringSession(ss), config.api_id, config.api_hash
-    )
-    await _listener_client.connect()
-    me = await _listener_client.get_me()
-    log.info("⭐ Stars 监听器已启动: @%s (%s)", me.username, me.id)
-    _listener_client.add_event_handler(_handle_stars, events.NewMessage())
-    # 保持运行，不阻塞：client 已在 loop 中
-    # 不调用 run_until_disconnected，由 app 事件循环驱动
+
+    # 等待 runner 启动该账号（最多 60s），复用其 client
+    from backend.runner import runner
+    for _ in range(60):
+        g = runner.grabber(acc_id)
+        if g and getattr(g, "client", None) and g.client.is_connected():
+            _client = g.client
+            _reused = True
+            break
+        await asyncio.sleep(1)
+
+    if _client is None:
+        # 该账号未在 runner 中运行，独立启动 client
+        c = sqlite3.connect("hongbao.db")
+        row = c.execute(
+            "SELECT session_string FROM accounts WHERE id=?", (acc_id,)
+        ).fetchone()
+        c.close()
+        if not row or not row[0]:
+            log.error("收款账号 %s 无 session", config.stars_payee_user_id)
+            return
+        ss = decrypt_session(row[0])
+        _client = TelegramClient(StringSession(ss), config.api_id, config.api_hash)
+        await _client.connect()
+        _reused = False
+
+    _client.add_event_handler(_handle_stars, events.NewMessage())
+    me = await _client.get_me()
+    mode = "复用 runner client" if _reused else "独立 client"
+    log.info("⭐ Stars 监听器已启动: @%s (%s) [%s]", me.username, me.id, mode)
 
 
 async def stop_stars_listener():
-    global _listener_client
-    if _listener_client:
-        await _listener_client.disconnect()
-        _listener_client = None
+    global _client, _reused
+    if _client:
+        try:
+            _client.remove_event_handler(_handle_stars)
+        except Exception:
+            pass
+        if not _reused:
+            await _client.disconnect()
+        _client = None

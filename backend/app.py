@@ -107,12 +107,10 @@ async def lifespan(app: FastAPI):
         marketing_task = asyncio.create_task(run_marketing_bot(), name="marketing-bot")
         log.info("🤖 营销 bot 已启动")
 
-    # Stars 到账监听（个人间 Stars 转账收款）
-    stars_task = None
+    # Stars 到账监听（后台启动，等待 runner 中收款号 client 就绪后复用）
     try:
-        from .stars_listener import start_stars_listener, stop_stars_listener
-        await start_stars_listener()
-        log.info("⭐ Stars 到账监听已启动")
+        from .stars_listener import start_stars_listener
+        asyncio.create_task(start_stars_listener(), name="stars-listener")
     except Exception as e:
         log.warning("Stars 监听启动失败: %s", e)
 
