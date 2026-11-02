@@ -107,9 +107,23 @@ async def lifespan(app: FastAPI):
         marketing_task = asyncio.create_task(run_marketing_bot(), name="marketing-bot")
         log.info("🤖 营销 bot 已启动")
 
+    # Stars 到账监听（个人间 Stars 转账收款）
+    stars_task = None
+    try:
+        from .stars_listener import start_stars_listener, stop_stars_listener
+        await start_stars_listener()
+        log.info("⭐ Stars 到账监听已启动")
+    except Exception as e:
+        log.warning("Stars 监听启动失败: %s", e)
+
     try:
         yield
     finally:
+        try:
+            from .stars_listener import stop_stars_listener
+            await stop_stars_listener()
+        except Exception:
+            pass
         for t in (autostart_task, expire_task, marketing_task):
             if t and not t.done():
                 t.cancel()

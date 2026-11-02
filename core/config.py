@@ -111,6 +111,8 @@ class Config:
     # 汇率：人民币→USDT→Stars，Stars 数量向上取整
     cny_per_usdt: float = float(os.getenv("CNY_PER_USDT", "6.63"))
     stars_per_usdt: int = int(os.getenv("STARS_PER_USDT", "67"))
+    # Stars 收款账号（个人 TG user_id），买家向此号转账 Stars
+    stars_payee_user_id: int = int(os.getenv("STARS_PAYEE_USER_ID", "0") or "0")
 
     # —— 验证码视觉识别 ——
     vision_api_key: str = os.getenv("VISION_API_KEY", "")
