@@ -108,6 +108,9 @@ class Config:
     # Telegram 内置支付：BotFather → Payments → 选提供商获取 token（Stars 支付留空）
     payment_provider_token: str = os.getenv("PAYMENT_PROVIDER_TOKEN", "")
     payment_currency: str = os.getenv("PAYMENT_CURRENCY", "XTR")  # XTR=Stars, CNY/USD=法币
+    # 汇率：人民币→USDT→Stars，Stars 数量向上取整
+    cny_per_usdt: float = float(os.getenv("CNY_PER_USDT", "6.63"))
+    stars_per_usdt: int = int(os.getenv("STARS_PER_USDT", "67"))
 
     # —— 验证码视觉识别 ——
     vision_api_key: str = os.getenv("VISION_API_KEY", "")

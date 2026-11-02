@@ -32,9 +32,18 @@ async def _tg(token: str, method: str, **kwargs):
 
 
 def _invoice_amount(price: float) -> int:
-    """Telegram 发票金额：Stars 用整数，法币用最小单位（分）。"""
-    if config.payment_currency.upper() == "XTR":
-        return max(1, int(round(price)))
+    """Telegram 发票金额。
+
+    - XTR(Stars)：按汇率 ¥→USDT→Stars 换算，结果向上取整
+      stars = ceil(price / cny_per_usdt * stars_per_usdt)
+    - 法币：最小单位（分）
+    """
+    import math
+    cur = config.payment_currency.upper()
+    if cur == "XTR":
+        usdt = price / config.cny_per_usdt
+        stars = math.ceil(usdt * config.stars_per_usdt)
+        return max(1, stars)
     return int(round(price * 100))
 
 
