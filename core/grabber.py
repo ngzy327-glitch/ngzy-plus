@@ -728,6 +728,8 @@ class OKPayGrabber:
                 text = "[媒体消息]"
         text = text[:300]  # 截断防刷屏
         from datetime import datetime
+        from .notifier import message_link
+        link = message_link(chat_id, getattr(msg, "id", 0))
         ts = datetime.now().strftime("%H:%M:%S")
         notify_text = (
             f"🔔 监控通知\n"
@@ -737,8 +739,12 @@ class OKPayGrabber:
             f"━━━━━━━━━━\n"
             f"{text}"
         )
+        if link:
+            notify_text += f"\n\n🔗 {link}"
+        buttons = [{"text": "🔗 打开消息", "url": link}] if link else None
         try:
-            await self.monitor_notifier.send(notify_text, user_id=self.run.notify_primary_id)
+            await self.monitor_notifier.send(notify_text, user_id=self.run.notify_primary_id,
+                                             buttons=buttons)
             log.debug(f"📢 监控通知已推送: @{username} in {chat_title}")
         except Exception as e:
             log.debug(f"监控通知推送失败: {e}")
