@@ -132,8 +132,7 @@ def check_filters(rp, text: str, run) -> str | None:
             return f"币种 {currency} 在黑名单"
 
     # 3) 金额下限：按币种查规则，没有则用 '*' 兜底（未识别出金额 → 不拦）
-    #    有份数时按「单个红包」金额判定（总金额÷份数），否则按总金额；
-    #    币种未识别：低于所有已配置币种门槛才跳过（宁可多抢不误杀）。
+    #    只按红包「总金额」判定，不做单包平均；币种未识别时低于所有门槛才跳过。
     mins: dict = getattr(run, "filter_min_amounts", None) or {}
     if value is not None and mins:
         limit = mins.get(currency) if currency else None
@@ -142,13 +141,9 @@ def check_filters(rp, text: str, run) -> str | None:
         if limit is None:
             nums = [float(v) for v in mins.values() if isinstance(v, (int, float))]
             limit = min(nums) if nums else None
-        if limit is not None:
-            per = per_packet_amount(value, getattr(rp, "total_count", None))
-            actual = per if per is not None else value
-            if actual < float(limit):
-                unit = currency or ""
-                scope = "单个红包" if per is not None else "总金额"
-                return f"{scope} {actual:g}{unit} 低于下限 {float(limit):g}"
+        if limit is not None and value < float(limit):
+            unit = currency or ""
+            return f"总金额 {value:g}{unit} 低于下限 {float(limit):g}"
 
     # 4) 条件红包：含勾选类型的领取条件即跳过（premium/group/user/turnover/winloss）
     skip_conds: set = getattr(run, "filter_skip_conditions", None) or set()
