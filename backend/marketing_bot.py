@@ -38,7 +38,7 @@ _TERMS = (
 _SUPPORT = (
     "💬 <b>客服支持</b>\n\n"
     "使用中遇到问题请通过以下方式联系：\n"
-    "• 客服：@aaangzy\n"
+    "• 客服：@clvvvbl\n"
     "• 控制台：" + (config.console_url or "") + "\n"
     "• 支付问题请使用 /paysupport\n\n"
     "⚠️ 请注意：Telegram 官方客服或 @botsupport 无法处理通过本 bot 完成的购买，"
@@ -48,10 +48,10 @@ _SUPPORT = (
 _PAYSUPPORT = (
     "💰 <b>支付支持</b>\n\n"
     "如遇到支付相关问题（未到账、重复扣款、申请退款等）：\n\n"
-    "1. 请先确认订单状态，发送订单号给客服 @aaangzy。\n"
+    "1. 请先确认订单状态，发送订单号给客服 @clvvvbl。\n"
     "2. 退款申请需在购买后 7 天内提出，且账号未被封禁。\n"
     "3. 退款将原路退回至您的 Telegram Stars 余额。\n\n"
-    "联系客服：@aaangzy"
+    "联系客服：@clvvvbl"
 )
 
 # 机器人命令菜单（≡ 按钮中展示的所有功能）
