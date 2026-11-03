@@ -67,6 +67,7 @@ _MENU_COMMANDS = [
     {"command": "redpacket", "description": "🧧 发时长红包（管理员）"},
     {"command": "gifts", "description": "🎁 礼物列表（管理员）"},
     {"command": "gift", "description": "🎁 发送 Star Gift（管理员）"},
+    {"command": "recharge", "description": "💎 给 bot 充值 Stars（管理员）"},
 ]
 
 
@@ -535,6 +536,46 @@ async def _handle_gift(token: str, chat_id: int, from_id: int, text: str):
                        f"可能原因：bot Stars 余额不足、礼物ID错误、或用户未私聊过 bot")
 
 
+async def _handle_recharge(token: str, chat_id: int, from_id: int, text: str):
+    """管理员给 bot 充值 Stars：/recharge <数量>。
+
+    发送 Stars 发票，管理员支付后 Stars 进入 bot 余额，可用于发礼物。
+    不走订单/交付，纯充值。
+    """
+    if from_id != config.marketing_admin_id or config.marketing_admin_id == 0:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="❌ 无权操作，仅管理员可充值")
+        return
+    parts = text.strip().split()
+    if len(parts) < 2:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="用法：<code>/recharge Stars数量</code>\n"
+                       "例：<code>/recharge 100</code>  充值 100 Stars",
+                  parse_mode="HTML")
+        return
+    try:
+        stars = int(parts[1])
+    except ValueError:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="❌ 数量必须是整数")
+        return
+    if stars < 1:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="❌ 数量必须大于 0")
+        return
+    payload = f"recharge:{from_id}:{stars}:{int(time.time() * 1000)}"
+    await _tg(token, "sendInvoice",
+              chat_id=chat_id,
+              title="Bot Stars 充值",
+              description=f"充值 {stars} Stars 到 bot 余额，用于发送礼物",
+              payload=payload,
+              currency="XTR",
+              prices=[{"label": "Stars 充值", "amount": stars}],
+              need_name=False,
+              need_phone_number=False,
+              need_email=False)
+
+
 async def handle_update(token: str, upd: dict):
     # —— 结算支付成功 ——
     if "message" in upd:
@@ -553,6 +594,14 @@ async def handle_update(token: str, upd: dict):
                           text=f"🎁 感谢打赏 {stars} Stars！")
                 await send_admin_message(
                     f"🎁 <b>收到打赏</b>\n用户：{who}\n金额：{stars} Stars")
+                return
+            # 充值：直接确认到账，不走订单
+            if (order_no or "").startswith("recharge:"):
+                stars = sp.get("total_amount")
+                await _tg(token, "sendMessage", chat_id=chat_id,
+                          text=f"✅ 充值成功！已到账 {stars} Stars，可用于发送礼物")
+                await send_admin_message(
+                    f"💎 <b>Bot 充值</b>\n金额：{stars} Stars")
                 return
             async with SessionLocal() as s:
                 o = (await s.execute(
@@ -608,6 +657,8 @@ async def handle_update(token: str, upd: dict):
             await _handle_gifts(token, chat_id, msg["from"]["id"])
         elif text.startswith("/gift"):
             await _handle_gift(token, chat_id, msg["from"]["id"], text)
+        elif text.startswith("/recharge"):
+            await _handle_recharge(token, chat_id, msg["from"]["id"], text)
         return
 
     # —— 预结算校验（必须 10s 内响应）——
@@ -620,6 +671,9 @@ async def handle_update(token: str, upd: dict):
         if order_no.startswith("tip:"):
             if total_amount != _TIP_STARS:
                 ok, err = False, "打赏金额异常，请重新发起"
+        elif order_no.startswith("recharge:"):
+            # 充值：金额由管理员指定，直接放行
+            pass
         else:
             async with SessionLocal() as s:
                 o = (await s.execute(
