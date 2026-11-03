@@ -475,36 +475,39 @@ async def _claim_redpacket(token: str, cb: dict, packet_id: int):
               reply_markup=_packet_keyboard(packet))
 
 
+async def _get_available_gifts(token: str) -> list:
+    """获取可发送的礼物列表。"""
+    res = await _tg(token, "getAvailableGifts")
+    if not res.get("ok"):
+        return []
+    return res.get("result", {}).get("gifts", [])
+
+
 async def _handle_gifts(token: str, chat_id: int, from_id: int):
     """管理员查看可发送的 Star Gift 列表。"""
     if from_id != config.marketing_admin_id or config.marketing_admin_id == 0:
         await _tg(token, "sendMessage", chat_id=chat_id,
                   text="❌ 无权操作，仅管理员可查看")
         return
-    res = await _tg(token, "getAvailableGifts")
-    if not res.get("ok"):
-        await _tg(token, "sendMessage", chat_id=chat_id,
-                  text=f"❌ 获取礼物列表失败：{res.get('description')}")
-        return
-    gifts = res.get("result", {}).get("gifts", [])
+    gifts = await _get_available_gifts(token)
     if not gifts:
         await _tg(token, "sendMessage", chat_id=chat_id,
                   text="暂无可发送的礼物，或 bot 无 Stars 余额")
         return
     lines = ["🎁 <b>可发送的 Star Gift</b>\n"]
-    for g in gifts:
+    for i, g in enumerate(gifts, 1):
         gid = g.get("id", "")
         star = g.get("star_count", 0)
-        # 礼物名称可能在 sticker 里，取第一帧 emoji 或 title
         title = g.get("title") or g.get("sticker", {}).get("emoji", "🎁")
-        lines.append(f"• ID <code>{gid}</code>  {title}  {star} ⭐")
-    lines.append("\n用法：<code>/gift 用户ID 礼物ID [附言]</code>")
+        lines.append(f"{i}. {title}  {star} ⭐  （ID: <code>{gid}</code>）")
+    lines.append("\n用法：<code>/gift 用户ID 序号或礼物ID [附言]</code>")
+    lines.append("例：<code>/gift 7113024628 1</code>  发送第 1 个礼物")
     await _tg(token, "sendMessage", chat_id=chat_id,
               text="\n".join(lines), parse_mode="HTML")
 
 
 async def _handle_gift(token: str, chat_id: int, from_id: int, text: str):
-    """管理员发送 Star Gift 给指定用户：/gift <user_id> <gift_id> [附言]。"""
+    """管理员发送 Star Gift 给指定用户：/gift <user_id> <序号或礼物ID> [附言]。"""
     if from_id != config.marketing_admin_id or config.marketing_admin_id == 0:
         await _tg(token, "sendMessage", chat_id=chat_id,
                   text="❌ 无权操作，仅管理员可发送礼物")
@@ -512,29 +515,65 @@ async def _handle_gift(token: str, chat_id: int, from_id: int, text: str):
     parts = text.strip().split(maxsplit=3)
     if len(parts) < 3:
         await _tg(token, "sendMessage", chat_id=chat_id,
-                  text="用法：<code>/gift 用户ID 礼物ID [附言]</code>\n"
-                       "先用 <code>/gifts</code> 查看礼物 ID",
+                  text="用法：<code>/gift 用户ID 序号或礼物ID [附言]</code>\n"
+                       "先用 <code>/gifts</code> 查看礼物列表",
                   parse_mode="HTML")
         return
     try:
         user_id = int(parts[1])
-        gift_id = parts[2]
     except ValueError:
         await _tg(token, "sendMessage", chat_id=chat_id,
                   text="❌ 用户ID 必须是数字")
         return
+    gift_arg = parts[2]
+
+    # 解析礼物：如果是纯数字序号，从礼物列表中查找；否则当作礼物 ID
+    gift_id = gift_arg
+    gift_title = ""
+    gift_star = 0
+    if gift_arg.isdigit():
+        gifts = await _get_available_gifts(token)
+        idx = int(gift_arg)
+        if 1 <= idx <= len(gifts):
+            g = gifts[idx - 1]
+            gift_id = g.get("id", "")
+            gift_title = g.get("title") or g.get("sticker", {}).get("emoji", "🎁")
+            gift_star = g.get("star_count", 0)
+        else:
+            await _tg(token, "sendMessage", chat_id=chat_id,
+                      text=f"❌ 序号 {idx} 超出范围，共有 {len(gifts)} 个礼物")
+            return
+
+    # 先校验用户是否存在（能否私聊）
+    chat_res = await _tg(token, "getChat", chat_id=user_id)
+    if not chat_res.get("ok"):
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text=f"❌ 找不到用户 {user_id}：{chat_res.get('description')}\n"
+                       f"用户必须先私聊过 bot（点过 /start）")
+        return
+
     payload = {"user_id": user_id, "gift_id": gift_id}
     if len(parts) >= 4 and parts[3].strip():
         payload["text"] = parts[3].strip()
     res = await _tg(token, "sendStarGift", **payload)
     if res.get("ok"):
+        info = f"{gift_title} {gift_star}⭐" if gift_title else gift_id
         await _tg(token, "sendMessage", chat_id=chat_id,
-                  text=f"✅ 已向用户 {user_id} 发送礼物 {gift_id}")
+                  text=f"✅ 已向用户 {user_id} 发送礼物 {info}")
     else:
         desc = res.get("description", "未知错误")
+        hint = ""
+        d = desc.lower()
+        if "not found" in d or "gift" in d:
+            hint = "礼物 ID 无效，请用 /gifts 查看正确的序号或 ID"
+        elif "balance" in d or "insufficient" in d:
+            hint = "bot Stars 余额不足，请先 /recharge 充值"
+        elif "forbidden" in d or "chat" in d:
+            hint = "用户未私聊过 bot，请让用户先点 /start"
+        else:
+            hint = "请检查用户ID、礼物ID、或 bot 余额"
         await _tg(token, "sendMessage", chat_id=chat_id,
-                  text=f"❌ 发送失败：{desc}\n"
-                       f"可能原因：bot Stars 余额不足、礼物ID错误、或用户未私聊过 bot")
+                  text=f"❌ 发送失败：{desc}\n💡 {hint}")
 
 
 async def _handle_recharge(token: str, chat_id: int, from_id: int, text: str):
