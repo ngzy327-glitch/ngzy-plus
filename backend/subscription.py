@@ -156,7 +156,7 @@ async def deliver_order(session, order: Order) -> tuple[User | None, str]:
         session, order.buyer_tg_id, order.buyer_username, days)
     order.status = "delivered"
     order.web_user_id = u.id
-    order.delivered_at = datetime.now(timezone.utc)
+    order.delivered_at = datetime.utcnow()
     await session.commit()
     await _notify_buyer(u, raw_pw, is_new)
     return u, raw_pw
@@ -222,6 +222,26 @@ async def expire_scan() -> int:
         return len(rows)
 
 
+async def recover_paid_orders() -> int:
+    """恢复卡在 paid 状态但未 delivered 的订单（deliver_order 中途失败时）。
+    重试发货，返回恢复数量。
+    """
+    async with SessionLocal() as s:
+        rows = (await s.execute(
+            select(Order).where(Order.status == "paid")
+        )).scalars().all()
+        if not rows:
+            return 0
+        n = 0
+        for o in rows:
+            try:
+                await deliver_order(s, o)
+                n += 1
+            except Exception as e:
+                log.exception(f"恢复订单 {o.order_no} 失败: {e}")
+        return n
+
+
 def check_user_active(user: User) -> None:
     """登录/鉴权时校验子账号是否到期。管理员和永久账号不受限。"""
     if user.is_admin or not user.expires_at:
@@ -274,7 +294,7 @@ async def mock_pay(body: _MockPayIn, s=Depends(get_session)):
     if order.status in ("delivered",):
         raise HTTPException(400, "订单已交付")
     order.status = "paid"
-    order.paid_at = datetime.now(timezone.utc)
+    order.paid_at = datetime.utcnow()
     user, pw = await deliver_order(s, order)
     return {"ok": True, "username": user.username if user else None,
             "expires_at": user.expires_at.isoformat() if user and user.expires_at else None}
@@ -303,7 +323,7 @@ async def pay_webhook(channel: str, request: Request, s=Depends(get_session)):
     if order.status in ("paid", "delivered"):
         return {"ok": True, "msg": "已处理"}
     order.status = "paid"
-    order.paid_at = datetime.now(timezone.utc)
+    order.paid_at = datetime.utcnow()
     order.raw_callback = str(payload)[:2000]
     await deliver_order(s, order)
     return {"ok": True}

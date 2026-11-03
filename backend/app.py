@@ -24,7 +24,7 @@ from .routers import (accounts, blocklist, emoji, groups, join, modules, overvie
                       reclaim, records, settings, webapp_logs, thinkpacket)
 from .runner import runner
 from .settings_store import seed_defaults
-from .subscription import expire_scan, router as sub_router, seed_default_products
+from .subscription import expire_scan, recover_paid_orders, router as sub_router, seed_default_products
 
 logging.basicConfig(
     level=logging.INFO,
@@ -95,6 +95,9 @@ async def lifespan(app: FastAPI):
                 n = await expire_scan()
                 if n:
                     log.info(f"⏰ 到期销毁扫描：销毁 {n} 个子账号")
+                r = await recover_paid_orders()
+                if r:
+                    log.info(f"🔄 订单恢复：成功发货 {r} 个卡住的订单")
             except Exception as e:
                 log.exception(f"到期扫描异常: {e}")
             await asyncio.sleep(60)

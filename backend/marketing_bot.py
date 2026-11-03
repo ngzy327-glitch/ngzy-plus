@@ -95,7 +95,8 @@ async def _products_keyboard():
         return None
     kb = []
     for p in rows:
-        label = f"{p.name}  ¥{p.price}  ({p.days}天)"
+        stars = _invoice_amount(p)
+        label = f"{p.name}  {stars}⭐  ({p.days}天)"
         kb.append([{"text": label, "callback_data": f"buy:{p.id}"}])
     return {"inline_keyboard": kb}
 
@@ -183,8 +184,8 @@ async def handle_update(token: str, upd: dict):
                 if o.status == "delivered":
                     return  # 幂等：已交付不再重复开通
                 o.status = "paid"
-                from datetime import datetime, timezone
-                o.paid_at = datetime.now(timezone.utc)
+                from datetime import datetime
+                o.paid_at = datetime.utcnow()
                 o.telegram_charge_id = sp.get("telegram_payment_charge_id")
                 o.provider_charge_id = sp.get("provider_payment_charge_id")
                 await deliver_order(s, o)
