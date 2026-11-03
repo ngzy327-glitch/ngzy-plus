@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue"
-import { Delete, Plus, Refresh, Download, MagicStick } from "@element-plus/icons-vue"
+import { Delete, Plus, Refresh, Download } from "@element-plus/icons-vue"
 
 import { api } from "@/api"
 import PageHeader from "@/components/PageHeader.vue"
@@ -31,91 +31,6 @@ const submitting = ref(false)
 const setUrl = ref("")
 const setLoading = ref(false)
 const setEmojis = ref<SetEmoji[]>([])
-
-// AI 识别期望类型：自动 / 数字 / 字母（明确类型能显著提升识别准确率）
-const recognizeType = ref<"auto" | "digit" | "letter">("auto")
-const recognizing = ref(false)
-
-function wantDigitParam(): boolean | null {
-  if (recognizeType.value === "digit") return true
-  if (recognizeType.value === "letter") return false
-  return null
-}
-
-/** 分片识别：每片 30 个，单请求十秒级返回，避免移动端长请求被系统/浏览器中断。 */
-async function recognizeInChunks(docIds: string[], save: boolean) {
-  const out: Array<{ doc_id: string; character: string }> = []
-  for (let i = 0; i < docIds.length; i += 30) {
-    const res = await api.recognizeEmoji({
-      doc_ids: docIds.slice(i, i + 30),
-      want_digit: wantDigitParam(),
-      save,
-      concurrency: 8,
-    })
-    out.push(...res.items)
-  }
-  return out
-}
-
-/** AI 识别整包并直接入库（无需人工填字符）。 */
-async function aiRecognizeImport() {
-  if (!setUrl.value.trim()) {
-    ElMessage.warning("请先填写 emoji 包链接或名称")
-    return
-  }
-  recognizing.value = true
-  try {
-    // 先拉包（缩略图并发下载，几秒返回），再分片识别
-    if (!setEmojis.value.length) {
-      const data = await api.fetchEmojiSet(setUrl.value.trim())
-      setEmojis.value = data.map((d) => ({ ...d, character: d.alt || "" }))
-    }
-    const ids = setEmojis.value.map((e) => e.doc_id)
-    if (!ids.length) {
-      ElMessage.warning("该 emoji 包为空或未找到")
-      return
-    }
-    const items = await recognizeInChunks(ids, true)
-    if (!items.length) {
-      ElMessage.warning(`AI 未能识别出字符（共 ${ids.length} 个），请手动填写`)
-      return
-    }
-    ElMessage.success(
-      `AI 识别并入库 ${items.length}/${ids.length} 个` +
-        (items.length < ids.length ? "，未识别的可手动补" : "")
-    )
-    setEmojis.value = []
-    setUrl.value = ""
-    await load()
-  } catch (e) {
-    ElMessage.error("AI 识别失败：" + (e as Error).message)
-  } finally {
-    recognizing.value = false
-  }
-}
-
-/** AI 识别已拉取的列表，回填到输入框供人工核对后再导入。 */
-async function aiRecognizeFill() {
-  if (!setEmojis.value.length) {
-    ElMessage.warning("请先拉取 emoji 包")
-    return
-  }
-  recognizing.value = true
-  try {
-    const ids = setEmojis.value.map((e) => e.doc_id)
-    const items = await recognizeInChunks(ids, false)
-    const map = new Map(items.map((i) => [i.doc_id, i.character]))
-    setEmojis.value.forEach((e) => {
-      const ch = map.get(e.doc_id)
-      if (ch) e.character = ch
-    })
-    ElMessage.success(`AI 识别出 ${items.length}/${ids.length} 个，请核对后导入`)
-  } catch (e) {
-    ElMessage.error("AI 识别失败：" + (e as Error).message)
-  } finally {
-    recognizing.value = false
-  }
-}
 
 async function fetchSet() {
   if (!setUrl.value.trim()) {
@@ -244,7 +159,7 @@ onMounted(load)
         <div class="card-title">
           <el-icon><Download /></el-icon>
           <span>从 emoji 包导入（推荐）</span>
-          <span class="hint">粘贴 t.me/addemoji/XXX 链接，可用 AI 自动识别入库</span>
+          <span class="hint">粘贴 t.me/addemoji/XXX 链接，拉取所有 emoji 后填入对应字符</span>
         </div>
       </template>
 
@@ -255,27 +170,9 @@ onMounted(load)
           clearable
           @keyup.enter="fetchSet"
         />
-        <el-select v-model="recognizeType" class="type-select" title="AI 识别类型">
-          <el-option label="自动" value="auto" />
-          <el-option label="纯数字" value="digit" />
-          <el-option label="纯字母" value="letter" />
-        </el-select>
         <el-button type="primary" :icon="Download" :loading="setLoading" @click="fetchSet">
           拉取
         </el-button>
-        <el-button
-          type="success"
-          :icon="MagicStick"
-          :loading="recognizing"
-          @click="aiRecognizeImport"
-        >
-          AI 识别并入库
-        </el-button>
-      </div>
-
-      <div class="ai-hint">
-        「AI 识别并入库」直接识别整包并写入映射库，无需手动填字符；也可先「拉取」后点下方
-        「AI 识别填充」核对再导入。
       </div>
 
       <div v-if="setEmojis.length" class="set-grid">
@@ -303,9 +200,6 @@ onMounted(load)
       </div>
 
       <div v-if="setEmojis.length" class="actions">
-        <el-button :icon="MagicStick" :loading="recognizing" @click="aiRecognizeFill">
-          AI 识别填充
-        </el-button>
         <el-button type="primary" :icon="Plus" :loading="submitting" @click="submitSet">
           导入已填字符的 {{ setFilledCount }} 个
         </el-button>
@@ -424,19 +318,7 @@ onMounted(load)
 .set-input {
   display: flex;
   gap: 10px;
-  margin-bottom: 8px;
-  align-items: center;
-}
-
-.type-select {
-  width: 110px;
-  flex: 0 0 auto;
-}
-
-.ai-hint {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-  margin-bottom: 12px;
+  margin-bottom: 16px;
 }
 
 .set-grid {
@@ -454,7 +336,7 @@ onMounted(load)
   align-items: center;
   gap: 6px;
   padding: 12px 8px;
-  border: 2px solid #000;
+  border: 1px solid var(--app-border);
   border-radius: 10px;
   background: #fff;
 }
@@ -517,7 +399,7 @@ onMounted(load)
   text-align: center;
   font-size: 24px;
   font-weight: 800;
-  color: var(--memphis-red);
+  color: var(--memphis-orange);
 }
 
 .pair-preview {
@@ -544,14 +426,14 @@ onMounted(load)
   align-items: center;
   padding: 4px 10px;
   background: #fff;
-  border: 2px solid #000;
+  border: 1px solid var(--app-border);
   border-radius: 6px;
   font-size: 13px;
   font-weight: 500;
 }
 
 .pair-chip b {
-  color: var(--memphis-red);
+  color: var(--memphis-orange);
   font-weight: 700;
 }
 

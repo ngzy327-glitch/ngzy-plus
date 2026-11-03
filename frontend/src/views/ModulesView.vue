@@ -546,11 +546,11 @@ usePolling(loadStatus, 5000)
   justify-content: center;
   width: 36px;
   height: 36px;
-  border: 2px solid #000;
-  border-radius: 8px;
-  box-shadow: var(--chunky-shadow-sm);
+  border: 1px solid var(--app-border);
+  border-radius: 9px;
+  box-shadow: none;
   background: var(--memphis-yellow);
-  color: #1a1a1a;
+  color: #1d4ed8;
   flex-shrink: 0;
 }
 

@@ -62,7 +62,7 @@ export const router = createRouter({
         {
           path: "settings",
           name: "settings",
-          meta: { title: "系统配置" },
+          meta: { title: "系统配置", admin: true },
           component: () => import("@/views/SettingsView.vue"),
         },
         {

@@ -3,12 +3,9 @@ import { computed, onMounted, reactive, ref } from "vue"
 import { Delete, Plus } from "@element-plus/icons-vue"
 
 import { api } from "@/api"
-import { getUser } from "@/lib/auth"
 import type { BlockList, BlockType } from "@/types"
 import { BLOCK_TYPE_LABEL } from "@/types"
 import PageHeader from "@/components/PageHeader.vue"
-
-const isAdmin = getUser()?.is_admin ?? false
 
 const data = ref<BlockList | null>(null)
 const loading = ref(true)
@@ -142,9 +139,7 @@ onMounted(load)
   <div>
     <PageHeader
       title="屏蔽管理"
-      :desc="isAdmin
-        ? '全局策略：作用于管理员的账号；子账户首次启用时会复制一份作为初始策略，之后各自独立。命中屏蔽的红包来源会被直接忽略：不检测、不领取、不通知、不广播。'
-        : '我的屏蔽策略：只作用于你自己的账号，可自由增删，与管理员和其他子账户互不影响。命中屏蔽的红包来源会被直接忽略：不检测、不领取、不通知、不广播。'"
+      desc="命中屏蔽的红包来源会被直接忽略：不检测、不领取、不通知、不广播。保存后对运行中账号实时生效。"
     >
       <template #actions>
         <el-button type="primary" :icon="Plus" @click="openAdd">添加屏蔽</el-button>

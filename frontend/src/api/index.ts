@@ -12,7 +12,6 @@ import type {
   CaptchaStatus,
   FulilaiPoolStatus,
   ImportResult,
-  JoinJob,
   ModuleConfigField,
   ModuleToggle,
   MonitoredGroup,
@@ -72,14 +71,10 @@ export const api = {
       .then((r) => r.data),
   loginCode: (phone: string, code: string) =>
     http
-      .post<{
-        needs_password?: boolean
-        done?: boolean
-        account?: Account
-        code_expired?: boolean
-        resent?: boolean
-        retry_after?: number
-      }>("/accounts/login/code", { phone, code })
+      .post<{ needs_password?: boolean; done?: boolean; account?: Account }>(
+        "/accounts/login/code",
+        { phone, code }
+      )
       .then((r) => r.data),
   loginPassword: (phone: string, password: string) =>
     http
@@ -209,14 +204,6 @@ export const api = {
   removeGroup: (id: number) =>
     http.delete<{ ok: boolean }>(`/groups/${id}`).then((r) => r.data),
 
-  // —— 批量加群 ——
-  joinGroups: (payload: { account_ids: number[]; text: string; delay?: number }) =>
-    http
-      .post<{ job_id: string; total: number }>("/join/batch", payload)
-      .then((r) => r.data),
-  getJoinJob: (jobId: string) =>
-    http.get<JoinJob>(`/join/jobs/${jobId}`).then((r) => r.data),
-
   // —— 总览 ——
   getOverview: () => http.get<Overview>("/overview").then((r) => r.data),
 
@@ -275,20 +262,6 @@ export const api = {
     http.post<Array<{ doc_id: string; alt: string; thumb_b64: string }>>(
       "/emoji/set", { short_name }
     ).then((r) => r.data),
-  // AI 批量识别（save=true 直接写库；false 只返回结果供人工复核）
-  recognizeEmoji: (payload: {
-    doc_ids?: string[]
-    short_name?: string
-    want_digit?: boolean | null
-    save?: boolean
-    concurrency?: number
-  }) =>
-    http
-      .post<{ total: number; recognized: number; items: Array<{ doc_id: string; character: string }> }>(
-        "/emoji/recognize",
-        payload
-      )
-      .then((r) => r.data),
 }
 
 

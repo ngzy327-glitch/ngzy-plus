@@ -3,6 +3,7 @@ withDefaults(
   defineProps<{
     label: string
     value: string | number
+    total?: string | number
     tone?: "primary" | "success" | "warning" | "danger" | "info"
     sub?: string
   }>(),
@@ -12,103 +13,103 @@ withDefaults(
 
 <template>
   <div class="stat-card">
-    <div class="sc-icon" :class="`sc-icon--${tone}`">
-      <slot name="icon" />
+    <div class="sc-top">
+      <span class="sc-icon" :class="`sc-icon--${tone}`">
+        <slot name="icon" />
+      </span>
+      <span class="sc-label">{{ label }}</span>
     </div>
-    <div class="sc-body">
-      <div class="sc-value tnum">{{ value }}</div>
-      <div class="sc-label">
-        {{ label }}
-        <span v-if="sub" class="sc-sub">{{ sub }}</span>
-      </div>
+    <div class="sc-value">
+      <span class="tnum">{{ value }}</span>
+      <span v-if="total !== undefined" class="sc-total tnum">/{{ total }}</span>
     </div>
+    <div v-if="sub" class="sc-sub">{{ sub }}</div>
   </div>
 </template>
 
 <style scoped>
 .stat-card {
+  padding: 18px 20px;
+  background: #fff;
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+  box-shadow: var(--app-shadow);
+}
+
+.sc-top {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 18px 20px;
-  background: var(--el-bg-color);
-  border: 2px solid #000;
-  border-radius: var(--app-radius);
-  box-shadow: var(--chunky-shadow);
+  gap: 10px;
 }
 
 .sc-icon {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 46px;
-  height: 46px;
-  border: 2px solid #000;
-  border-radius: 8px;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
   flex-shrink: 0;
-  font-size: 22px;
-  box-shadow: var(--chunky-shadow-sm);
+  font-size: 18px;
 }
 
 .sc-icon--primary {
-  background: var(--memphis-red);
-  color: #fff;
+  background: #eff4fe;
+  color: #2563eb;
 }
 .sc-icon--success {
-  background: var(--memphis-mint);
-  color: #14532d;
+  background: #ecfdf5;
+  color: #16a34a;
 }
 .sc-icon--warning {
-  background: var(--memphis-yellow);
-  color: #713f12;
+  background: #fffbeb;
+  color: #d97706;
 }
 .sc-icon--danger {
-  background: var(--memphis-pink);
-  color: #881337;
+  background: #fef2f2;
+  color: #ef4444;
 }
 .sc-icon--info {
-  background: var(--memphis-blue);
-  color: #0c4a6e;
-}
-
-.sc-body {
-  min-width: 0;
-}
-
-.sc-value {
-  font-size: 24px;
-  font-weight: 700;
-  line-height: 1.1;
-  letter-spacing: -0.01em;
+  background: #f1f5f9;
+  color: #64748b;
 }
 
 .sc-label {
-  margin-top: 3px;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 13.5px;
   color: var(--el-text-color-secondary);
 }
 
+.sc-value {
+  margin-top: 14px;
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--el-text-color-primary);
+}
+
+.sc-total {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--el-text-color-placeholder);
+}
+
 .sc-sub {
-  margin-left: 6px;
+  margin-top: 8px;
+  font-size: 12.5px;
   color: var(--el-text-color-placeholder);
 }
 
 @media (max-width: 768px) {
   .stat-card {
-    padding: 12px 14px;
-    gap: 10px;
-  }
-  .sc-icon {
-    width: 38px;
-    height: 38px;
-    font-size: 18px;
+    padding: 14px 16px;
   }
   .sc-value {
-    font-size: 19px;
-  }
-  .sc-label {
-    font-size: 12px;
+    margin-top: 10px;
+    font-size: 22px;
   }
 }
 </style>

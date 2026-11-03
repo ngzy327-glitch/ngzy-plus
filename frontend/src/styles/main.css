@@ -1,5 +1,5 @@
 :root {
-  --app-gap: 16px;
+  --app-gap: 18px;
 }
 
 * {
@@ -44,12 +44,12 @@ a {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(0, 0, 0, 0.25);
+  background: #cbd5e1;
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 0, 0, 0.45);
+  background: #94a3b8;
 }
 
 ::-webkit-scrollbar-track {

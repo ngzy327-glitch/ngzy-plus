@@ -281,15 +281,15 @@ onMounted(load)
   justify-content: center;
   width: 44px;
   height: 44px;
-  border: 2px solid #000;
+  border: 1px solid var(--app-border);
   border-radius: 10px;
-  box-shadow: var(--chunky-shadow-sm);
+  box-shadow: none;
   flex-shrink: 0;
 }
 
 .stat-icon--total {
   background: var(--el-color-primary-light-8);
-  color: #9a3412;
+  color: #1d4ed8;
 }
 
 .stat-icon--ok {
@@ -304,7 +304,7 @@ onMounted(load)
 
 .stat-icon--rate {
   background: var(--memphis-yellow);
-  color: #713f12;
+  color: #1d4ed8;
 }
 
 .stat-value {

@@ -21,9 +21,8 @@ defineProps<{
 }
 
 .dot {
-  width: 9px;
-  height: 9px;
-  border: 1.5px solid #000;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   flex-shrink: 0;
 }
@@ -45,7 +44,6 @@ defineProps<{
 }
 
 .dot--pulse {
-  box-shadow: 0 0 0 0 currentColor;
   animation: dot-pulse 1.8s infinite;
 }
 
@@ -55,13 +53,13 @@ defineProps<{
 
 @keyframes dot-pulse {
   0% {
-    box-shadow: 0 0 0 0 rgba(103, 194, 58, 0.5);
+    box-shadow: 0 0 0 0 rgba(22, 163, 74, 0.45);
   }
   70% {
-    box-shadow: 0 0 0 6px rgba(103, 194, 58, 0);
+    box-shadow: 0 0 0 6px rgba(22, 163, 74, 0);
   }
   100% {
-    box-shadow: 0 0 0 0 rgba(103, 194, 58, 0);
+    box-shadow: 0 0 0 0 rgba(22, 163, 74, 0);
   }
 }
 

@@ -11,6 +11,7 @@ import {
   Grid,
   Monitor,
   Odometer,
+  Present,
   Setting,
   SwitchButton,
   User,
@@ -55,6 +56,7 @@ onMounted(() => {
 onUnmounted(() => window.removeEventListener("resize", syncViewport))
 
 const me: WebUser | null = getUser()
+const avatarText = computed(() => (me?.username || "?").charAt(0).toUpperCase())
 
 const NAV = [
   { index: "/dashboard", label: "总览", icon: Odometer, adminOnly: false },
@@ -65,7 +67,7 @@ const NAV = [
   { index: "/records", label: "秒包记录", icon: DataLine, adminOnly: false },
   { index: "/webapp-logs", label: "WebApp 日志", icon: Monitor, adminOnly: false },
   { index: "/users", label: "用户管理", icon: UserFilled, adminOnly: true },
-  { index: "/settings", label: "系统配置", icon: Setting, adminOnly: false },
+  { index: "/settings", label: "系统配置", icon: Setting, adminOnly: true },
   { index: "/thinkpacket", label: "思考红包", icon: ChatDotRound, adminOnly: true },
   { index: "/emoji-lib", label: "Emoji 映射库", icon: Collection, adminOnly: true },
 ]
@@ -103,17 +105,15 @@ usePolling(loadStatus, 10000)
   <el-container class="layout">
     <div v-if="isMobile && drawerOpen" class="mask" @click="drawerOpen = false" />
     <el-aside
-      :width="collapsed ? '72px' : '224px'"
+      :width="collapsed ? '76px' : '224px'"
       class="aside"
       :class="{ 'aside--mobile': isMobile, 'aside--drawer-open': drawerOpen }"
     >
       <div class="brand">
-        <div class="brand-logo chunky-shadow-sm">
-          <img class="brand-img" src="/logo.png" alt="浅秋科技3.0" />
-        </div>
+        <div class="brand-logo">浅</div>
         <div v-if="!collapsed" class="brand-text">
           <span class="brand-name">浅秋科技3.0</span>
-          <span class="brand-sub">红包系统</span>
+          <span class="brand-sub">红包秒包控制台</span>
         </div>
       </div>
 
@@ -122,6 +122,9 @@ usePolling(loadStatus, 10000)
         :collapse="collapsed"
         :collapse-transition="false"
         class="menu"
+        background-color="transparent"
+        text-color="#94a3b8"
+        active-text-color="#ffffff"
         @select="onSelect"
       >
         <el-menu-item v-for="item in visibleNav" :key="item.index" :index="item.index">
@@ -131,7 +134,7 @@ usePolling(loadStatus, 10000)
       </el-menu>
 
       <div v-if="!collapsed" class="aside-footer">
-        <span class="version-pill">v1.0.0</span>
+        <span class="version-text">当前版本 v1.0.0</span>
       </div>
     </el-aside>
 
@@ -143,32 +146,32 @@ usePolling(loadStatus, 10000)
             <Fold v-else />
           </el-icon>
         </el-button>
-        <el-divider direction="vertical" />
         <span class="header-title">{{ title }}</span>
 
         <div class="header-right">
           <div class="header-status" v-if="ov">
             <span class="hs-pill">
               <span class="hs-dot hs-dot--running" />
-              运行 <b class="tnum">{{ ov.accounts.running }}</b
-              >/<span class="tnum">{{ ov.accounts.total }}</span>
+              运行 <b class="tnum">{{ ov.accounts.running }}</b>
+              <span class="hs-muted">/{{ ov.accounts.total }}</span>
             </span>
             <span class="hs-pill">
+              <span class="hs-dot hs-dot--primary" />
               今日成功 <b class="tnum">{{ ov.today.success }}</b>
               <span class="hs-muted">/{{ ov.today.total }}</span>
             </span>
             <span class="hs-pill">
-              福利来池
-              <b class="tnum">{{ ov.pool.available }}</b
-              ><span class="hs-muted">/{{ ov.pool.pool_size }}</span>
+              <span class="hs-dot hs-dot--muted" />
+              福利来池 <b class="tnum">{{ ov.pool.available }}</b>
+              <span class="hs-muted">/{{ ov.pool.pool_size }}</span>
             </span>
           </div>
 
           <el-dropdown trigger="click" @command="(c: string) => c === 'logout' && logout()">
             <span class="user-chip">
-              <el-icon :size="16"><UserFilled /></el-icon>
+              <span class="user-avatar">{{ avatarText }}</span>
               <span class="user-name">{{ me?.username }}</span>
-              <el-tag v-if="me?.is_admin" size="small" type="danger" effect="plain">
+              <el-tag v-if="me?.is_admin" size="small" type="success" effect="light">
                 管理员
               </el-tag>
             </span>
@@ -204,8 +207,7 @@ usePolling(loadStatus, 10000)
 .aside {
   display: flex;
   flex-direction: column;
-  border-right: 3px solid #000;
-  background: var(--el-bg-color);
+  background: var(--app-sidebar);
   transition: width 0.2s;
   overflow: hidden;
   flex-shrink: 0;
@@ -218,6 +220,7 @@ usePolling(loadStatus, 10000)
   left: 0;
   z-index: 1001;
   height: 100vh;
+  width: 224px !important;
   transform: translateX(-100%);
   transition: transform 0.25s ease;
 }
@@ -229,17 +232,16 @@ usePolling(loadStatus, 10000)
 .mask {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.45);
+  background: rgba(15, 23, 42, 0.45);
   z-index: 1000;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 64px;
+  gap: 11px;
+  height: 68px;
   padding: 0 16px;
-  border-bottom: 2px solid #000;
   flex-shrink: 0;
 }
 
@@ -247,76 +249,85 @@ usePolling(loadStatus, 10000)
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  border: 2px solid #000;
-  background: var(--memphis-red);
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
   color: #fff;
+  font-size: 19px;
+  font-weight: 700;
   flex-shrink: 0;
-  overflow: hidden;
-}
-
-.brand-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35);
 }
 
 .brand-text {
   display: flex;
   flex-direction: column;
-  line-height: 1.2;
+  line-height: 1.25;
   white-space: nowrap;
 }
 
 .brand-name {
-  font-weight: 700;
+  font-weight: 600;
   font-size: 15px;
+  color: #f8fafc;
   letter-spacing: -0.01em;
 }
 
 .brand-sub {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--el-text-color-secondary);
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: #64748b;
 }
 
 .menu {
   flex: 1;
   border-right: none;
-  padding: 10px 12px;
-  --el-menu-item-height: 44px;
+  padding: 6px 12px;
+  overflow-y: auto;
+  --el-menu-item-height: 42px;
+  --el-menu-bg-color: transparent;
+  --el-menu-hover-bg-color: rgba(255, 255, 255, 0.06);
 }
 
 /* 胶囊式导航项 */
 .menu :deep(.el-menu-item) {
   border-radius: 8px;
-  margin-bottom: 6px;
-  font-weight: 600;
-  border: 2px solid transparent;
+  margin-bottom: 4px;
+  font-size: 13.5px;
+  font-weight: 500;
   transition:
-    background-color 0.12s,
-    border-color 0.12s,
-    box-shadow 0.12s;
+    background-color 0.15s,
+    color 0.15s;
+}
+
+.menu :deep(.el-menu-item .el-icon) {
+  font-size: 17px;
+  color: #64748b;
+  transition: color 0.15s;
 }
 
 .menu :deep(.el-menu-item:hover) {
-  background: var(--memphis-yellow);
-  border-color: #000;
+  background: rgba(255, 255, 255, 0.06);
+  color: #e2e8f0;
+}
+
+.menu :deep(.el-menu-item:hover .el-icon) {
+  color: #cbd5e1;
 }
 
 .menu :deep(.el-menu-item.is-active) {
-  background: var(--memphis-red);
+  background: var(--app-primary);
   color: #fff;
-  border-color: #000;
-  box-shadow: var(--chunky-shadow);
-  font-weight: 700;
+  font-weight: 600;
+}
+
+.menu :deep(.el-menu-item.is-active .el-icon) {
+  color: #fff;
 }
 
 .menu.el-menu--collapse {
-  padding: 10px 8px;
+  padding: 6px 8px;
 }
 
 .menu.el-menu--collapse :deep(.el-menu-item) {
@@ -324,73 +335,129 @@ usePolling(loadStatus, 10000)
 }
 
 .aside-footer {
-  padding: 14px 16px;
-  border-top: 2px solid #000;
+  padding: 14px 18px 18px;
+  flex-shrink: 0;
 }
 
-.version-pill {
-  display: inline-block;
-  padding: 2px 12px;
-  font-size: 11px;
-  font-weight: 700;
-  background: var(--memphis-yellow);
-  border: 2px solid #000;
-  border-radius: 6px;
-  box-shadow: var(--chunky-shadow-sm);
-  transform: rotate(-2deg);
+.version-text {
+  font-size: 11.5px;
+  color: #475569;
 }
 
 .header {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   height: 64px;
-  border-bottom: 3px solid #000;
-  background: var(--el-bg-color);
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--app-border);
+  background: #fff;
   flex-shrink: 0;
 }
 
 .collapse-btn {
-  padding: 6px;
+  padding: 7px;
+  color: var(--el-text-color-secondary);
+}
+
+.collapse-btn:hover {
+  color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
 }
 
 .header-title {
-  font-size: 16px;
-  font-weight: 700;
+  font-size: 15px;
+  font-weight: 600;
   letter-spacing: -0.01em;
+  color: var(--el-text-color-primary);
 }
 
 .header-right {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
   margin-left: auto;
+  padding-right: 8px;
 }
 
 .header-status {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+}
+
+/* 顶栏状态胶囊：浅灰底 + 细边框，数字深色 */
+.hs-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 999px;
   font-size: 12.5px;
+  color: var(--el-text-color-secondary);
+  background: #f8fafc;
+  white-space: nowrap;
+}
+
+.hs-pill b {
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.hs-muted {
+  color: var(--el-text-color-placeholder);
+}
+
+.hs-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 2px;
+  flex-shrink: 0;
+}
+
+.hs-dot--running {
+  background: var(--el-color-success);
+}
+
+.hs-dot--primary {
+  background: var(--el-color-primary);
+}
+
+.hs-dot--muted {
+  background: #cbd5e1;
 }
 
 .user-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border: 2px solid #000;
-  border-radius: 999px;
-  background: var(--memphis-yellow);
-  font-weight: 600;
+  gap: 8px;
+  padding: 4px 12px 4px 4px;
+  border: 1px solid var(--app-border);
+  border-radius: 10px;
+  background: #f8fafc;
   font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
-  box-shadow: var(--chunky-shadow-sm);
-  transition: transform 0.1s;
+  transition: background-color 0.15s;
 }
 
 .user-chip:hover {
-  transform: translateY(-1px);
+  background: #f1f5f9;
+}
+
+.user-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .user-name {
@@ -398,44 +465,11 @@ usePolling(loadStatus, 10000)
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* 顶栏状态胶囊：统一白底（信息分类不靠色相，状态点才用色） */
-.hs-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 12px;
-  border: 2px solid #000;
-  border-radius: 999px;
-  font-weight: 600;
-  background: #fff;
-  box-shadow: var(--chunky-shadow-sm);
-  white-space: nowrap;
-}
-
-.hs-pill b {
-  font-weight: 700;
-}
-
-.hs-muted {
-  color: rgba(0, 0, 0, 0.45);
-}
-
-.hs-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  border: 1.5px solid #000;
-  margin-right: 2px;
-}
-
-.hs-dot--running {
-  background: var(--el-color-success);
+  color: var(--el-text-color-primary);
 }
 
 .main {
-  background: var(--el-bg-color-page);
+  background: var(--app-page);
   padding: 24px;
   overflow-x: hidden;
 }
@@ -445,10 +479,16 @@ usePolling(loadStatus, 10000)
   margin: 0 auto;
 }
 
+@media (max-width: 1100px) {
+  .hs-pill:nth-child(3) {
+    display: none;
+  }
+}
+
 @media (max-width: 768px) {
   .header {
     height: 56px;
-    padding: 0 8px;
+    padding: 0 6px;
   }
   .header-status {
     display: none;
@@ -457,10 +497,10 @@ usePolling(loadStatus, 10000)
     display: none;
   }
   .main {
-    padding: 12px;
+    padding: 14px;
   }
   .header-title {
-    font-size: 15px;
+    font-size: 14px;
   }
 }
 </style>
