@@ -555,7 +555,7 @@ async def _handle_gift(token: str, chat_id: int, from_id: int, text: str):
     payload = {"user_id": user_id, "gift_id": gift_id}
     if len(parts) >= 4 and parts[3].strip():
         payload["text"] = parts[3].strip()
-    res = await _tg(token, "sendStarGift", **payload)
+    res = await _tg(token, "sendGift", **payload)
     if res.get("ok"):
         info = f"{gift_title} {gift_star}⭐" if gift_title else gift_id
         await _tg(token, "sendMessage", chat_id=chat_id,
