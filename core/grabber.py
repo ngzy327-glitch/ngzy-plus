@@ -1597,17 +1597,6 @@ class OKPayGrabber:
             return True
         return False
 
-    async def _notify_admin_copy(self, text: str, buttons: list[dict] | None):
-        """子账户领取成功后，额外汇总一份给管理员（全局首要通知账号）。"""
-        admin = getattr(self.run, "notify_admin_id", None)
-        target = self.run.notify_primary_id or getattr(self.notifier, "user_id", None)
-        if not admin or admin == target:
-            return
-        try:
-            await self.notifier.send(text, user_id=admin, buttons=buttons or None)
-        except Exception as e:
-            log.debug(f"管理员汇总通知失败: {e}")
-
     def _notify_text(self, report: str) -> str:
         """通知正文顶部标注来源账号（统一通知到首要账号后，用于区分是哪个号领的）。"""
         me = getattr(self, "me", None)
@@ -1679,8 +1668,6 @@ class OKPayGrabber:
                 elif not await self.notifier.send(push_report, user_id=self.run.notify_primary_id,
                                                   buttons=push_buttons or None):
                     log.debug("通知未发出")
-                else:
-                    await self._notify_admin_copy(push_report, push_buttons)
         else:
             log.debug("跳过通知：领取失败")
 
@@ -1754,7 +1741,5 @@ class OKPayGrabber:
                 elif not await self.notifier.send(push_report, user_id=self.run.notify_primary_id,
                                                   buttons=push_buttons or None):
                     log.debug("通知未发出")
-                else:
-                    await self._notify_admin_copy(push_report, push_buttons)
         else:
             log.debug("跳过通知：领取失败")

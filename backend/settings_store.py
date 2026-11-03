@@ -678,7 +678,6 @@ async def build_runconfig(session, account) -> RunConfig:
         max_attempts=max_att,
         notify_bot_token=s.get("notify_bot_token", ""),
         notify_primary_id=parse_notify_primary_id(s),
-        notify_admin_id=parse_notify_primary_id(global_s),
         monitor_bot_token=config.monitor_bot_token,
         monitor_usernames=set(config.monitor_usernames),
         monitor_chat_id=config.monitor_chat_id,
