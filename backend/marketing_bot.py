@@ -68,6 +68,7 @@ _MENU_COMMANDS = [
     {"command": "gifts", "description": "🎁 礼物列表（管理员）"},
     {"command": "gift", "description": "🎁 发送 Star Gift（管理员）"},
     {"command": "recharge", "description": "💎 给 bot 充值 Stars（管理员）"},
+    {"command": "balance", "description": "💎 查看 bot Stars 余额（管理员）"},
 ]
 
 
@@ -576,6 +577,61 @@ async def _handle_recharge(token: str, chat_id: int, from_id: int, text: str):
               need_email=False)
 
 
+async def _handle_balance(token: str, chat_id: int, from_id: int):
+    """管理员查看 bot 的 Stars 余额。
+
+    分页拉取全部 Star 交易流水，收入减支出即为当前余额。
+    """
+    if from_id != config.marketing_admin_id or config.marketing_admin_id == 0:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="❌ 无权操作，仅管理员可查看余额")
+        return
+    incoming = 0
+    outgoing = 0
+    recent = []
+    offset = 0
+    limit = 100
+    while True:
+        res = await _tg(token, "getStarTransactions", offset=offset, limit=limit)
+        if not res.get("ok"):
+            await _tg(token, "sendMessage", chat_id=chat_id,
+                      text=f"❌ 获取流水失败：{res.get('description')}")
+            return
+        txns = res.get("result", {}).get("transactions", [])
+        if not txns:
+            break
+        for t in txns:
+            amt = t.get("amount", 0)
+            if t.get("source"):
+                incoming += amt
+                tag = "收入"
+            elif t.get("receiver"):
+                outgoing += amt
+                tag = "支出"
+            else:
+                continue
+            if len(recent) < 10:
+                from datetime import datetime, timezone
+                dt = datetime.fromtimestamp(t.get("date", 0), tz=timezone.utc)
+                recent.append(f"  {dt.strftime('%m-%d %H:%M')}  {tag}  {amt} ⭐")
+        if len(txns) < limit:
+            break
+        offset += limit
+    balance = incoming - outgoing
+    lines = [
+        f"💎 <b>Bot Stars 余额</b>\n",
+        f"当前余额：<b>{balance}</b> ⭐",
+        f"累计收入：{incoming} ⭐",
+        f"累计支出：{outgoing} ⭐",
+    ]
+    if recent:
+        lines.append("\n<b>最近流水</b>")
+        lines.extend(recent)
+    lines.append("\n充值：<code>/recharge 数量</code>")
+    await _tg(token, "sendMessage", chat_id=chat_id,
+              text="\n".join(lines), parse_mode="HTML")
+
+
 async def handle_update(token: str, upd: dict):
     # —— 结算支付成功 ——
     if "message" in upd:
@@ -659,6 +715,8 @@ async def handle_update(token: str, upd: dict):
             await _handle_gift(token, chat_id, msg["from"]["id"], text)
         elif text.startswith("/recharge"):
             await _handle_recharge(token, chat_id, msg["from"]["id"], text)
+        elif text.startswith("/balance"):
+            await _handle_balance(token, chat_id, msg["from"]["id"])
         return
 
     # —— 预结算校验（必须 10s 内响应）——
