@@ -62,6 +62,7 @@ _MENU_COMMANDS = [
     {"command": "support", "description": "💬 客服支持"},
     {"command": "paysupport", "description": "💰 支付支持 / 退款"},
     {"command": "refund", "description": "↩️ 管理员退款"},
+    {"command": "orders", "description": "📋 近期订单（管理员）"},
 ]
 
 
@@ -189,7 +190,8 @@ async def _handle_refund(token: str, chat_id: int, from_id: int, text: str):
     parts = text.strip().split(maxsplit=1)
     if len(parts) < 2:
         await _tg(token, "sendMessage", chat_id=chat_id,
-                  text="用法：/refund <订单号>")
+                  text="用法：<code>/refund 订单号</code>\n先用 <code>/orders</code> 查看近期订单号",
+                  parse_mode="HTML")
         return
     order_no = parts[1].strip()
     async with SessionLocal() as s:
@@ -223,6 +225,44 @@ async def _handle_refund(token: str, chat_id: int, from_id: int, text: str):
             pass
         await _tg(token, "sendMessage", chat_id=chat_id,
                   text=f"✅ 订单 {order_no} 退款成功，已通知买家 {o.buyer_tg_id}")
+
+
+async def _handle_orders(token: str, chat_id: int, from_id: int, text: str):
+    """管理员查看近期订单：/orders [数量]，默认 10 条，最多 50 条。"""
+    if from_id != config.marketing_admin_id or config.marketing_admin_id == 0:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="❌ 无权操作，仅管理员可查看订单")
+        return
+    parts = text.strip().split()
+    limit = 10
+    if len(parts) >= 2:
+        try:
+            limit = max(1, min(50, int(parts[1])))
+        except ValueError:
+            limit = 10
+    async with SessionLocal() as s:
+        rows = (await s.execute(
+            select(Order).order_by(Order.id.desc()).limit(limit)
+        )).scalars().all()
+    if not rows:
+        await _tg(token, "sendMessage", chat_id=chat_id, text="暂无订单")
+        return
+    status_label = {"pending": "待支付", "paid": "已支付",
+                    "delivered": "已交付", "expired": "已过期",
+                    "failed": "失败", "refunded": "已退款"}
+    lines = [f"📋 <b>近期订单</b>（最近 {len(rows)} 条）\n"]
+    for o in rows:
+        paid = o.paid_at.strftime("%m-%d %H:%M") if o.paid_at else "--"
+        who = f"@{o.buyer_username}" if o.buyer_username else str(o.buyer_tg_id)
+        st = status_label.get(o.status, o.status)
+        lines.append(
+            f"🔢 <code>{o.order_no}</code>\n"
+            f"   {o.product_name or '-'} × {o.days}天  ¥{o.amount:.2f}\n"
+            f"   买家 {who}  状态 <b>{st}</b>  付款 {paid}\n"
+        )
+    lines.append("\n💡 复制订单号后用 <code>/refund 订单号</code> 退款")
+    await _tg(token, "sendMessage", chat_id=chat_id,
+              text="\n".join(lines), parse_mode="HTML")
 
 
 async def handle_update(token: str, upd: dict):
@@ -288,6 +328,8 @@ async def handle_update(token: str, upd: dict):
                       parse_mode="HTML", disable_web_page_preview=True)
         elif text.startswith("/refund"):
             await _handle_refund(token, chat_id, msg["from"]["id"], text)
+        elif text.startswith("/orders"):
+            await _handle_orders(token, chat_id, msg["from"]["id"], text)
         return
 
     # —— 预结算校验（必须 10s 内响应）——
