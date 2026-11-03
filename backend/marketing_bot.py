@@ -95,8 +95,7 @@ async def _products_keyboard():
         return None
     kb = []
     for p in rows:
-        stars = _invoice_amount(p)
-        label = f"{p.name}  {stars}⭐  ({p.days}天)"
+        label = f"{p.name}  ¥{p.price:g}  ({p.days}天)"
         kb.append([{"text": label, "callback_data": f"buy:{p.id}"}])
     return {"inline_keyboard": kb}
 
