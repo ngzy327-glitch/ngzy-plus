@@ -65,6 +65,8 @@ _MENU_COMMANDS = [
     {"command": "orders", "description": "📋 近期订单（管理员）"},
     {"command": "broadcast", "description": "📢 群发公告（管理员）"},
     {"command": "redpacket", "description": "🧧 发时长红包（管理员）"},
+    {"command": "gifts", "description": "🎁 礼物列表（管理员）"},
+    {"command": "gift", "description": "🎁 发送 Star Gift（管理员）"},
 ]
 
 
@@ -471,6 +473,68 @@ async def _claim_redpacket(token: str, cb: dict, packet_id: int):
               reply_markup=_packet_keyboard(packet))
 
 
+async def _handle_gifts(token: str, chat_id: int, from_id: int):
+    """管理员查看可发送的 Star Gift 列表。"""
+    if from_id != config.marketing_admin_id or config.marketing_admin_id == 0:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="❌ 无权操作，仅管理员可查看")
+        return
+    res = await _tg(token, "getAvailableGifts")
+    if not res.get("ok"):
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text=f"❌ 获取礼物列表失败：{res.get('description')}")
+        return
+    gifts = res.get("result", {}).get("gifts", [])
+    if not gifts:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="暂无可发送的礼物，或 bot 无 Stars 余额")
+        return
+    lines = ["🎁 <b>可发送的 Star Gift</b>\n"]
+    for g in gifts:
+        gid = g.get("id", "")
+        star = g.get("star_count", 0)
+        # 礼物名称可能在 sticker 里，取第一帧 emoji 或 title
+        title = g.get("title") or g.get("sticker", {}).get("emoji", "🎁")
+        lines.append(f"• ID <code>{gid}</code>  {title}  {star} ⭐")
+    lines.append("\n用法：<code>/gift 用户ID 礼物ID [附言]</code>")
+    await _tg(token, "sendMessage", chat_id=chat_id,
+              text="\n".join(lines), parse_mode="HTML")
+
+
+async def _handle_gift(token: str, chat_id: int, from_id: int, text: str):
+    """管理员发送 Star Gift 给指定用户：/gift <user_id> <gift_id> [附言]。"""
+    if from_id != config.marketing_admin_id or config.marketing_admin_id == 0:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="❌ 无权操作，仅管理员可发送礼物")
+        return
+    parts = text.strip().split(maxsplit=3)
+    if len(parts) < 3:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="用法：<code>/gift 用户ID 礼物ID [附言]</code>\n"
+                       "先用 <code>/gifts</code> 查看礼物 ID",
+                  parse_mode="HTML")
+        return
+    try:
+        user_id = int(parts[1])
+        gift_id = parts[2]
+    except ValueError:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="❌ 用户ID 必须是数字")
+        return
+    payload = {"user_id": user_id, "gift_id": gift_id}
+    if len(parts) >= 4 and parts[3].strip():
+        payload["text"] = parts[3].strip()
+    res = await _tg(token, "sendStarGift", **payload)
+    if res.get("ok"):
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text=f"✅ 已向用户 {user_id} 发送礼物 {gift_id}")
+    else:
+        desc = res.get("description", "未知错误")
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text=f"❌ 发送失败：{desc}\n"
+                       f"可能原因：bot Stars 余额不足、礼物ID错误、或用户未私聊过 bot")
+
+
 async def handle_update(token: str, upd: dict):
     # —— 结算支付成功 ——
     if "message" in upd:
@@ -540,6 +604,10 @@ async def handle_update(token: str, upd: dict):
             await _handle_broadcast(token, chat_id, msg["from"]["id"], text)
         elif text.startswith("/redpacket"):
             await _handle_redpacket(token, chat_id, msg["from"]["id"], text)
+        elif text.startswith("/gifts"):
+            await _handle_gifts(token, chat_id, msg["from"]["id"])
+        elif text.startswith("/gift"):
+            await _handle_gift(token, chat_id, msg["from"]["id"], text)
         return
 
     # —— 预结算校验（必须 10s 内响应）——
