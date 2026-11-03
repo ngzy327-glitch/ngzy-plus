@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>方案C · 现代 SaaS 蓝</title>
+<style>
+  :root {
+    --navy: #0f172a;
+    --bg: #f5f7fb;
+    --surface: #ffffff;
+    --border: #e8ecf3;
+    --text: #17233b;
+    --text-dim: #8593a8;
+    --primary: #2563eb;
+    --primary-2: #1d4ed8;
+    --cyan: #06b6d4;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --rose: #ef4444;
+    --shadow: 0 1px 3px rgba(15,23,42,.06);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; overflow: hidden; -webkit-font-smoothing: antialiased; }
+  /* 深色侧边栏 */
+  .sidebar { width: 236px; flex-shrink: 0; background: var(--navy); display: flex; flex-direction: column; padding: 22px 14px; }
+  .brand { display: flex; align-items: center; gap: 12px; padding: 0 8px 22px; border-bottom: 1px solid rgba(255,255,255,0.08); }
+  .logo { width: 38px; height: 38px; border-radius: 10px; background: linear-gradient(135deg, var(--primary), var(--cyan)); color:#fff; display:flex;align-items:center;justify-content:center; font-weight:800; font-size:18px; }
+  .brand-name { font-size: 15px; font-weight: 700; color: #fff; }
+  .brand-sub { font-size: 12px; color: #94a3b8; margin-top: 2px; }
+  .nav { margin-top: 18px; flex: 1; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
+  .nav-item { display: flex; align-items: center; gap: 11px; padding: 10px 12px; border-radius: 9px; color: #94a3b8; font-size: 14px; font-weight: 500; cursor: pointer; transition: .14s; }
+  .nav-item:hover { background: rgba(255,255,255,0.05); color: #e2e8f0; }
+  .nav-item.active { background: var(--primary); color: #fff; font-weight: 600; box-shadow: 0 4px 12px rgba(37,99,235,.35); }
+  .nav-ico { width: 18px; height: 18px; flex-shrink: 0; }
+  .version { margin-top: 16px; padding: 10px 12px; font-size: 12px; color: #64748b; }
+  /* 主区 */
+  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .topbar { height: 64px; flex-shrink: 0; display: flex; align-items: center; gap: 14px; padding: 0 28px; background: var(--surface); border-bottom: 1px solid var(--border); }
+  .topbar-title { font-size: 15px; font-weight: 700; }
+  .status-pills { display: flex; gap: 8px; margin-left: auto; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 13px; border-radius: 9px; background: var(--bg); border: 1px solid var(--border); font-size: 12.5px; color: var(--text-dim); }
+  .pill b { color: var(--text); font-variant-numeric: tabular-nums; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; }
+  .dot.green { background: var(--green); }
+  .dot.primary { background: var(--primary); }
+  .user { display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 9px; font-size: 13px; font-weight: 600; cursor: pointer; background: var(--bg); border: 1px solid var(--border); }
+  .avatar { width: 26px; height: 26px; border-radius: 50%; background: var(--primary); color:#fff; display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700; }
+  /* 内容 */
+  .content { flex: 1; overflow-y: auto; padding: 28px; }
+  .page-head { margin-bottom: 22px; }
+  .page-head h1 { font-size: 20px; font-weight: 700; }
+  .page-head p { color: var(--text-dim); font-size: 13px; margin-top: 4px; }
+  .kpis { display: grid; grid-template-columns: repeat(4,1fr); gap: 16px; margin-bottom: 20px; }
+  .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px; box-shadow: var(--shadow); display: flex; flex-direction: column; }
+  .kpi-top { display: flex; align-items: center; gap: 10px; }
+  .kpi-icon { width: 36px; height: 36px; border-radius: 9px; display: flex; align-items: center; justify-content: center; font-size: 17px; font-weight: 800; }
+  .kpi-icon.blue { background: #eff6ff; color: var(--primary); }
+  .kpi-icon.green { background: #ecfdf5; color: var(--green); }
+  .kpi-icon.amber { background: #fffbeb; color: var(--amber); }
+  .kpi-icon.cyan { background: #ecfeff; color: var(--cyan); }
+  .kpi-label { font-size: 12.5px; color: var(--text-dim); }
+  .kpi-value { font-size: 26px; font-weight: 700; margin: 6px 0 4px; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+  .kpi-foot { font-size: 12px; color: var(--text-dim); }
+  .kpi-foot .up { color: var(--green); font-weight: 600; }
+  .grid2 { display: grid; grid-template-columns: 1.6fr 1fr; gap: 16px; margin-bottom: 20px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; box-shadow: var(--shadow); }
+  .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+  .card-title { font-size: 14px; font-weight: 700; }
+  .card-action { font-size: 12px; color: var(--primary); cursor: pointer; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--text-dim); margin-bottom: 12px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+  .chart svg { width: 100%; height: 200px; display: block; }
+  .mod-row { display: flex; align-items: center; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid var(--border); }
+  .mod-row:last-child { border-bottom: none; }
+  .mod-name { font-size: 13.5px; font-weight: 600; }
+  .mod-state { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-dim); }
+  .tag { font-size: 11px; padding: 2px 9px; border-radius: 999px; font-weight: 600; }
+  .tag.on { background: #ecfdf5; color: var(--green); }
+  .tag.off { background: #f1f3f6; color: var(--text-dim); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--text-dim); font-weight: 600; padding: 12px 14px; border-bottom: 1px solid var(--border); font-size: 12px; text-transform: uppercase; letter-spacing: .02em; }
+  td { padding: 12px 14px; border-bottom: 1px solid var(--border); }
+  tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: #f8fafc; }
+  .amt { font-variant-numeric: tabular-nums; font-weight: 700; }
+  .badge { font-size: 11px; padding: 2px 9px; border-radius: 999px; font-weight: 600; }
+  .badge.ok { background: #ecfdf5; color: var(--green); }
+  .badge.warn { background: #fffbeb; color: var(--amber); }
+  .badge.fail { background: #fef2f2; color: var(--rose); }
+  @media (max-width: 900px) { .kpis { grid-template-columns: repeat(2,1fr); } .grid2 { grid-template-columns: 1fr; } .sidebar { display: none; } }
+</style>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">浅</div>
+      <div>
+        <div class="brand-name">浅秋科技 3.0</div>
+        <div class="brand-sub">红包秒包控制台</div>
+      </div>
+    </div>
+    <div class="nav">
+      <div class="nav-item active"><span class="nav-ico">▣</span>总览</div>
+      <div class="nav-item"><span class="nav-ico">▣</span>账号管理</div>
+      <div class="nav-item"><span class="nav-ico">▣</span>红包模块</div>
+      <div class="nav-item"><span class="nav-ico">▣</span>秒包管理</div>
+      <div class="nav-item"><span class="nav-ico">▣</span>屏蔽管理</div>
+      <div class="nav-item"><span class="nav-ico">▣</span>秒包记录</div>
+      <div class="nav-item"><span class="nav-ico">▣</span>WebApp 日志</div>
+      <div class="nav-item"><span class="nav-ico">▣</span>用户管理</div>
+      <div class="nav-item"><span class="nav-ico">▣</span>系统配置</div>
+      <div class="nav-item"><span class="nav-ico">▣</span>思考红包</div>
+      <div class="nav-item"><span class="nav-ico">▣</span>Emoji 映射库</div>
+    </div>
+    <div class="version">当前版本 v1.0.0</div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <span class="topbar-title">总览</span>
+      <div class="status-pills">
+        <span class="pill"><span class="dot green"></span>运行 <b>8</b>/12</span>
+        <span class="pill"><span class="dot primary"></span>今日成功 <b>132</b>/150</span>
+        <span class="pill">福利来池 <b>6</b>/10</span>
+      </div>
+      <div class="user"><span class="avatar">管</span>admin <span class="badge ok">管理员</span></div>
+    </header>
+
+    <div class="content">
+      <div class="page-head">
+        <h1>总览</h1>
+        <p>实时监控红包秒包运行状态 · 最近更新 2026-11-03 10:26</p>
+      </div>
+
+      <div class="kpis">
+        <div class="kpi">
+          <div class="kpi-top"><div class="kpi-icon blue">运</div><span class="kpi-label">运行账号</span></div>
+          <div class="kpi-value">8<span style="font-size:15px;color:var(--text-dim)">/12</span></div>
+          <div class="kpi-foot">共 12 个账号，8 个监听中</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-top"><div class="kpi-icon green">成</div><span class="kpi-label">今日成功</span></div>
+          <div class="kpi-value">132<span style="font-size:15px;color:var(--text-dim)">/150</span></div>
+          <div class="kpi-foot"><span class="up">↑ 12%</span> 较昨日同期</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-top"><div class="kpi-icon amber">池</div><span class="kpi-label">福利来池</span></div>
+          <div class="kpi-value">6<span style="font-size:15px;color:var(--text-dim)">/10</span></div>
+          <div class="kpi-foot">池内可用 token 6 个</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-top"><div class="kpi-icon cyan">¥</div><span class="kpi-label">今日领取额</span></div>
+          <div class="kpi-value">¥2,436</div>
+          <div class="kpi-foot">累计阻塞重试 19 次</div>
+        </div>
+      </div>
+
+      <div class="grid2">
+        <div class="card">
+          <div class="card-head"><span class="card-title">近 7 天领取趋势</span><span class="card-action">更多 ›</span></div>
+          <div class="legend">
+            <span><i style="background:#2563eb"></i>成功</span>
+            <span><i style="background:#cbd5e1"></i>尝试</span>
+          </div>
+          <div class="chart">
+            <svg viewBox="0 0 600 200" preserveAspectRatio="none">
+              <defs><linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2563eb" stop-opacity="0.16"/><stop offset="1" stop-color="#2563eb" stop-opacity="0"/></linearGradient></defs>
+              <line x1="0" y1="180" x2="600" y2="180" stroke="#f0f2f5"/>
+              <line x1="0" y1="120" x2="600" y2="120" stroke="#f5f6f8"/>
+              <line x1="0" y1="60" x2="600" y2="60" stroke="#f5f6f8"/>
+              <path d="M0,150 L100,120 L200,132 L300,84 L400,96 L500,52 L600,40 L600,180 L0,180 Z" fill="url(#g1)"/>
+              <polyline points="0,150 100,120 200,132 300,84 400,96 500,52 600,40" fill="none" stroke="#2563eb" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+              <polyline points="0,160 100,140 200,150 300,120 400,130 500,90 600,70" fill="none" stroke="#cbd5e1" stroke-width="2" stroke-dasharray="5 5" stroke-linecap="round"/>
+            </svg>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">红包模块状态</div>
+          <div class="mod-row"><span class="mod-name">关键词领取</span><span class="mod-state"><span class="tag on">启用</span>8 号</span></div>
+          <div class="mod-row"><span class="mod-name">算式验证码</span><span class="mod-state"><span class="tag on">启用</span>6 号</span></div>
+          <div class="mod-row"><span class="mod-name">网页验证</span><span class="mod-state"><span class="tag on">启用</span>4 号</span></div>
+          <div class="mod-row"><span class="mod-name">KPay Emoji</span><span class="mod-state"><span class="tag on">启用</span>5 号</span></div>
+          <div class="mod-row"><span class="mod-name">福利来</span><span class="mod-state"><span class="tag off">停用</span>—</span></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><span class="card-title">最近秒包记录</span><span class="card-action">查看全部 ›</span></div>
+        <table>
+          <thead><tr><th>时间</th><th>账号</th><th>群组</th><th>模块</th><th>金额</th><th>状态</th></tr></thead>
+          <tbody>
+            <tr><td>10:26:12</td><td>@user_a</td><td>福利群 01</td><td>关键词</td><td class="amt">¥8.88</td><td><span class="badge ok">成功</span></td></tr>
+            <tr><td>10:25:58</td><td>@user_b</td><td>秒包群 03</td><td>算式</td><td class="amt">¥12.50</td><td><span class="badge ok">成功</span></td></tr>
+            <tr><td>10:25:41</td><td>@user_c</td><td>红包群 07</td><td>网页</td><td class="amt">¥3.20</td><td><span class="badge warn">重试</span></td></tr>
+            <tr><td>10:25:20</td><td>@user_d</td><td>福利群 02</td><td>KPay</td><td class="amt">¥6.66</td><td><span class="badge ok">成功</span></td></tr>
+            <tr><td>10:24:59</td><td>@user_a</td><td>秒包群 01</td><td>关键词</td><td class="amt">¥1.88</td><td><span class="badge fail">失败</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
