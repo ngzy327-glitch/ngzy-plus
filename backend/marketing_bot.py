@@ -19,8 +19,8 @@ from sqlalchemy import select
 
 from core.config import config
 from .db import SessionLocal
-from .models import Order, Product, User
-from .subscription import deliver_order, place_order
+from .models import Order, Product, User, RedPacket, RedPacketClaim
+from .subscription import deliver_order, find_or_create_sub_user, place_order
 
 log = logging.getLogger("marketing-bot")
 _API = "https://api.telegram.org/bot{token}/{method}"
@@ -64,6 +64,7 @@ _MENU_COMMANDS = [
     {"command": "refund", "description": "↩️ 管理员退款"},
     {"command": "orders", "description": "📋 近期订单（管理员）"},
     {"command": "broadcast", "description": "📢 群发公告（管理员）"},
+    {"command": "redpacket", "description": "🧧 发时长红包（管理员）"},
 ]
 
 
@@ -312,6 +313,164 @@ async def _handle_broadcast(token: str, chat_id: int, from_id: int, text: str):
               text=f"✅ 群发完成\n成功 {success} / 失败 {fail} / 共 {total}")
 
 
+def _packet_text(packet: RedPacket) -> str:
+    """红包消息正文（含剩余名额）。"""
+    tier_name = "🚀 加强版" if packet.tier == "pro" else "⚡ 普通版"
+    remain = max(0, packet.max_claims - packet.claimed_count)
+    return (
+        f"🧧 <b>时长红包</b>\n\n"
+        f"🎁 赠送：{packet.days} 天 {tier_name}\n"
+        f"👥 名额：{packet.claimed_count}/{packet.max_claims}  剩余 {remain}"
+    )
+
+
+def _packet_keyboard(packet: RedPacket) -> dict:
+    """红包领取按钮（领完则置灰）。"""
+    remain = packet.max_claims - packet.claimed_count
+    if remain <= 0 or packet.status == "finished":
+        return {"inline_keyboard": [[{"text": "🧧 红包已领完", "callback_data": "noop"}]]}
+    return {"inline_keyboard": [[
+        {"text": f"🧧 领取（剩 {remain}）", "callback_data": f"rp:{packet.id}"}
+    ]]}
+
+
+async def _handle_redpacket(token: str, chat_id: int, from_id: int, text: str):
+    """管理员发时长红包：/redpacket <天数> <数量> [版本]。
+
+    版本 pro(加强) / std(普通)，默认 pro。
+    例：/redpacket 3 10        → 3天加强版，10个名额
+        /redpacket 1 20 std    → 1天普通版，20个名额
+    """
+    if from_id != config.marketing_admin_id or config.marketing_admin_id == 0:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="❌ 无权操作，仅管理员可发红包")
+        return
+    parts = text.strip().split()
+    if len(parts) < 3:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="用法：<code>/redpacket 天数 数量 [版本]</code>\n"
+                       "版本：pro(加强) / std(普通)，默认 pro\n"
+                       "例：<code>/redpacket 3 10</code>  → 3天加强版 10名额",
+                  parse_mode="HTML")
+        return
+    try:
+        days = int(parts[1])
+        count = int(parts[2])
+    except ValueError:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="❌ 天数和数量必须是整数")
+        return
+    if days < 1 or days > 365:
+        await _tg(token, "sendMessage", chat_id=chat_id, text="❌ 天数需在 1~365 之间")
+        return
+    if count < 1 or count > 1000:
+        await _tg(token, "sendMessage", chat_id=chat_id, text="❌ 数量需在 1~1000 之间")
+        return
+    tier = parts[3] if len(parts) >= 4 and parts[3] in ("pro", "std") else "pro"
+
+    async with SessionLocal() as s:
+        packet = RedPacket(
+            creator_tg_id=from_id,
+            days=days,
+            tier=tier,
+            max_claims=count,
+            claimed_count=0,
+            status="active",
+        )
+        s.add(packet)
+        await s.commit()
+        await s.refresh(packet)
+        # 发红包消息
+        res = await _tg(token, "sendMessage",
+                        chat_id=chat_id,
+                        text=_packet_text(packet),
+                        parse_mode="HTML",
+                        reply_markup=_packet_keyboard(packet))
+        if res.get("ok"):
+            packet.chat_id = chat_id
+            packet.message_id = res["result"]["message_id"]
+            await s.commit()
+        else:
+            await _tg(token, "sendMessage", chat_id=chat_id,
+                      text=f"❌ 发送失败：{res.get('description')}")
+
+
+async def _claim_redpacket(token: str, cb: dict, packet_id: int):
+    """用户点击领取红包。"""
+    cid = cb["message"]["chat"]["id"]
+    msg_id = cb["message"]["message_id"]
+    claimant = cb["from"]
+    claimant_id = claimant["id"]
+    claimant_uname = claimant.get("username")
+
+    async with SessionLocal() as s:
+        packet = await s.get(RedPacket, packet_id)
+        if not packet:
+            await _tg(token, "answerCallbackQuery", callback_query_id=cb["id"],
+                      text="红包不存在", show_alert=True)
+            return
+        # 是否已领过
+        already = (await s.execute(
+            select(RedPacketClaim).where(
+                RedPacketClaim.packet_id == packet_id,
+                RedPacketClaim.claimant_tg_id == claimant_id)
+        )).scalar_one_or_none()
+        if already:
+            await _tg(token, "answerCallbackQuery", callback_query_id=cb["id"],
+                      text="您已领过这个红包啦", show_alert=True)
+            return
+        # 是否还有名额
+        if packet.claimed_count >= packet.max_claims or packet.status == "finished":
+            await _tg(token, "answerCallbackQuery", callback_query_id=cb["id"],
+                      text="手慢了，红包已领完", show_alert=True)
+            await _tg(token, "editMessageReplyMarkup",
+                      chat_id=cid, message_id=msg_id,
+                      reply_markup=_packet_keyboard(packet))
+            return
+        # 开通/续期
+        try:
+            user, raw_pw, is_new = await find_or_create_sub_user(
+                s, claimant_id, claimant_uname, packet.days, tier=packet.tier)
+        except Exception as e:
+            log.error(f"红包领取失败 packet={packet_id}: {e}")
+            await _tg(token, "answerCallbackQuery", callback_query_id=cb["id"],
+                      text="开通失败，请稍后重试", show_alert=True)
+            return
+        # 记录领取
+        s.add(RedPacketClaim(packet_id=packet_id,
+                             claimant_tg_id=claimant_id,
+                             claimant_username=claimant_uname))
+        packet.claimed_count += 1
+        if packet.claimed_count >= packet.max_claims:
+            packet.status = "finished"
+        await s.commit()
+        await s.refresh(packet)
+
+    # 回复用户
+    exp = user.expires_at.strftime('%Y-%m-%d %H:%M') if user.expires_at else '永久'
+    if is_new:
+        from core.config import config as _cfg
+        result = (f"🎉 恭喜领取成功！\n"
+                  f"已赠送 {packet.days} 天时长\n\n"
+                  f"控制台：{_cfg.console_url}\n"
+                  f"账号：{user.username}\n"
+                  f"密码：{raw_pw}\n"
+                  f"到期：{exp}")
+    else:
+        result = (f"🎉 续期成功！\n"
+                  f"已赠送 {packet.days} 天时长\n"
+                  f"账号：{user.username}\n"
+                  f"新到期：{exp}")
+    await _tg(token, "answerCallbackQuery", callback_query_id=cb["id"],
+              text="领取成功！", show_alert=False)
+    await _tg(token, "sendMessage", chat_id=claimant_id, text=result)
+    # 更新红包消息剩余名额
+    await _tg(token, "editMessageText",
+              chat_id=cid, message_id=msg_id,
+              text=_packet_text(packet), parse_mode="HTML",
+              reply_markup=_packet_keyboard(packet))
+
+
 async def handle_update(token: str, upd: dict):
     # —— 结算支付成功 ——
     if "message" in upd:
@@ -379,6 +538,8 @@ async def handle_update(token: str, upd: dict):
             await _handle_orders(token, chat_id, msg["from"]["id"], text)
         elif text.startswith("/broadcast"):
             await _handle_broadcast(token, chat_id, msg["from"]["id"], text)
+        elif text.startswith("/redpacket"):
+            await _handle_redpacket(token, chat_id, msg["from"]["id"], text)
         return
 
     # —— 预结算校验（必须 10s 内响应）——
@@ -464,6 +625,14 @@ async def handle_update(token: str, upd: dict):
                           text=f"⏳ 订单 {order_no} 状态：{o.status}，支付成功后自动开通")
         elif data == "tip":
             await _send_tip_invoice(token, cid, cb["from"]["id"])
+        elif data.startswith("rp:"):
+            try:
+                pid = int(data.split(":", 1)[1])
+                await _claim_redpacket(token, cb, pid)
+            except (ValueError, IndexError):
+                pass
+        elif data == "noop":
+            pass
         elif data.startswith("fn:"):
             fn = data.split(":", 1)[1]
             if fn == "terms":

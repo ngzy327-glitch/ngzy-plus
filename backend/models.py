@@ -288,3 +288,37 @@ class Order(Base):
     # Telegram 内置支付的 charge id（便于对账）
     telegram_charge_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     provider_charge_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+
+class RedPacket(Base):
+    """时长红包：管理员发放，用户点击领取免费控制台时长。
+
+    - 每个红包有固定的 days / tier / max_claims
+    - 每个买家只能领一次（按 buyer_tg_id 去重，见 RedPacketClaim）
+    - 领完或过期后按钮置灰
+    """
+    __tablename__ = "red_packets"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    creator_tg_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    days: Mapped[int] = mapped_column(Integer, default=1)
+    tier: Mapped[str] = mapped_column(String(16), default="pro")  # pro / std
+    max_claims: Mapped[int] = mapped_column(Integer, default=10)
+    claimed_count: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(16), default="active")  # active / finished
+    chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    message_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RedPacketClaim(Base):
+    """红包领取记录（用于一人一包去重）。"""
+    __tablename__ = "red_packet_claims"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    packet_id: Mapped[int] = mapped_column(
+        ForeignKey("red_packets.id", ondelete="CASCADE"), index=True)
+    claimant_tg_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    claimant_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    claimed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
