@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>红包系统 UI 四方案对比</title>
+<style>
+  :root {
+    --ink: #0f172a;
+    --muted: #64748b;
+    --line: #e2e8f0;
+    --indigo: #4f46e5;
+    --bg: #f6f7fb;
+    --card: #ffffff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 40px 28px 56px;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+      "Microsoft YaHei", sans-serif;
+  }
+  .wrap { max-width: 1240px; margin: 0 auto; }
+  header { margin-bottom: 32px; }
+  .eyebrow {
+    display: inline-block;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: #eef2ff;
+    color: var(--indigo);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .08em;
+  }
+  h1 {
+    margin: 14px 0 10px;
+    font-size: 30px;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+  }
+  .sub { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.7; }
+  .note {
+    margin-top: 18px;
+    padding: 14px 18px;
+    border-left: 4px solid var(--indigo);
+    background: #fff;
+    border-radius: 10px;
+    box-shadow: 0 6px 24px rgba(15, 23, 42, .06);
+    font-size: 14px;
+    line-height: 1.7;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 22px;
+    margin-top: 30px;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    overflow: hidden;
+    box-shadow: 0 10px 30px rgba(15, 23, 42, .07);
+    display: flex;
+    flex-direction: column;
+  }
+  .shot {
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+    background: #0b1020;
+    cursor: zoom-in;
+  }
+  .body { padding: 18px 20px 20px; }
+  .title-row { display: flex; align-items: center; gap: 10px; }
+  .num {
+    width: 26px; height: 26px;
+    display: grid; place-items: center;
+    border-radius: 8px;
+    background: var(--ink);
+    color: #fff;
+    font-size: 13px; font-weight: 700;
+    flex: 0 0 auto;
+  }
+  h2 { margin: 0; font-size: 18px; letter-spacing: -0.01em; }
+  .tag {
+    margin-left: auto;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 9px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .tag.rec { background: #eef2ff; color: var(--indigo); }
+  .tag.alt { background: #f1f5f9; color: #475569; }
+  .desc { margin: 10px 0 14px; color: var(--muted); font-size: 13.5px; line-height: 1.7; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip {
+    width: 18px; height: 18px; border-radius: 50%;
+    border: 1px solid rgba(15, 23, 42, .15);
+  }
+  .pros { margin-top: 12px; font-size: 12.5px; color: #334155; line-height: 1.7; }
+  .pros b { color: var(--ink); }
+  footer { margin-top: 34px; color: var(--muted); font-size: 12.5px; line-height: 1.8; }
+  @media (max-width: 820px) {
+    body { padding: 24px 16px 40px; }
+    h1 { font-size: 23px; }
+    .grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <span class="eyebrow">UI DIRECTIONS</span>
+    <h1>红包系统 · 四个 UI 改造方向</h1>
+    <p class="sub">同一套信息结构（侧边导航 + 状态顶栏 + KPI 卡片 + 趋势/分布图 + 数据表格），只替换视觉语言。点击图片可查看原图。</p>
+    <div class="note">
+      已按你的选择确定主色为 <b>靛蓝（Indigo #4F46E5）</b>。实际落地时，四个方案都会统一使用靛蓝作为主色，红色仅保留给金额、失败和危险操作。下面图片是风格探索稿，配色用于对比风格差异。
+    </div>
+  </header>
+
+  <main class="grid">
+    <article class="card">
+      <a href="1-dark-tech.jpg" target="_blank">
+        <img class="shot" src="1-dark-tech.jpg" alt="深色科技风效果图" />
+      </a>
+      <div class="body">
+        <div class="title-row">
+          <span class="num">1</span>
+          <h2>深色科技风</h2>
+          <span class="tag rec">推荐</span>
+        </div>
+        <p class="desc">深蓝底 + 玻璃拟态侧栏 + 发光 KPI 卡片，突出“多账号实时运行”的监控感，夜间长时间使用不刺眼。</p>
+        <div class="chips">
+          <span class="chip" style="background:#0b1020"></span>
+          <span class="chip" style="background:#151b33"></span>
+          <span class="chip" style="background:#22d3ee"></span>
+          <span class="chip" style="background:#8b5cf6"></span>
+          <span class="chip" style="background:#e2e8f0"></span>
+        </div>
+        <div class="pros"><b>优点：</b>状态、告警、实时数据表现力最强<br /><b>注意：</b>表格与表单需要重新校准对比度</div>
+      </div>
+    </article>
+
+    <article class="card">
+      <a href="2-light-saas.jpg" target="_blank">
+        <img class="shot" src="2-light-saas.jpg" alt="现代浅色 SaaS 效果图" />
+      </a>
+      <div class="body">
+        <div class="title-row">
+          <span class="num">2</span>
+          <h2>现代浅色 SaaS</h2>
+          <span class="tag alt">稳妥</span>
+        </div>
+        <p class="desc">白底、靛蓝主色、柔和大圆角与轻阴影，接近 Linear / Stripe。信息层级清楚，适合高频增删改查。</p>
+        <div class="chips">
+          <span class="chip" style="background:#ffffff"></span>
+          <span class="chip" style="background:#f6f7fb"></span>
+          <span class="chip" style="background:#4f46e5"></span>
+          <span class="chip" style="background:#c7d2fe"></span>
+          <span class="chip" style="background:#0f172a"></span>
+        </div>
+        <div class="pros"><b>优点：</b>与靛蓝主色最协调，表单/表格阅读性最好<br /><b>注意：</b>“红包”氛围弱，需要靠图表和数字补足</div>
+      </div>
+    </article>
+
+    <article class="card">
+      <a href="3-neobrutalism.jpg" target="_blank">
+        <img class="shot" src="3-neobrutalism.jpg" alt="升级版 Neobrutalism 效果图" />
+      </a>
+      <div class="body">
+        <div class="title-row">
+          <span class="num">3</span>
+          <h2>升级版 Neobrutalism</h2>
+          <span class="tag alt">低风险</span>
+        </div>
+        <p class="desc">保留现有黑边、硬阴影和粗体标题，只重排间距、统一标签色与图表样式。改动量最小、上线最快。</p>
+        <div class="chips">
+          <span class="chip" style="background:#f8f6f6"></span>
+          <span class="chip" style="background:#1a1a1a"></span>
+          <span class="chip" style="background:#e11d2e"></span>
+          <span class="chip" style="background:#fef08a"></span>
+          <span class="chip" style="background:#a7f3d0"></span>
+        </div>
+        <div class="pros"><b>优点：</b>品牌记忆点保留，风险与工作量最低<br /><b>注意：</b>与靛蓝主色需要重新做色彩平衡</div>
+      </div>
+    </article>
+
+    <article class="card">
+      <a href="4-cyberpunk.jpg" target="_blank">
+        <img class="shot" src="4-cyberpunk.jpg" alt="赛博数据大屏效果图" />
+      </a>
+      <div class="body">
+        <div class="title-row">
+          <span class="num">4</span>
+          <h2>赛博数据大屏</h2>
+          <span class="tag alt">演示型</span>
+        </div>
+        <p class="desc">纯黑底 + 荧光绿/品红 + HUD 切角边框 + 扫描线，视觉冲击强，适合投屏展示。</p>
+        <div class="chips">
+          <span class="chip" style="background:#05070a"></span>
+          <span class="chip" style="background:#22c55e"></span>
+          <span class="chip" style="background:#ff2bd6"></span>
+          <span class="chip" style="background:#0ea5e9"></span>
+          <span class="chip" style="background:#111827"></span>
+        </div>
+        <div class="pros"><b>优点：</b>投屏/演示最抓眼<br /><b>注意：</b>长时间操作易疲劳，表格可读性最差</div>
+      </div>
+    </article>
+  </main>
+
+  <footer>
+    图片为 AI 生成的概念稿，文字细节不代表最终实现；实际界面会使用真实业务字段与数据。
+  </footer>
+</div>
+</body>
+</html>
