@@ -105,8 +105,12 @@ async def find_or_create_sub_user(session, buyer_tg_id: int, buyer_username: str
         exp = _naive_utc(existing.expires_at) if existing.expires_at else None
         base = exp if exp and exp > now else now
         existing.expires_at = base + timedelta(days=days)
-        # 续期时更新 tier 和账号上限（取较大值，避免降级）
-        existing.tier = tier
+        # 续期时 tier 只升不降；账号上限取较大值，避免降级
+        _tier_rank = {"std": 1, "pro": 2}
+        if tier_rank := _tier_rank.get(tier, 0):
+            existing_rank = _tier_rank.get(existing.tier, 0)
+            if tier_rank > existing_rank:
+                existing.tier = tier
         if existing.max_accounts is None or max_accounts > existing.max_accounts:
             existing.max_accounts = max_accounts
         await session.commit()

@@ -227,6 +227,9 @@ class _UserCreate(BaseModel):
     username: str
     password: str
     is_admin: bool = False
+    tier: str | None = None
+    max_accounts: int | None = None  # None 时按 tier 默认；显式 -1/0 表示不限制
+    days: int | None = None          # None/0 表示永久；正数=开通后有效期天数
 
 
 @app.post("/api/auth/login")
@@ -263,11 +266,26 @@ async def create_user(body: _UserCreate, user: User = Depends(get_current_user),
     exists = (await s.execute(_sel(User).where(User.username == body.username))).scalar_one_or_none()
     if exists:
         raise HTTPException(400, "用户名已存在")
+    from datetime import datetime, timedelta
+    tier = (body.tier or "pro") if not body.is_admin else None
+    if body.max_accounts is None:
+        max_acc = None if body.is_admin else (5 if tier == "pro" else 3)
+    elif body.max_accounts <= 0:
+        max_acc = None
+    else:
+        max_acc = body.max_accounts
+    expires_at = None
+    if body.days and body.days > 0:
+        expires_at = datetime.utcnow() + timedelta(days=body.days)
     u = User(username=body.username, password_hash=hash_password(body.password),
-             is_admin=body.is_admin)
+             is_admin=body.is_admin, tier=tier, max_accounts=max_acc,
+             expires_at=expires_at, source="manual")
     s.add(u)
     await s.commit()
-    return {"ok": True, "id": u.id, "username": u.username}
+    await s.refresh(u)
+    return {"ok": True, "id": u.id, "username": u.username,
+            "tier": u.tier, "max_accounts": u.max_accounts,
+            "expires_at": u.expires_at.isoformat() if u.expires_at else None}
 
 
 @app.get("/api/auth/users")
@@ -277,7 +295,10 @@ async def list_users(user: User = Depends(get_current_user), s=Depends(get_sessi
     from sqlalchemy import select as _sel
     rows = (await s.execute(_sel(User).order_by(User.id))).scalars().all()
     return [{"id": r.id, "username": r.username, "is_admin": r.is_admin,
-             "created_at": r.created_at} for r in rows]
+             "tier": r.tier, "max_accounts": r.max_accounts,
+             "expires_at": r.expires_at.isoformat() if r.expires_at else None,
+             "buyer_tg_id": r.buyer_tg_id, "source": r.source,
+             "created_at": r.created_at.isoformat() if r.created_at else None} for r in rows]
 
 
 @app.delete("/api/auth/users/{uid}")
