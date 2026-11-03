@@ -219,8 +219,20 @@ async def _notify_buyer(user: User, raw_pw: str, is_new: bool):
         text = f"✅ 续期成功！\n账号：{user.username}\n新到期：{exp}"
     try:
         async with httpx.AsyncClient(timeout=15) as c:
-            await c.post(f"https://api.telegram.org/bot{token}/sendMessage",
-                         json={"chat_id": user.buyer_tg_id, "text": text})
+            r = await c.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                             json={"chat_id": user.buyer_tg_id, "text": text})
+            # 置顶账号密码消息，避免消息太多找不到
+            try:
+                data = r.json()
+                if data.get("ok") and data.get("result", {}).get("message_id"):
+                    msg_id = data["result"]["message_id"]
+                    await c.post(
+                        f"https://api.telegram.org/bot{token}/pinChatMessage",
+                        json={"chat_id": user.buyer_tg_id,
+                              "message_id": msg_id,
+                              "disable_notification": True})
+            except Exception as pe:
+                log.warning(f"置顶消息失败: {pe}")
     except Exception as e:
         log.warning(f"通知买家失败: {e}")
 
