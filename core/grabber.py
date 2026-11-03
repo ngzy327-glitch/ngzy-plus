@@ -360,13 +360,6 @@ class OKPayGrabber:
             if pool_enabled:
                 asyncio.create_task(self._fulilai.start())
 
-        # 昵称同步回调（非阻塞）
-        if self.on_ready:
-            try:
-                await self.on_ready(self)
-            except Exception:
-                pass
-
         # 耗时操作放后面，不阻塞红包监听
         asyncio.create_task(self._async_init())
         # 游牧群轮询（未加入的公开群收不到推送，只能主动拉）
@@ -379,17 +372,14 @@ class OKPayGrabber:
         """耗时初始化（通知绑定、浏览器、列群），不阻塞主监听。"""
         try:
             await self.notifier.bind(self.client, self.me)
-            # 启动通知：显示账号名称和 ID
-            try:
-                name = self.me.first_name or ""
-                if getattr(self.me, "last_name", None):
-                    name += f" {self.me.last_name}"
-                start_msg = f"🟢 账号已启动\n名称: {name}\nID: {self.me.id}"
-                await self.notifier.send(start_msg, user_id=self.run.notify_primary_id)
-            except Exception as e:
-                log.debug(f"启动通知发送失败: {e}")
         except Exception as e:
             log.debug(f"通知绑定失败: {e}")
+        # 连接 + 通知绑定完成 → 交给 Runner 汇总启动结果（不再逐号推送启动通知）
+        if self.on_ready:
+            try:
+                await self.on_ready(self)
+            except Exception:
+                pass
         # 监控通知机器人绑定（独立 token 时单独绑定；复用同一 bot 则幂等）
         if self.monitor_notifier.token != self.notifier.token:
             try:

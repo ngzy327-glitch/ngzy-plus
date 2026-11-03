@@ -64,6 +64,8 @@ async def _autostart():
                 Account.session_string.isnot(None)))).scalars().all()
     if not rows:
         return
+    # 预登记整批账号：全部就绪后只推一条汇总，避免逐个弹「账号已启动」
+    runner.begin_boot(rows)
     started = 0
     for acc in rows:
         try:
@@ -71,6 +73,7 @@ async def _autostart():
             started += 1
         except Exception as e:
             log.error(f"自动启动账号 {acc.id} 失败: {e}")
+            runner.note_boot_failed(acc.id, str(e))
     log.info(f"🔁 自动恢复 {started} 个账号监听")
 
 

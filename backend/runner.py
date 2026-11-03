@@ -42,6 +42,96 @@ class Runner:
         self._start_lock = asyncio.Lock()  # 启动节流器
         self._registry_lock = asyncio.Lock()  # 注册/去重启动：避免并发 start 同一账号
         self._last_start_ts = 0.0  # 上一个账号启动时间戳
+        # 启动汇总：一批账号全部就绪后只推一条，失败账号单独推
+        self._boot: dict | None = None
+        self._boot_seq = 0
+
+    _BOOT_TIMEOUT = 300.0
+
+    def begin_boot(self, accounts) -> None:
+        """批量启动前预登记，避免先就绪的账号提前触发汇总。"""
+        for acc in accounts:
+            if not self.is_running(acc.id):
+                aid = acc.id
+                name = getattr(acc, "name", None) or getattr(acc, "phone", None) or f"账号 {aid}"
+                self._boot_add(aid, name)
+
+    def _boot_add(self, aid: int, name: str) -> None:
+        b = self._boot
+        if b is None:
+            b = {"pending": {}, "ready": {}, "failed": {}, "names": {},
+                 "notifier": None, "target": None, "finalized": False}
+            self._boot = b
+            self._boot_seq += 1
+            b["seq"] = self._boot_seq
+            asyncio.create_task(self._boot_timeout(b["seq"]))
+        b["names"][aid] = name
+        b["failed"].pop(aid, None)
+        if aid in b["ready"]:
+            return
+        b["pending"].setdefault(aid, name)
+
+    def _boot_ready(self, aid: int, g) -> None:
+        b = self._boot
+        if not b or b["finalized"] or aid not in b["pending"]:
+            return
+        name = b["pending"].pop(aid)
+        b["ready"][aid] = name
+        n = getattr(g, "notifier", None)
+        if b["notifier"] is None and n is not None and getattr(n, "enabled", False):
+            b["notifier"] = n
+            b["target"] = getattr(g.run, "notify_primary_id", None)
+        asyncio.create_task(self._boot_maybe_finalize())
+
+    def note_boot_failed(self, aid: int, reason: str) -> None:
+        b = self._boot
+        if not b or b["finalized"] or aid not in b["pending"]:
+            return
+        b["pending"].pop(aid, None)
+        b["failed"][aid] = reason or "启动失败"
+        asyncio.create_task(self._boot_maybe_finalize())
+
+    async def _boot_timeout(self, seq: int) -> None:
+        await asyncio.sleep(self._BOOT_TIMEOUT)
+        b = self._boot
+        if not b or b.get("seq") != seq or b["finalized"]:
+            return
+        await self._boot_maybe_finalize()
+
+    async def _boot_maybe_finalize(self) -> None:
+        b = self._boot
+        if not b or b["finalized"] or b["pending"]:
+            return
+        await self._boot_finalize()
+
+    async def _boot_finalize(self) -> None:
+        b = self._boot
+        if not b or b["finalized"]:
+            return
+        b["finalized"] = True
+        # 超时仍未就绪的账号按启动失败上报
+        for aid in list(b["pending"]):
+            b["failed"][aid] = "启动超时"
+        b["pending"].clear()
+        ready_n = len(b["ready"])
+        failed = b["failed"]
+        text = ""
+        if failed:
+            text = f"⚠️ 账号启动失败（{len(failed)}/{ready_n + len(failed)}）"
+            for aid, reason in failed.items():
+                name = b["names"].get(aid) or f"账号 {aid}"
+                text += f"\n• {name}：{reason}"
+        elif ready_n:
+            text = f"✅ 所有账号已启动（{ready_n} 个）"
+        notifier = b["notifier"]
+        target = b["target"]
+        self._boot = None
+        if text and notifier is not None and target:
+            try:
+                await notifier.send(text, user_id=target)
+                log.info(text.replace("\n", " ｜ "))
+            except Exception as e:
+                log.debug(f"启动汇总通知失败: {e}")
 
     def is_running(self, account_id: int) -> bool:
         r = self._runs.get(account_id)
@@ -292,8 +382,13 @@ class Runner:
     async def start(self, account: Account):
         if self.is_running(account.id):
             return
-        async with SessionLocal() as s:
-            run = await build_runconfig(s, account)
+        self._boot_add(account.id, account.name or account.phone or f"账号 {account.id}")
+        try:
+            async with SessionLocal() as s:
+                run = await build_runconfig(s, account)
+        except Exception as e:
+            self.note_boot_failed(account.id, str(e))
+            raise
         aid = account.id
 
         # 启动节流：确保多个账号不会同时 connect() 触发 FloodWait
@@ -345,13 +440,18 @@ class Runner:
 
         async def on_ready(g: OKPayGrabber):
             await self._sync_name(aid, g)
+            self._boot_ready(aid, g)
 
         async def on_redpacket(chat_id, msg_id, rp, chat_title, msg):
             await self._on_redpacket(aid, chat_id, msg_id, rp, chat_title, msg)
 
-        grabber = OKPayGrabber(
-            run=run, on_record=on_record, on_ready=on_ready,
-            on_redpacket=on_redpacket, on_webapp_log=on_webapp_log)
+        try:
+            grabber = OKPayGrabber(
+                run=run, on_record=on_record, on_ready=on_ready,
+                on_redpacket=on_redpacket, on_webapp_log=on_webapp_log)
+        except Exception as e:
+            self.note_boot_failed(account.id, str(e))
+            raise
         # 检查与注册放在同一把锁内：并发点“启动”不会创建两个任务
         async with self._registry_lock:
             if self.is_running(aid):
@@ -600,12 +700,15 @@ class Runner:
             pass
         except (UserDeactivatedError, UserDeactivatedBanError):
             log.error(f"账号 {aid} 已被封禁")
+            self.note_boot_failed(aid, "账号已被封禁")
             final_status, final_enabled = "banned", False
         except (AuthKeyUnregisteredError, AuthKeyDuplicatedError):
             log.error(f"账号 {aid} Session 已失效")
+            self.note_boot_failed(aid, "Session 已失效")
             final_status, final_enabled = "expired", False
         except Exception as e:
             log.error(f"账号 {aid} 运行异常: {e}")
+            self.note_boot_failed(aid, f"运行异常: {e}")
             final_status, final_enabled = "error", False
         finally:
             # 仅当当前任务仍是注册表中的那个任务时才写状态：
