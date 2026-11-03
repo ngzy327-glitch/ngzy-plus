@@ -267,9 +267,12 @@ async def create_user(body: _UserCreate, user: User = Depends(get_current_user),
     if exists:
         raise HTTPException(400, "用户名已存在")
     from datetime import datetime, timedelta
+    # 管理员手动创建的子账号：默认无账号数限制、永久；tier 仅用于标识（pro/std）
+    # Bot 购买的子账号（source=payment）由 subscription.find_or_create_sub_user 接管限额：
+    #   tier=pro → 5 号；tier=std → 3 号
     tier = (body.tier or "pro") if not body.is_admin else None
     if body.max_accounts is None:
-        max_acc = None if body.is_admin else (5 if tier == "pro" else 3)
+        max_acc = None  # admin 手动创建默认无限
     elif body.max_accounts <= 0:
         max_acc = None
     else:
