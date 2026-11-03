@@ -1265,7 +1265,7 @@ class OKPayGrabber:
                     try:
                         m = await self.client.get_messages(chat_id, ids=msg_id)
                         if m:
-                            bot_id = self._bot_from_msg(m)
+                            bot_id = self._dm_bot_target(tm, m)
                     except Exception:
                         pass
                     if bot_id:
@@ -1313,7 +1313,7 @@ class OKPayGrabber:
                 try:
                     m = await self.client.get_messages(chat_id, ids=msg_id)
                     if m:
-                        bot_id = self._bot_from_msg(m)
+                        bot_id = self._dm_bot_target(tm, m)
                 except Exception:
                     pass
                 if bot_id:
@@ -1349,7 +1349,7 @@ class OKPayGrabber:
                 r = await self._direct.claim(event, msg, rp.direct_data, tm)
                 # 携程等钱包：callback 领取后 bot 私聊出算式题（6x6=?）→ 转私聊解题
                 if not r.ok and self._needs_dm_verification(r, tm):
-                    bot_id = self._bot_from_msg(msg)
+                    bot_id = self._dm_bot_target(tm, msg)
                     if bot_id:
                         log.info(f"🔐 callback 回执提示私聊验证，转私聊解题 [{chat_title}]")
                         dm_r = await self._dm_captcha.claim_after_callback(bot_id, tm)
@@ -1412,7 +1412,7 @@ class OKPayGrabber:
                 self.stats["success"] += 1
             elif rp.kind == "direct":
                 # 静默到账未命中 → 可能是携程类钱包：callback 空回执，bot 私聊发题
-                bot_id = self._bot_from_msg(msg)
+                bot_id = self._dm_bot_target(tm, msg)
                 if bot_id:
                     log.info(f"🔐 空回执且未静默到账，尝试私聊解题 [{chat_title}]")
                     dm_r = await self._dm_captcha.claim_after_callback(bot_id, tm)
@@ -1437,6 +1437,15 @@ class OKPayGrabber:
             return False
         feedback = (tm.get("feedback") or "")
         return any(k in feedback for k in OKPayGrabber._DM_VERIFY_KW)
+
+    @staticmethod
+    def _dm_bot_target(tm, msg):
+        """私聊验证 bot：优先回调回执里 @提到的账号，其次红包 via_bot / 发送者。"""
+        fb = tm.get("feedback") or ""
+        m = re.search(r"@([A-Za-z][A-Za-z0-9_]{3,})", fb)
+        if m:
+            return m.group(1)
+        return OKPayGrabber._bot_from_msg(msg)
 
     @staticmethod
     def _bot_from_msg(msg) -> int | None:
