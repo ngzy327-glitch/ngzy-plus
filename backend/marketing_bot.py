@@ -137,7 +137,9 @@ _TIER_NOTE = (
     "   （网页验证需自备 key）\n"
     "   📝 可登录 <b>3</b> 个账号\n\n"
     "📝 法拉利xjhb 需自备打码 key\n\n"
-    "🤖 红包通知机器人：<b>@yfylgame</b>"
+    "🤖 红包通知机器人：<b>@yfylgame</b>\n\n"
+    "📌 默认金额阀值：USDT 70 / CNY 200 / TRX 333\n"
+    "🚫 默认屏蔽钱包：kkcoin、wlcoin、jiba"
 )
 
 # 打赏金额（Stars）
