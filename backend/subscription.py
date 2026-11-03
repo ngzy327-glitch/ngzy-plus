@@ -189,23 +189,56 @@ async def deliver_order(session, order: Order) -> tuple[User | None, str]:
     product = await session.get(Product, order.product_id)
     days = product.days if product else order.days
     tier = product.tier if product else "pro"
-    u, raw_pw, is_new = await find_or_create_sub_user(
-        session, order.buyer_tg_id, order.buyer_username, days, tier=tier)
+    try:
+        u, raw_pw, is_new = await find_or_create_sub_user(
+            session, order.buyer_tg_id, order.buyer_username, days, tier=tier)
+    except Exception as e:
+        log.error(f"开通子账号失败 order={order.order_no}: {e}")
+        order.status = "failed"
+        await session.commit()
+        await _notify_admin_order(order, product, ok=False, reason=str(e))
+        raise
     order.status = "delivered"
     order.web_user_id = u.id
     order.delivered_at = datetime.utcnow()
     await session.commit()
-    await _notify_buyer(u, raw_pw, is_new)
+    await _notify_buyer(u, raw_pw, is_new, order)
+    await _notify_admin_order(order, product, ok=True)
     return u, raw_pw
 
 
-async def _notify_buyer(user: User, raw_pw: str, is_new: bool):
+async def _notify_admin_order(order: Order, product: Product | None,
+                              ok: bool, reason: str = ""):
+    """给管理员发订单成交/失败通知。"""
+    from .marketing_bot import send_admin_message, _invoice_amount
+    uname = order.buyer_username or str(order.buyer_tg_id)
+    buyer = f"@{uname}" if order.buyer_username else f"ID:{order.buyer_tg_id}"
+    pname = product.name if product else order.product_name or "未知商品"
+    # 显示实际收款金额（Stars 优先，否则法币）
+    if order.pay_channel == "telegram" and product:
+        amount_str = f"{_invoice_amount(product)} ⭐"
+    else:
+        amount_str = f"¥{order.amount}"
+    status = "✅ 成功" if ok else "❌ 失败"
+    text = (f"📦 <b>新订单</b>\n"
+            f"用户：{buyer}\n"
+            f"订单号：<code>{order.order_no}</code>\n"
+            f"金额：{amount_str}\n"
+            f"商品：{pname}\n"
+            f"状态：{status}")
+    if not ok and reason:
+        text += f"\n原因：{reason}"
+    await send_admin_message(text)
+
+
+async def _notify_buyer(user: User, raw_pw: str, is_new: bool, order: Order | None = None):
     """支付成功后通过营销 bot 给买家发账号密码。"""
     from core.config import config
     token = config.marketing_bot_token
     if not token or not user.buyer_tg_id:
         return
     import httpx
+    order_no = order.order_no if order else ""
     if is_new:
         exp = user.expires_at.strftime('%Y-%m-%d %H:%M') if user.expires_at else '永久'
         text = (f"✅ 开通成功！\n"
@@ -213,10 +246,15 @@ async def _notify_buyer(user: User, raw_pw: str, is_new: bool):
                 f"账号：{user.username}\n"
                 f"密码：{raw_pw}\n"
                 f"到期：{exp}\n\n"
-                f"请妥善保管，到期后自动销毁。")
+                f"订单号：{order_no}\n"
+                f"请妥善保管，到期后自动销毁。\n"
+                f"售后请联系客服并提供订单号。")
     else:
         exp = user.expires_at.strftime('%Y-%m-%d %H:%M') if user.expires_at else '永久'
-        text = f"✅ 续期成功！\n账号：{user.username}\n新到期：{exp}"
+        text = (f"✅ 续期成功！\n"
+                f"账号：{user.username}\n"
+                f"新到期：{exp}\n\n"
+                f"订单号：{order_no}")
     try:
         async with httpx.AsyncClient(timeout=15) as c:
             r = await c.post(f"https://api.telegram.org/bot{token}/sendMessage",
