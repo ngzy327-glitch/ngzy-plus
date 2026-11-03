@@ -335,8 +335,34 @@ async def handle_update(token: str, upd: dict):
     # —— 预结算校验（必须 10s 内响应）——
     if "pre_checkout_query" in upd:
         pq = upd["pre_checkout_query"]
-        await _tg(token, "answerPreCheckoutQuery",
-                  pre_checkout_query_id=pq["id"], ok=True)
+        order_no = pq.get("invoice_payload") or ""
+        total_amount = pq.get("total_amount", 0)
+        ok, err = True, None
+        # 打赏：固定金额，放行
+        if order_no.startswith("tip:"):
+            if total_amount != _TIP_STARS:
+                ok, err = False, "打赏金额异常，请重新发起"
+        else:
+            async with SessionLocal() as s:
+                o = (await s.execute(
+                    select(Order).where(Order.order_no == order_no)
+                )).scalar_one_or_none()
+                if not o:
+                    ok, err = False, "订单不存在，请重新发起购买"
+                else:
+                    product = await s.get(Product, o.product_id)
+                    if not product or not product.enabled:
+                        ok, err = False, "商品已下架，请重新选择"
+                    else:
+                        cur_price = _invoice_amount(product)
+                        if cur_price != total_amount:
+                            ok, err = False, f"价格已变动（当前 {cur_price}⭐），请重新发起购买"
+        if ok:
+            await _tg(token, "answerPreCheckoutQuery",
+                      pre_checkout_query_id=pq["id"], ok=True)
+        else:
+            await _tg(token, "answerPreCheckoutQuery",
+                      pre_checkout_query_id=pq["id"], ok=False, error_message=err)
         return
 
     # —— 按钮回调 ——
