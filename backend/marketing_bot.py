@@ -54,6 +54,15 @@ _PAYSUPPORT = (
     "联系客服：@aaangzy"
 )
 
+# 机器人命令菜单（≡ 按钮中展示的所有功能）
+_MENU_COMMANDS = [
+    {"command": "start", "description": "🛒 购买套餐（控制台子账号）"},
+    {"command": "terms", "description": "📋 服务条款"},
+    {"command": "support", "description": "💬 客服支持"},
+    {"command": "paysupport", "description": "💰 支付支持 / 退款"},
+    {"command": "refund", "description": "↩️ 管理员退款"},
+]
+
 
 async def _tg(token: str, method: str, **kwargs):
     async with httpx.AsyncClient(timeout=35) as c:
@@ -188,6 +197,14 @@ async def handle_update(token: str, upd: dict):
             else:
                 await _tg(token, "sendMessage", chat_id=chat_id,
                           text="🛒 选择套餐：", reply_markup=kb)
+            # 快捷功能按钮
+            fn_kb = {"inline_keyboard": [
+                [{"text": "📋 服务条款", "callback_data": "fn:terms"},
+                 {"text": "💬 客服", "callback_data": "fn:support"}],
+                [{"text": "💰 支付支持", "callback_data": "fn:paysupport"}],
+            ]}
+            await _tg(token, "sendMessage", chat_id=chat_id,
+                      text="其他功能：", reply_markup=fn_kb)
         elif text.startswith("/terms"):
             await _tg(token, "sendMessage", chat_id=chat_id, text=_TERMS,
                       parse_mode="HTML", disable_web_page_preview=True)
@@ -242,6 +259,17 @@ async def handle_update(token: str, upd: dict):
             else:
                 await _tg(token, "sendMessage", chat_id=cid,
                           text=f"⏳ 订单 {order_no} 状态：{o.status}，支付成功后自动开通")
+        elif data.startswith("fn:"):
+            fn = data.split(":", 1)[1]
+            if fn == "terms":
+                await _tg(token, "sendMessage", chat_id=cid, text=_TERMS,
+                          parse_mode="HTML", disable_web_page_preview=True)
+            elif fn == "support":
+                await _tg(token, "sendMessage", chat_id=cid, text=_SUPPORT,
+                          parse_mode="HTML", disable_web_page_preview=True)
+            elif fn == "paysupport":
+                await _tg(token, "sendMessage", chat_id=cid, text=_PAYSUPPORT,
+                          parse_mode="HTML", disable_web_page_preview=True)
 
 
 _username_cache: str | None = None
@@ -266,6 +294,12 @@ async def run():
         return
     if not config.payment_provider_token and config.payment_currency.upper() != "XTR":
         log.warning("PAYMENT_PROVIDER_TOKEN 未配置且非 Stars 支付，发票可能无法发送")
+    # 注册命令菜单（≡ 按钮中展示所有功能）
+    try:
+        await _tg(token, "setMyCommands", commands=_MENU_COMMANDS)
+        log.info("📋 已注册命令菜单")
+    except Exception as e:
+        log.warning(f"setMyCommands 失败: {e}")
     offset = 0
     log.info(f"🤖 营销 bot 启动（支付货币：{config.payment_currency}）")
     while True:
