@@ -210,11 +210,6 @@ class OKPayGrabber:
                 self._done.add(key)
                 self.stats["success"] += 1
                 log.info(f"🤖 AI 路径成功 [{chat_title}] → button[{decision['button_index']}]")
-                self._bg(self._report_simple(
-                    chat_title, rp, ClaimResult(True),
-                    {"detect": time.time(), "done": time.time(), "mode": "ai",
-                     "feedback": "AI 已提交，结果未确认（未解析到金额）"},
-                    chat_id=key[0], msg_id=key[1]))
             return ok
         except Exception as e:
             log.warning(f"🤖 AI 路径异常: {e}")
@@ -384,6 +379,15 @@ class OKPayGrabber:
         """耗时初始化（通知绑定、浏览器、列群），不阻塞主监听。"""
         try:
             await self.notifier.bind(self.client, self.me)
+            # 启动通知：显示账号名称和 ID
+            try:
+                name = self.me.first_name or ""
+                if getattr(self.me, "last_name", None):
+                    name += f" {self.me.last_name}"
+                start_msg = f"🟢 账号已启动\n名称: {name}\nID: {self.me.id}"
+                await self.notifier.send(start_msg, user_id=self.run.notify_primary_id)
+            except Exception as e:
+                log.debug(f"启动通知发送失败: {e}")
         except Exception as e:
             log.debug(f"通知绑定失败: {e}")
         # 监控通知机器人绑定（独立 token 时单独绑定；复用同一 bot 则幂等）
@@ -1265,7 +1269,7 @@ class OKPayGrabber:
             if rp.kind == "captcha" and not r.retryable and n == 1:
                 ai_ok = await self._try_ai_fallback(chat_id, msg_id, rp, key, chat_title)
                 if ai_ok:
-                    result = (r, tm)
+                    result = (ClaimResult(True, amount=None), tm)
                     break
             last = (r, tm)
             # 答错 emoji 验证码：本账号无法重识别，交给检测账号处理，不空转
