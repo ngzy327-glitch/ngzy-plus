@@ -45,40 +45,70 @@ def _gen_order_no() -> str:
 
 
 async def seed_default_products(session):
-    """首次启动播种默认商品。"""
-    cnt = (await session.execute(select(Product))).scalars().first()
-    if cnt:
-        return
-    defaults = [
-        Product(name="天卡", price=1.0, stars=10, days=1, sort=0, note="1天体验"),
-        Product(name="周卡", price=18.88, days=7, sort=1, note="体验套餐，7 天有效"),
-        Product(name="月卡", price=50.0, days=30, sort=2, note="推荐，30 天有效"),
-        Product(name="季卡", price=120.0, days=90, sort=3, note="90 天有效，更划算"),
+    """首次启动播种默认商品（加强版 + 普通版各 4 个套餐）。
+
+    若已存在商品但缺少某 tier 的套餐，则补齐缺失的套餐（不删除已有）。"""
+    existing = (await session.execute(select(Product))).scalars().all()
+    existing_names = {(p.tier, p.name) for p in existing}
+
+    # 已有商品若未设 tier，默认归为加强版
+    for p in existing:
+        if not p.tier:
+            p.tier = "pro"
+
+    # 加强版：钱包网页验证、按钮彩金、关键词、kpay验证（不含法拉利xjhb）
+    pro_defaults = [
+        Product(name="天卡", price=5.0, days=1, tier="pro", sort=0, note="1天体验"),
+        Product(name="周卡", price=18.88, days=7, tier="pro", sort=1, note="7天有效"),
+        Product(name="月卡", price=70.0, days=30, tier="pro", sort=2, note="30天有效"),
+        Product(name="季卡", price=180.0, days=90, tier="pro", sort=3, note="90天有效"),
     ]
-    session.add_all(defaults)
+    # 普通版：关键词、按钮彩金、kpay验证（网页验证需自备 key）
+    std_defaults = [
+        Product(name="天卡", price=4.0, days=1, tier="std", sort=0, note="1天体验"),
+        Product(name="周卡", price=15.0, days=7, tier="std", sort=1, note="7天有效"),
+        Product(name="月卡", price=60.0, days=30, tier="std", sort=2, note="30天有效"),
+        Product(name="季卡", price=156.0, days=90, tier="std", sort=3, note="90天有效"),
+    ]
+    added = 0
+    for p in pro_defaults + std_defaults:
+        if (p.tier, p.name) not in existing_names:
+            session.add(p)
+            added += 1
     await session.commit()
-    log.info("🛒 已播种默认商品")
+    if added:
+        log.info(f"🛒 已播种/补齐 {added} 个商品")
 
 
 # ───────────────────── 业务服务 ─────────────────────
 
 async def find_or_create_sub_user(session, buyer_tg_id: int, buyer_username: str | None,
-                                 days: int) -> tuple[User, str, bool]:
+                                 days: int, tier: str = "pro",
+                                 max_accounts: int | None = None) -> tuple[User, str, bool]:
     """为买家开通/续期子账号。
 
     返回 (user, raw_password, is_new)。
     - 已存在 source=payment 且 buyer_tg_id 匹配的用户 → 续期 expires_at，密码不变
     - 不存在 → 新建，设置 expires_at = now + days
+    - tier/max_accounts 在新建时设置；续期时若已有值则保持
     """
     existing = (await session.execute(
         select(User).where(User.buyer_tg_id == buyer_tg_id, User.source == "payment")
     )).scalar_one_or_none()
+
+    # 各 tier 默认账号上限
+    if max_accounts is None:
+        max_accounts = 5 if tier == "pro" else 3
 
     now = datetime.utcnow()
     if existing:
         exp = _naive_utc(existing.expires_at) if existing.expires_at else None
         base = exp if exp and exp > now else now
         existing.expires_at = base + timedelta(days=days)
+        # 续期时更新 tier 和账号上限（取较大值，避免降级）
+        existing.tier = tier
+        if existing.max_accounts is None or max_accounts > existing.max_accounts:
+            existing.max_accounts = max_accounts
         await session.commit()
         await session.refresh(existing)
         return existing, "", False
@@ -91,12 +121,14 @@ async def find_or_create_sub_user(session, buyer_tg_id: int, buyer_username: str
         is_admin=False,
         expires_at=now + timedelta(days=days),
         source="payment",
+        tier=tier,
+        max_accounts=max_accounts,
         buyer_tg_id=buyer_tg_id,
     )
     session.add(u)
     await session.commit()
     await session.refresh(u)
-    log.info(f"🆕 开通子账号 {username}（{days} 天），买家 {buyer_username or buyer_tg_id}")
+    log.info(f"🆕 开通子账号 {username}（{tier}，{days} 天，上限{max_accounts}号），买家 {buyer_username or buyer_tg_id}")
     return u, raw_pw, True
 
 
@@ -152,8 +184,9 @@ async def deliver_order(session, order: Order) -> tuple[User | None, str]:
         return u, ""
     product = await session.get(Product, order.product_id)
     days = product.days if product else order.days
+    tier = product.tier if product else "pro"
     u, raw_pw, is_new = await find_or_create_sub_user(
-        session, order.buyer_tg_id, order.buyer_username, days)
+        session, order.buyer_tg_id, order.buyer_username, days, tier=tier)
     order.status = "delivered"
     order.web_user_id = u.id
     order.delivered_at = datetime.utcnow()
@@ -306,13 +339,15 @@ def check_user_active(user: User) -> None:
 # ───────────────────── 路由 ─────────────────────
 
 @router.get("/api/products")
-async def list_products(s=Depends(get_session)):
-    """公开：营销 bot 拉取商品列表。"""
-    rows = (await s.execute(
-        select(Product).where(Product.enabled.is_(True)).order_by(Product.sort, Product.id)
-    )).scalars().all()
-    return [{"id": r.id, "name": r.name, "price": r.price, "days": r.days, "note": r.note}
-            for r in rows]
+async def list_products(tier: str | None = None, s=Depends(get_session)):
+    """公开：营销 bot 拉取商品列表。可按 tier 过滤（pro/std）。"""
+    q = select(Product).where(Product.enabled.is_(True))
+    if tier:
+        q = q.where(Product.tier == tier)
+    q = q.order_by(Product.sort, Product.id)
+    rows = (await s.execute(q)).scalars().all()
+    return [{"id": r.id, "name": r.name, "price": r.price, "days": r.days,
+             "tier": r.tier, "note": r.note} for r in rows]
 
 
 class _OrderIn(BaseModel):
@@ -388,6 +423,7 @@ class _ProductIn(BaseModel):
     name: str
     price: float
     days: int
+    tier: str = "pro"
     enabled: bool = True
     sort: int = 0
     note: str | None = None
@@ -399,7 +435,7 @@ async def admin_products(user: User = Depends(get_current_user), s=Depends(get_s
         raise HTTPException(403)
     rows = (await s.execute(select(Product).order_by(Product.sort, Product.id))).scalars().all()
     return [{"id": r.id, "name": r.name, "price": r.price, "days": r.days,
-             "enabled": r.enabled, "sort": r.sort, "note": r.note} for r in rows]
+             "tier": r.tier, "enabled": r.enabled, "sort": r.sort, "note": r.note} for r in rows]
 
 
 @router.post("/api/admin/products")

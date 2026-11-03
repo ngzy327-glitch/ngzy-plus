@@ -100,10 +100,13 @@ def _invoice_amount(product: Product) -> int:
     return int(round(product.price * 100))
 
 
-async def _products_keyboard():
+async def _products_keyboard(tier: str = "pro"):
+    """生成某一档位的商品列表按钮。tier: pro(加强) / std(普通)"""
     async with SessionLocal() as s:
         rows = (await s.execute(
-            select(Product).where(Product.enabled.is_(True))
+            select(Product).where(
+                Product.enabled.is_(True),
+                Product.tier == tier)
             .order_by(Product.sort, Product.id))).scalars().all()
     if not rows:
         return None
@@ -111,7 +114,29 @@ async def _products_keyboard():
     for p in rows:
         label = f"{p.name}  ¥{p.price:g}  ({p.days}天)"
         kb.append([{"text": label, "callback_data": f"buy:{p.id}"}])
+    # 返回上一级
+    kb.append([{"text": "⬅️ 返回", "callback_data": "tier:back"}])
     return {"inline_keyboard": kb}
+
+
+def _tier_keyboard():
+    """分档选择按钮：加强 / 普通"""
+    return {"inline_keyboard": [
+        [{"text": "🚀 加强版", "callback_data": "tier:pro"}],
+        [{"text": "⚡ 普通版", "callback_data": "tier:std"}],
+    ]}
+
+
+_TIER_NOTE = (
+    "📝 <b>版本说明</b>\n\n"
+    "🚀 <b>加强版</b>：钱包网页验证、按钮彩金、关键词、kpay验证\n"
+    "   （不包含法拉利xjhb）\n"
+    "   📝 可登录 <b>5</b> 个账号\n\n"
+    "⚡ <b>普通版</b>：关键词、按钮彩金、kpay验证\n"
+    "   （网页验证需自备 key）\n"
+    "   📝 可登录 <b>3</b> 个账号\n\n"
+    "📝 法拉利xjhb 需自备打码 key"
+)
 
 
 async def _send_invoice(token, chat_id, product: Product, order_no: str):
@@ -205,12 +230,11 @@ async def handle_update(token: str, upd: dict):
             return
         text = msg.get("text", "")
         if text in ("/start", "/start@" + (await _bot_username(token))):
-            kb = await _products_keyboard()
-            if not kb:
-                await _tg(token, "sendMessage", chat_id=chat_id, text="暂无可售商品")
-            else:
-                await _tg(token, "sendMessage", chat_id=chat_id,
-                          text="🛒 选择套餐：", reply_markup=kb)
+            tier_kb = _tier_keyboard()
+            await _tg(token, "sendMessage", chat_id=chat_id,
+                      text="🛒 请选择版本：", reply_markup=tier_kb)
+            await _tg(token, "sendMessage", chat_id=chat_id,
+                      text=_TIER_NOTE, parse_mode="HTML")
             # 快捷功能按钮
             fn_kb = {"inline_keyboard": [
                 [{"text": "📋 服务条款", "callback_data": "fn:terms"},
@@ -245,7 +269,21 @@ async def handle_update(token: str, upd: dict):
         cid = cb["message"]["chat"]["id"]
         data = cb.get("data", "")
         await _tg(token, "answerCallbackQuery", callback_query_id=cb["id"])
-        if data.startswith("buy:"):
+        if data.startswith("tier:"):
+            tier = data.split(":", 1)[1]
+            if tier == "back":
+                # 返回分档选择
+                await _tg(token, "sendMessage", chat_id=cid,
+                          text="🛒 请选择版本：", reply_markup=_tier_keyboard())
+                return
+            tier_name = "🚀 加强版" if tier == "pro" else "⚡ 普通版"
+            kb = await _products_keyboard(tier)
+            if not kb:
+                await _tg(token, "sendMessage", chat_id=cid, text="暂无可售商品")
+            else:
+                await _tg(token, "sendMessage", chat_id=cid,
+                          text=f"{tier_name} 套餐：", reply_markup=kb)
+        elif data.startswith("buy:"):
             pid = int(data.split(":")[1])
             buyer = cb["from"]
             async with SessionLocal() as s:

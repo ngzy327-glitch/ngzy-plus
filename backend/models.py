@@ -29,6 +29,10 @@ class User(Base):
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     # 来源：manual（管理员手动）/ payment（营销 bot 自动开通）
     source: Mapped[str] = mapped_column(String(16), default="manual")
+    # 套餐版本：pro（加强）/ std（普通），管理员手动开通的为空
+    tier: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # 可登录的 TG 账号数量上限（pro=5, std=3），管理员/NULL=不限
+    max_accounts: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # 付款买家的 Telegram user_id（便于 bot 回访）
     buyer_tg_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -251,6 +255,7 @@ class Product(Base):
     price: Mapped[float] = mapped_column(Float, default=0)  # 法币售价（元）
     stars: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 固定 Stars 数，覆盖汇率换算
     days: Mapped[int] = mapped_column(Integer, default=30)  # 开通后的有效期天数
+    tier: Mapped[str] = mapped_column(String(16), default="pro")  # pro(加强) / std(普通)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     sort: Mapped[int] = mapped_column(Integer, default=0)
     note: Mapped[str | None] = mapped_column(String(255), nullable=True)

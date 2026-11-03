@@ -132,15 +132,28 @@ async def _save_account(client: TelegramClient, s: AsyncSession,
     session_string = client.session.save()
     phone = me.phone or f"user_{me.id}"
 
-    # 自动给通知 bot 发 /start，让 bot 能私聊推送领取通知
-    await _bind_notify_bot(client, me)
-
     acc = (await s.execute(
         select(Account).where(Account.phone == phone)
     )).scalar_one_or_none()
+
+    # 账号数量上限检查：仅当新增账号（acc 不存在）或认领无主账号时才检查
+    if owner_id is not None and (acc is None or acc.owner_id is None):
+        owner = await s.get(User, owner_id)
+        if owner and not owner.is_admin and owner.max_accounts is not None:
+            from sqlalchemy import func as _func, select as _select
+            cnt = (await s.execute(
+                _select(_func.count(Account.id)).where(Account.owner_id == owner_id)
+            )).scalar() or 0
+            if cnt >= owner.max_accounts:
+                raise HTTPException(
+                    403, f"账号数量已达上限（{owner.max_accounts} 个），请升级套餐或停用旧账号")
+
     if acc is not None and owner_id is not None and acc.owner_id is not None \
             and acc.owner_id != owner_id and not allow_owner_change:
         raise HTTPException(403, "该 Telegram 账号已绑定其他用户")
+
+    # 自动给通知 bot 发 /start，让 bot 能私聊推送领取通知
+    await _bind_notify_bot(client, me)
     if acc is None:
         acc = Account(phone=phone, owner_id=owner_id)
         s.add(acc)
