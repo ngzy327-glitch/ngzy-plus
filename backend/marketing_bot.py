@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 import httpx
 from sqlalchemy import select
@@ -138,6 +139,24 @@ _TIER_NOTE = (
     "📝 法拉利xjhb 需自备打码 key"
 )
 
+# 打赏金额（Stars）
+_TIP_STARS = 88
+
+
+async def _send_tip_invoice(token: str, chat_id: int, from_id: int):
+    """打赏发票：固定 88 Stars，不需要 provider_token。"""
+    payload = f"tip:{from_id}:{int(time.time() * 1000)}"
+    await _tg(token, "sendInvoice",
+              chat_id=chat_id,
+              title="打赏支持",
+              description=f"感谢支持，打赏 {_TIP_STARS} Stars（不兑换任何服务）",
+              payload=payload,
+              currency="XTR",
+              prices=[{"label": "打赏", "amount": _TIP_STARS}],
+              need_name=False,
+              need_phone_number=False,
+              need_email=False)
+
 
 async def _send_invoice(token, chat_id, product: Product, order_no: str):
     """发送 Telegram 发票。"""
@@ -211,6 +230,17 @@ async def handle_update(token: str, upd: dict):
         if "successful_payment" in msg:
             sp = msg["successful_payment"]
             order_no = sp.get("invoice_payload")
+            # 打赏：不走订单/交付，只道谢并通知管理员
+            if (order_no or "").startswith("tip:"):
+                stars = sp.get("total_amount")
+                buyer = msg.get("from") or {}
+                uname = buyer.get("username")
+                who = f"@{uname}" if uname else str(buyer.get("id"))
+                await _tg(token, "sendMessage", chat_id=chat_id,
+                          text=f"🎁 感谢打赏 {stars} Stars！")
+                await send_admin_message(
+                    f"🎁 <b>收到打赏</b>\n用户：{who}\n金额：{stars} Stars")
+                return
             async with SessionLocal() as s:
                 o = (await s.execute(
                     select(Order).where(Order.order_no == order_no)
@@ -240,6 +270,7 @@ async def handle_update(token: str, upd: dict):
                 [{"text": "📋 服务条款", "callback_data": "fn:terms"},
                  {"text": "💬 客服", "callback_data": "fn:support"}],
                 [{"text": "💰 支付支持", "callback_data": "fn:paysupport"}],
+                [{"text": "🎁 打赏 88 Stars", "callback_data": "tip"}],
             ]}
             await _tg(token, "sendMessage", chat_id=chat_id,
                       text="其他功能：", reply_markup=fn_kb)
@@ -311,6 +342,8 @@ async def handle_update(token: str, upd: dict):
             else:
                 await _tg(token, "sendMessage", chat_id=cid,
                           text=f"⏳ 订单 {order_no} 状态：{o.status}，支付成功后自动开通")
+        elif data == "tip":
+            await _send_tip_invoice(token, cid, cb["from"]["id"])
         elif data.startswith("fn:"):
             fn = data.split(":", 1)[1]
             if fn == "terms":
