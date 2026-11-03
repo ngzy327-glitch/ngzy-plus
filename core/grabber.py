@@ -845,6 +845,16 @@ class OKPayGrabber:
             log.error(f"消息处理异常（不影响监听）: {e}")
 
     async def _handle_message(self, event):
+        # 旧消息的编辑事件直接忽略：红包 bot 会持续编辑历史消息（剩余数/已抢完），
+        # 服务重启后内存去重丢失，会把昨天领过的红包当成新红包再处理一遍。
+        _m = getattr(event, "message", None)
+        if _m is not None and getattr(_m, "edit_date", None) is not None:
+            try:
+                age = time.time() - (_m.date.timestamp() if _m.date else time.time())
+            except Exception:
+                age = 0
+            if age > 3600:
+                return
         # 群内 @监控机器人 命令：「监控 @xxx」添加监控（独立于红包监控开关）
         _cmd_msg = getattr(event, "message", None)
         if _cmd_msg is not None:
@@ -1077,6 +1087,15 @@ class OKPayGrabber:
             return None
         if self._attempts.get(key, 0) >= self.run.max_attempts:
             return None
+        # 跨重启的终态去重：已成功/已判定不可再领的红包不再重复尝试
+        from . import cache
+        acct_id = getattr(self.me, "id", 0)
+        try:
+            if await cache.get(f"rp:claimdone:{acct_id}:{chat_id}:{msg_id}"):
+                self._done.add(key)
+                return None
+        except Exception:
+            pass
 
         # dm_captcha 快路径：不需要群消息对象，直接走 /start → 私聊解题
         if rp.kind == "dm_captcha" and rp.start_param and rp.webapp_bot:
@@ -1612,6 +1631,11 @@ class OKPayGrabber:
                 await self.on_record(record)
             except Exception:
                 pass
+        # 终态标记（跨重启持久化）：成功或明确不可再领的红包不再重复处理
+        if (r.ok or not r.retryable) and chat_id and msg_id:
+            from . import cache
+            acct_id = getattr(self.me, "id", 0)
+            await cache.set(f"rp:claimdone:{acct_id}:{chat_id}:{msg_id}", "1", ex=172800)
 
         # 通知追加：来源账号 + 群组ID + 领取金额 + 消息/红包直达链接
         push_report = self._notify_text(report)
@@ -1674,6 +1698,15 @@ class OKPayGrabber:
                 await self.on_record(record)
             except Exception as e:
                 log.debug(f"记录持久化失败: {e}")
+        # 终态标记（跨重启持久化）：成功或明确不可再领的红包不再重复处理
+        if r.ok or not r.retryable:
+            _cid0 = getattr(msg, "chat_id", None)
+            _mid0 = getattr(msg, "id", None)
+            if _cid0 and _mid0:
+                from . import cache
+                await cache.set(
+                    f"rp:claimdone:{getattr(self.me, 'id', 0)}:{_cid0}:{_mid0}",
+                    "1", ex=172800)
 
         # 通知追加：来源账号 + 群组ID + 领取金额 + 消息/红包直达链接
         push_report = self._notify_text(report)
