@@ -19,7 +19,7 @@ from sqlalchemy import select
 
 from core.config import config
 from .db import SessionLocal
-from .models import Order, Product
+from .models import Order, Product, User
 from .subscription import deliver_order, place_order
 
 log = logging.getLogger("marketing-bot")
@@ -63,6 +63,7 @@ _MENU_COMMANDS = [
     {"command": "paysupport", "description": "💰 支付支持 / 退款"},
     {"command": "refund", "description": "↩️ 管理员退款"},
     {"command": "orders", "description": "📋 近期订单（管理员）"},
+    {"command": "broadcast", "description": "📢 群发公告（管理员）"},
 ]
 
 
@@ -265,6 +266,52 @@ async def _handle_orders(token: str, chat_id: int, from_id: int, text: str):
               text="\n".join(lines), parse_mode="HTML")
 
 
+async def _handle_broadcast(token: str, chat_id: int, from_id: int, text: str):
+    """管理员群发公告：/broadcast <内容>。发给所有有 buyer_tg_id 的用户。"""
+    if from_id != config.marketing_admin_id or config.marketing_admin_id == 0:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="❌ 无权操作，仅管理员可群发公告")
+        return
+    content = text.strip().split(maxsplit=1)
+    if len(content) < 2 or not content[1].strip():
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="用法：<code>/broadcast 公告内容</code>\n支持多行文字",
+                  parse_mode="HTML")
+        return
+    announcement = content[1].strip()
+    # 加公告前缀
+    full_text = f"📢 <b>公告</b>\n\n{announcement}"
+    async with SessionLocal() as s:
+        users = (await s.execute(
+            select(User).where(User.buyer_tg_id.isnot(None))
+        )).scalars().all()
+    if not users:
+        await _tg(token, "sendMessage", chat_id=chat_id, text="暂无用户可发送")
+        return
+    targets = [u for u in users if u.buyer_tg_id and u.buyer_tg_id != from_id]
+    total = len(targets)
+    success, fail = 0, 0
+    await _tg(token, "sendMessage", chat_id=chat_id,
+              text=f"📤 开始群发，共 {total} 个用户...")
+    for u in targets:
+        try:
+            res = await _tg(token, "sendMessage",
+                            chat_id=u.buyer_tg_id,
+                            text=full_text,
+                            parse_mode="HTML",
+                            disable_web_page_preview=True)
+            if res.get("ok"):
+                success += 1
+            else:
+                fail += 1
+        except Exception:
+            fail += 1
+        # 限速，避免触发 Telegram 30 msg/s 限制
+        await asyncio.sleep(0.05)
+    await _tg(token, "sendMessage", chat_id=chat_id,
+              text=f"✅ 群发完成\n成功 {success} / 失败 {fail} / 共 {total}")
+
+
 async def handle_update(token: str, upd: dict):
     # —— 结算支付成功 ——
     if "message" in upd:
@@ -330,6 +377,8 @@ async def handle_update(token: str, upd: dict):
             await _handle_refund(token, chat_id, msg["from"]["id"], text)
         elif text.startswith("/orders"):
             await _handle_orders(token, chat_id, msg["from"]["id"], text)
+        elif text.startswith("/broadcast"):
+            await _handle_broadcast(token, chat_id, msg["from"]["id"], text)
         return
 
     # —— 预结算校验（必须 10s 内响应）——
