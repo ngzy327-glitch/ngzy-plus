@@ -83,9 +83,38 @@ class Config:
 
     # —— 通知机器人（领取状态由 bot 私聊推送给账号本人，不用账号自己发消息暴露）——
     notify_bot_token: str = os.getenv("NOTIFY_BOT_TOKEN", "")
+    # —— 监控通知机器人（独立于领取通知，监控指定用户/机器人发消息时推送）——
+    # 留空则复用 notify_bot_token；填了则用独立 bot 推送监控通知
+    monitor_bot_token: str = os.getenv("MONITOR_BOT_TOKEN", "")
+
+    # —— 监控通知：指定用户/机器人发消息时推送提醒（逗号分隔，小写不带@）——
+    # 例：MONITOR_USERNAMES=vip332,hsyljqrbot
+    monitor_usernames: set[str] = field(
+        default_factory=lambda: {
+            u.strip().lower().lstrip("@")
+            for u in (os.getenv("MONITOR_USERNAMES") or "").split(",")
+            if u.strip()
+        })
 
     # —— 跨账号红包共享：通信频道（用 notify bot 广播红包事件，记录可见）——
     broadcast_channel: int = int(os.getenv("BROADCAST_CHANNEL") or "0")
+
+    # —— 监控通知推送目标群（负数群 ID；0=私聊 notify_primary_id）——
+    monitor_chat_id: int = int(os.getenv("MONITOR_CHAT_ID") or "0")
+
+    # —— 营销 bot（独立，售卖控制台子账号）——
+    marketing_bot_token: str = os.getenv("MARKETING_BOT_TOKEN", "")
+    console_url: str = os.getenv("CONSOLE_URL", "https://wudie.work")
+    # Telegram 内置支付：BotFather → Payments → 选提供商获取 token（Stars 支付留空）
+    payment_provider_token: str = os.getenv("PAYMENT_PROVIDER_TOKEN", "")
+    payment_currency: str = os.getenv("PAYMENT_CURRENCY", "XTR")  # XTR=Stars, CNY/USD=法币
+    # 汇率：人民币→USDT→Stars，Stars 数量向上取整
+    cny_per_usdt: float = float(os.getenv("CNY_PER_USDT", "6.63"))
+    stars_per_usdt: int = int(os.getenv("STARS_PER_USDT", "67"))
+    # Stars 收款账号（个人 TG user_id），买家向此号转账 Stars
+    stars_payee_user_id: int = int(os.getenv("STARS_PAYEE_USER_ID", "0") or "0")
+    # 营销 bot 管理员 TG user_id（可执行 /refund 退款等管理操作）
+    marketing_admin_id: int = int(os.getenv("MARKETING_ADMIN_ID", "0") or "0")
 
     # —— 验证码视觉识别 ——
     vision_api_key: str = os.getenv("VISION_API_KEY", "")
@@ -153,6 +182,9 @@ class RunConfig:
     vision_providers: list[dict] = None  # [{'model','tag','api_key','base_url'}]：多厂商并发
     capmonster_key: str = ""             # CapMonster Cloud API key（福利来 hCaptcha 用）
     notify_primary_id: int | None = None  # 首要通知账号（None=通知账号本人）
+    monitor_bot_token: str = ""           # 监控通知机器人 token（空=复用 notify_bot_token）
+    monitor_usernames: set[str] = None    # 监控通知名单（小写 username，命中即推送提醒）
+    monitor_chat_id: int = 0              # 监控通知目标群（负数群 ID；0=私聊 notify_primary_id）
     disabled_chat_ids: set[int] = None   # 关闭了秒包的 chat_id 集合（不在集合内=默认开启）
     monitor_enabled: bool = True         # 是否监控红包消息
     claim_enabled: bool = True           # 是否参与秒包领取
@@ -229,6 +261,8 @@ class RunConfig:
             self.blocked_chat_ids = set()
         if self.blocked_sender_ids is None:
             self.blocked_sender_ids = set()
+        if self.monitor_usernames is None:
+            self.monitor_usernames = set()
 
     @classmethod
     def from_config(cls, session: str | None = None) -> "RunConfig":
@@ -239,5 +273,7 @@ class RunConfig:
             vision_providers=list(config.vision_providers),
             max_attempts=config.max_attempts, notify_bot_token=config.notify_bot_token,
             chrome_path=config.chrome_path,
+            monitor_bot_token=config.monitor_bot_token,
+            monitor_usernames=set(config.monitor_usernames),
             modules={"direct": True, "captcha": True, "webapp": True, "fulilai": True},
         )

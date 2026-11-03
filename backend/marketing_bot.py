@@ -1,0 +1,379 @@
+"""营销 bot：售卖控制台子账号（Telegram 内置支付）。
+
+- /start → 商品列表（inline keyboard）
+- 点击商品 → 创建订单 + 发送 Telegram 发票（sendInvoice）
+- 用户支付 → pre_checkout_query 确认 → successful_payment 后自动开通并通知
+
+用 Bot API getUpdates 长轮询。支付配置：
+  PAYMENT_PROVIDER_TOKEN：BotFather → Payments 获取（Stars 支付留空）
+  PAYMENT_CURRENCY：XTR（Stars）或 CNY/USD（法币）
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+
+import httpx
+from sqlalchemy import select
+
+from core.config import config
+from .db import SessionLocal
+from .models import Order, Product
+from .subscription import deliver_order, place_order
+
+log = logging.getLogger("marketing-bot")
+_API = "https://api.telegram.org/bot{token}/{method}"
+
+_TERMS = (
+    "📋 <b>服务条款</b>\n\n"
+    "1. 本服务为控制台子账号使用权，按购买时长开通，到期自动销毁。\n"
+    "2. 账号仅限本人使用，禁止转借、共享、出售，违者封号且不退款。\n"
+    "3. 禁止利用本服务从事违法违规活动，违者立即封号并追究责任。\n"
+    "4. 因用户违规导致的损失由用户自行承担。\n"
+    "5. 服务正常运行期间，非不可抗力造成的中断按剩余时长比例退款。\n"
+    "6. 购买即视为已阅读并同意以上条款。\n\n"
+    "如有疑问请使用 /support 联系客服。"
+)
+
+_SUPPORT = (
+    "💬 <b>客服支持</b>\n\n"
+    "使用中遇到问题请通过以下方式联系：\n"
+    "• 客服：@clvvvbl\n"
+    "• 控制台：" + (config.console_url or "") + "\n"
+    "• 支付问题请使用 /paysupport\n\n"
+    "⚠️ 请注意：Telegram 官方客服或 @botsupport 无法处理通过本 bot 完成的购买，"
+    "所有售后问题请直接联系本 bot 客服。"
+)
+
+_PAYSUPPORT = (
+    "💰 <b>支付支持</b>\n\n"
+    "如遇到支付相关问题（未到账、重复扣款、申请退款等）：\n\n"
+    "1. 请先确认订单状态，发送订单号给客服 @clvvvbl。\n"
+    "2. 退款申请需在购买后 7 天内提出，且账号未被封禁。\n"
+    "3. 退款将原路退回至您的 Telegram Stars 余额。\n\n"
+    "联系客服：@clvvvbl"
+)
+
+# 机器人命令菜单（≡ 按钮中展示的所有功能）
+_MENU_COMMANDS = [
+    {"command": "start", "description": "🛒 购买套餐（控制台子账号）"},
+    {"command": "terms", "description": "📋 服务条款"},
+    {"command": "support", "description": "💬 客服支持"},
+    {"command": "paysupport", "description": "💰 支付支持 / 退款"},
+    {"command": "refund", "description": "↩️ 管理员退款"},
+]
+
+
+async def _tg(token: str, method: str, **kwargs):
+    async with httpx.AsyncClient(timeout=35) as c:
+        r = await c.post(_API.format(token=token, method=method), json=kwargs)
+        return r.json()
+
+
+async def send_admin_message(text: str) -> bool:
+    """通过营销 bot 给管理员发消息（用于每日报表等）。"""
+    token = config.marketing_bot_token
+    admin = config.marketing_admin_id
+    if not token or not admin:
+        return False
+    try:
+        res = await _tg(token, "sendMessage", chat_id=admin, text=text, parse_mode="HTML")
+        return bool(res.get("ok"))
+    except Exception as e:
+        log.error(f"发送管理员消息失败: {e}")
+        return False
+
+
+def _invoice_amount(product: Product) -> int:
+    """Telegram 发票金额。
+
+    - XTR(Stars)：优先用商品固定 stars；否则按汇率 ¥→USDT→Stars 向上取整
+    - 法币：最小单位（分）
+    """
+    import math
+    cur = config.payment_currency.upper()
+    if cur == "XTR":
+        if product.stars:
+            return max(1, int(product.stars))
+        usdt = product.price / config.cny_per_usdt
+        return max(1, math.ceil(usdt * config.stars_per_usdt))
+    return int(round(product.price * 100))
+
+
+async def _products_keyboard(tier: str = "pro"):
+    """生成某一档位的商品列表按钮。tier: pro(加强) / std(普通)"""
+    async with SessionLocal() as s:
+        rows = (await s.execute(
+            select(Product).where(
+                Product.enabled.is_(True),
+                Product.tier == tier)
+            .order_by(Product.sort, Product.id))).scalars().all()
+    if not rows:
+        return None
+    kb = []
+    for p in rows:
+        label = f"{p.name}  ¥{p.price:g}  ({p.days}天)"
+        kb.append([{"text": label, "callback_data": f"buy:{p.id}"}])
+    # 返回上一级
+    kb.append([{"text": "⬅️ 返回", "callback_data": "tier:back"}])
+    return {"inline_keyboard": kb}
+
+
+def _tier_keyboard():
+    """分档选择按钮：加强 / 普通"""
+    return {"inline_keyboard": [
+        [{"text": "🚀 加强版", "callback_data": "tier:pro"}],
+        [{"text": "⚡ 普通版", "callback_data": "tier:std"}],
+    ]}
+
+
+_TIER_NOTE = (
+    "📝 <b>版本说明</b>\n\n"
+    "🚀 <b>加强版</b>：钱包网页验证、按钮彩金、关键词、kpay验证\n"
+    "   （不包含法拉利xjhb）\n"
+    "   📝 可登录 <b>5</b> 个账号\n\n"
+    "⚡ <b>普通版</b>：关键词、按钮彩金、kpay验证\n"
+    "   （网页验证需自备 key）\n"
+    "   📝 可登录 <b>3</b> 个账号\n\n"
+    "📝 法拉利xjhb 需自备打码 key"
+)
+
+
+async def _send_invoice(token, chat_id, product: Product, order_no: str):
+    """发送 Telegram 发票。"""
+    currency = config.payment_currency.upper()
+    provider_token = config.payment_provider_token
+    # Stars 支付 provider_token 为空串
+    payload = {"provider_token": provider_token} if provider_token else {}
+    await _tg(token, "sendInvoice",
+              chat_id=chat_id,
+              title=product.name,
+              description=f"{product.name} · {product.days}天控制台使用权",
+              payload=order_no,
+              currency=currency,
+              prices=[{"label": product.name, "amount": _invoice_amount(product)}],
+              need_name=False,
+              need_phone_number=False,
+              need_email=False,
+              **payload)
+
+
+async def _handle_refund(token: str, chat_id: int, from_id: int, text: str):
+    """管理员退款：/refund <订单号>。调用 refundStarPayment 退回 Stars。"""
+    if from_id != config.marketing_admin_id or config.marketing_admin_id == 0:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="❌ 无权操作，仅管理员可执行退款")
+        return
+    parts = text.strip().split(maxsplit=1)
+    if len(parts) < 2:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="用法：/refund <订单号>")
+        return
+    order_no = parts[1].strip()
+    async with SessionLocal() as s:
+        o = (await s.execute(
+            select(Order).where(Order.order_no == order_no))).scalar_one_or_none()
+        if not o:
+            await _tg(token, "sendMessage", chat_id=chat_id, text="❌ 订单不存在")
+            return
+        if not o.telegram_charge_id:
+            await _tg(token, "sendMessage", chat_id=chat_id,
+                      text="❌ 该订单无 Telegram 支付凭证，无法退款")
+            return
+        if o.status == "refunded":
+            await _tg(token, "sendMessage", chat_id=chat_id, text="该订单已退款")
+            return
+        # 调用 Telegram 退款接口
+        res = await _tg(token, "refundStarPayment",
+                        user_id=o.buyer_tg_id,
+                        telegram_payment_charge_id=o.telegram_charge_id)
+        if not res.get("ok"):
+            await _tg(token, "sendMessage", chat_id=chat_id,
+                      text=f"❌ 退款失败：{res.get('description', '未知错误')}")
+            return
+        o.status = "refunded"
+        await s.commit()
+        # 通知买家
+        try:
+            await _tg(token, "sendMessage", chat_id=o.buyer_tg_id,
+                      text=f"✅ 订单 {order_no} 已退款，Stars 已退回您的余额。")
+        except Exception:
+            pass
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text=f"✅ 订单 {order_no} 退款成功，已通知买家 {o.buyer_tg_id}")
+
+
+async def handle_update(token: str, upd: dict):
+    # —— 结算支付成功 ——
+    if "message" in upd:
+        msg = upd["message"]
+        chat_id = msg["chat"]["id"]
+        if "successful_payment" in msg:
+            sp = msg["successful_payment"]
+            order_no = sp.get("invoice_payload")
+            async with SessionLocal() as s:
+                o = (await s.execute(
+                    select(Order).where(Order.order_no == order_no)
+                )).scalar_one_or_none()
+                if not o:
+                    await _tg(token, "sendMessage", chat_id=chat_id,
+                              text=f"❌ 订单 {order_no} 不存在")
+                    return
+                if o.status == "delivered":
+                    return  # 幂等：已交付不再重复开通
+                o.status = "paid"
+                from datetime import datetime
+                o.paid_at = datetime.utcnow()
+                o.telegram_charge_id = sp.get("telegram_payment_charge_id")
+                o.provider_charge_id = sp.get("provider_payment_charge_id")
+                await deliver_order(s, o)
+            return
+        text = msg.get("text", "")
+        if text in ("/start", "/start@" + (await _bot_username(token))):
+            tier_kb = _tier_keyboard()
+            await _tg(token, "sendMessage", chat_id=chat_id,
+                      text="🛒 请选择版本：", reply_markup=tier_kb)
+            await _tg(token, "sendMessage", chat_id=chat_id,
+                      text=_TIER_NOTE, parse_mode="HTML")
+            # 快捷功能按钮
+            fn_kb = {"inline_keyboard": [
+                [{"text": "📋 服务条款", "callback_data": "fn:terms"},
+                 {"text": "💬 客服", "callback_data": "fn:support"}],
+                [{"text": "💰 支付支持", "callback_data": "fn:paysupport"}],
+            ]}
+            await _tg(token, "sendMessage", chat_id=chat_id,
+                      text="其他功能：", reply_markup=fn_kb)
+        elif text.startswith("/terms"):
+            await _tg(token, "sendMessage", chat_id=chat_id, text=_TERMS,
+                      parse_mode="HTML", disable_web_page_preview=True)
+        elif text.startswith("/support"):
+            await _tg(token, "sendMessage", chat_id=chat_id, text=_SUPPORT,
+                      parse_mode="HTML", disable_web_page_preview=True)
+        elif text.startswith("/paysupport"):
+            await _tg(token, "sendMessage", chat_id=chat_id, text=_PAYSUPPORT,
+                      parse_mode="HTML", disable_web_page_preview=True)
+        elif text.startswith("/refund"):
+            await _handle_refund(token, chat_id, msg["from"]["id"], text)
+        return
+
+    # —— 预结算校验（必须 10s 内响应）——
+    if "pre_checkout_query" in upd:
+        pq = upd["pre_checkout_query"]
+        await _tg(token, "answerPreCheckoutQuery",
+                  pre_checkout_query_id=pq["id"], ok=True)
+        return
+
+    # —— 按钮回调 ——
+    if "callback_query" in upd:
+        cb = upd["callback_query"]
+        cid = cb["message"]["chat"]["id"]
+        data = cb.get("data", "")
+        await _tg(token, "answerCallbackQuery", callback_query_id=cb["id"])
+        if data.startswith("tier:"):
+            tier = data.split(":", 1)[1]
+            if tier == "back":
+                # 返回分档选择
+                await _tg(token, "sendMessage", chat_id=cid,
+                          text="🛒 请选择版本：", reply_markup=_tier_keyboard())
+                return
+            tier_name = "🚀 加强版" if tier == "pro" else "⚡ 普通版"
+            kb = await _products_keyboard(tier)
+            if not kb:
+                await _tg(token, "sendMessage", chat_id=cid, text="暂无可售商品")
+            else:
+                await _tg(token, "sendMessage", chat_id=cid,
+                          text=f"{tier_name} 套餐：", reply_markup=kb)
+        elif data.startswith("buy:"):
+            pid = int(data.split(":")[1])
+            buyer = cb["from"]
+            async with SessionLocal() as s:
+                product = await s.get(Product, pid)
+                if not product or not product.enabled:
+                    await _tg(token, "sendMessage", chat_id=cid, text="❌ 商品不存在或已下架")
+                    return
+                try:
+                    order = await place_order(s, pid, buyer["id"],
+                                              buyer.get("username"), "telegram")
+                except ValueError as e:
+                    await _tg(token, "sendMessage", chat_id=cid, text=f"❌ {e}")
+                    return
+                await _send_invoice(token, cid, product, order.order_no)
+        elif data.startswith("query:"):
+            order_no = data.split(":", 1)[1]
+            async with SessionLocal() as s:
+                o = (await s.execute(
+                    select(Order).where(Order.order_no == order_no))).scalar_one_or_none()
+            if not o:
+                await _tg(token, "sendMessage", chat_id=cid, text="订单不存在")
+            elif o.status == "delivered":
+                await _tg(token, "sendMessage", chat_id=cid,
+                          text=f"✅ 订单 {order_no} 已交付，账号已发至本对话")
+            else:
+                await _tg(token, "sendMessage", chat_id=cid,
+                          text=f"⏳ 订单 {order_no} 状态：{o.status}，支付成功后自动开通")
+        elif data.startswith("fn:"):
+            fn = data.split(":", 1)[1]
+            if fn == "terms":
+                await _tg(token, "sendMessage", chat_id=cid, text=_TERMS,
+                          parse_mode="HTML", disable_web_page_preview=True)
+            elif fn == "support":
+                await _tg(token, "sendMessage", chat_id=cid, text=_SUPPORT,
+                          parse_mode="HTML", disable_web_page_preview=True)
+            elif fn == "paysupport":
+                await _tg(token, "sendMessage", chat_id=cid, text=_PAYSUPPORT,
+                          parse_mode="HTML", disable_web_page_preview=True)
+
+
+_username_cache: str | None = None
+
+
+async def _bot_username(token: str) -> str:
+    global _username_cache
+    if _username_cache:
+        return _username_cache
+    try:
+        r = await _tg(token, "getMe")
+        _username_cache = r.get("result", {}).get("username", "")
+    except Exception:
+        _username_cache = ""
+    return _username_cache or ""
+
+
+async def run():
+    token = config.marketing_bot_token
+    if not token:
+        log.warning("MARKETING_BOT_TOKEN 未配置，营销 bot 不启动")
+        return
+    if not config.payment_provider_token and config.payment_currency.upper() != "XTR":
+        log.warning("PAYMENT_PROVIDER_TOKEN 未配置且非 Stars 支付，发票可能无法发送")
+    # 注册命令菜单（≡ 按钮中展示所有功能）
+    try:
+        await _tg(token, "setMyCommands", commands=_MENU_COMMANDS)
+        log.info("📋 已注册命令菜单")
+    except Exception as e:
+        log.warning(f"setMyCommands 失败: {e}")
+    offset = 0
+    log.info(f"🤖 营销 bot 启动（支付货币：{config.payment_currency}）")
+    while True:
+        try:
+            async with httpx.AsyncClient(timeout=40) as c:
+                r = await c.get(_API.format(token=token, method="getUpdates"),
+                                params={"offset": offset, "timeout": 30,
+                                        "allowed_updates": ["message", "callback_query",
+                                                            "pre_checkout_query"]})
+                data = r.json()
+            if not data.get("ok"):
+                log.warning(f"getUpdates 失败: {data}")
+                await asyncio.sleep(5)
+                continue
+            for upd in data.get("result", []):
+                try:
+                    await handle_update(token, upd)
+                except Exception as e:
+                    log.exception(f"处理更新失败: {e}")
+                # 处理后再推进 offset：避免处理尚未完成就标记已消费；
+                # 即便处理异常也推进，防止坏 update 阻塞整个队列
+                offset = upd["update_id"] + 1
+        except Exception as e:
+            log.warning(f"bot 轮询异常: {e}")
+            await asyncio.sleep(5)

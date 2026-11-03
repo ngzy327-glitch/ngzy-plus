@@ -110,10 +110,10 @@ def _defaults() -> dict:
         "filter_keywords": "",        # 换行分隔
         "filter_currency_mode": "off",  # off|white|black
         "filter_currencies": "",      # 逗号分隔，大写
-        "filter_min_amounts": "",     # JSON 对象 {"USDT":1,"*":0.5}
+        "filter_min_amounts": '{"CNY":200,"USDT":70,"TRX":333}',  # JSON 对象，各币种最低领取金额
         "filter_skip_conditions": "",  # 逗号分隔 premium,turnover,...
         "filter_block_wallets": "",   # 逗号分隔钱包标识 kkpay,dlqb,...
-        "filter_block_tokens": "",    # 逗号分隔币种/代币关键词 kkcoin,kk币,...
+        "filter_block_tokens": "kkcoin,jbcoin,wlcoin",    # 逗号分隔币种/代币关键词
         "wallet_whitelist": _DEFAULT_WALLET_WHITELIST,  # 钱包白名单（逗号分隔 bot username）
         # 游牧群轮询：每行 `群,账号ID,间隔秒`（账号ID 可多个用 + 连接；留空=交给 id 最小的启用账号）
         "poll_groups": "",
@@ -223,7 +223,9 @@ async def ensure_block_seed(session, user: User) -> None:
     """子账户首次启用屏蔽策略时，把管理员当前策略复制一份作为自己的初始策略。
 
     只复制一次（用 settings marker 记录）；之后子账户怎么改都只影响自己的账号。
-    管理员账户不参与（直接使用全局策略）。"""
+    管理员账户不参与（直接使用全局策略）。
+    付费购买的子账号（source=payment）不继承管理员的群组/用户/bot 屏蔽规则，
+    但仍继承「屏蔽所有私信」开关；金额过滤由 ensure_settings_seed 单独处理。"""
     if user.is_admin:
         return
     marker = f"{_SEED_MARKER}{user.id}"
@@ -232,12 +234,15 @@ async def ensure_block_seed(session, user: User) -> None:
     own = (await session.execute(
         select(BlockRule.id).where(BlockRule.owner_id == user.id).limit(1))).first()
     if not own:
-        rows = (await session.execute(
-            select(BlockRule).where(BlockRule.owner_id.is_(None)))).scalars().all()
-        for r in rows:
-            session.add(BlockRule(owner_id=user.id, target_type=r.target_type,
-                                  target_id=r.target_id, target_name=r.target_name,
-                                  note=r.note))
+        # 付费用户不继承管理员的群组/用户/bot/频道屏蔽规则，从零开始
+        if getattr(user, "source", None) != "payment":
+            rows = (await session.execute(
+                select(BlockRule).where(BlockRule.owner_id.is_(None)))).scalars().all()
+            for r in rows:
+                session.add(BlockRule(owner_id=user.id, target_type=r.target_type,
+                                      target_id=r.target_id, target_name=r.target_name,
+                                      note=r.note))
+        # 所有子账号都继承「屏蔽所有私信」开关
         gs = await get_settings(session)
         session.add(Setting(key=block_private_key(user.id),
                             value=gs.get("block_private", "0")))
@@ -671,6 +676,9 @@ async def build_runconfig(session, account) -> RunConfig:
         max_attempts=max_att,
         notify_bot_token=s.get("notify_bot_token", ""),
         notify_primary_id=parse_notify_primary_id(s),
+        monitor_bot_token=config.monitor_bot_token,
+        monitor_usernames=set(config.monitor_usernames),
+        monitor_chat_id=config.monitor_chat_id,
         chrome_path=config.chrome_path,
         modules={
             "direct": mods.get("direct", True),

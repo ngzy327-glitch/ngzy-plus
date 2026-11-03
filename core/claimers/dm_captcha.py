@@ -47,6 +47,135 @@ class DmCaptchaClaimer:
     def __init__(self, client):
         self.client = client
 
+    async def claim_after_callback(self, bot, tm: dict) -> ClaimResult:
+        """群内 callback 领取后，bot 私聊出算式题 → 解题点答案 → 等到账。
+
+        用于携程等钱包：群内点「领取」callback 后，bot 不直接回金额，
+        而是私聊发算式题（如 6x6=?）+ 选项按钮，需解题后才到账。
+        bot 可以是 username（str）或已解析的 entity/InputPeer。
+        """
+        tm["mode"] = "dm_captcha"
+        bot_entity = await self.client.get_input_entity(bot)
+        bot_full = await self.client.get_entity(bot_entity)
+        bot_id = bot_full.id
+
+        loop = asyncio.get_running_loop()
+        captcha_fut: asyncio.Future = loop.create_future()
+        result_fut: asyncio.Future = loop.create_future()
+
+        async def _on_dm(ev):
+            msg = ev.message
+            quiz = _parse_dm_quiz(msg)
+            if quiz and not captcha_fut.done():
+                captcha_fut.set_result((msg, quiz))
+                return
+            text = msg.text or ""
+            if not result_fut.done():
+                if any(k in text for k in EMPTY_KW):
+                    result_fut.set_result(("empty", text))
+                elif any(k in text for k in BLOCKED_KW):
+                    result_fut.set_result(("blocked", text))
+                elif any(k in text for k in (*SUCCESS_KW, "🎉", "🧧")):
+                    result_fut.set_result(("ok", text))
+
+        self.client.add_event_handler(_on_dm, events.NewMessage(from_users=bot_id))
+        try:
+            # callback 已点击，直接等 bot 私聊回执（到账 or 算式题）
+            done, pending = await asyncio.wait(
+                {captcha_fut, result_fut}, timeout=12.0,
+                return_when=asyncio.FIRST_COMPLETED)
+
+            # A) 直接到账（无需解题）
+            if result_fut in done:
+                status, dm_text = result_fut.result()
+                amount = extract_amount(dm_text)
+                if status == "ok":
+                    tm["submit"] = tm["amount"] = time.time()
+                    log.info(f"💰 {dm_text.strip()}")
+                    return ClaimResult(True, amount, "dm_captcha", retryable=False)
+                if status in ("empty", "blocked"):
+                    log.info(f"🈳 {dm_text.strip()}")
+                    return ClaimResult(False, amount, retryable=False)
+
+            # B) 私聊出题 → 走解题流程
+            if captcha_fut not in done:
+                log.debug("未收到私聊验证码/到账回执")
+                return ClaimResult(False, retryable=True)
+            dm_msg, (expr, buttons) = captcha_fut.result()
+            tm["captcha_received"] = time.time()
+
+            btn_labels = [l for l, _ in buttons]
+            answer, _ = solve_expr_with_buttons(expr, btn_labels)
+            if answer is None:
+                log.warning(f"无法解析私聊算式: {expr!r}")
+                return ClaimResult(False, retryable=False)
+            log.info(f"🧮 私聊验证: {expr} → {answer}")
+            tm["solve"] = time.time()
+
+            target_data = None
+            answer_upper = answer.upper()
+            for label, data in buttons:
+                norm = normalize_operand(label).upper()
+                if norm == answer_upper:
+                    target_data = data
+                    break
+                if norm.lstrip("0") == answer_upper.lstrip("0") and answer_upper.lstrip("0"):
+                    target_data = data
+                    break
+
+            if target_data is None:
+                log.warning(f"答案 {answer} 不在私聊选项中: {[l for l, _ in buttons]}")
+                return ClaimResult(False, retryable=False)
+
+            try:
+                peer = await self.client.get_input_entity(bot_id)
+                res = await self.client(functions.messages.GetBotCallbackAnswerRequest(
+                    peer=peer, msg_id=dm_msg.id, data=target_data))
+                tm["submit"] = time.time()
+                text = res.message or ""
+            except Exception as e:
+                log.debug(f"私聊点击异常: {e}")
+                return ClaimResult(False, retryable=True)
+
+            tm["feedback"] = text
+            amount = extract_amount(text)
+
+            if any(k in text for k in WRONG_KW):
+                log.warning(f"❌ 私聊验证码错误: {answer}")
+                return ClaimResult(False, amount, retryable=True)
+            if any(k in text for k in EMPTY_KW):
+                return ClaimResult(False, amount, retryable=False)
+            if any(k in text for k in BLOCKED_KW):
+                return ClaimResult(False, amount, retryable=False)
+            if amount or any(k in text for k in SUCCESS_KW):
+                tm["amount"] = time.time()
+                log.info(f"💰 {text.strip()}")
+                return ClaimResult(True, amount, "dm_captcha", retryable=False)
+
+            # callback 无文本 → 等后续私聊到账反馈
+            if not text:
+                try:
+                    status, dm_text = await asyncio.wait_for(result_fut, 10.0)
+                except asyncio.TimeoutError:
+                    status, dm_text = "timeout", ""
+                amount = extract_amount(dm_text)
+                if status == "ok":
+                    tm["amount"] = time.time()
+                    log.info(f"💰 {dm_text.strip()}")
+                    return ClaimResult(True, amount, "dm_captcha", retryable=False)
+                if status in ("empty", "blocked"):
+                    return ClaimResult(False, amount, retryable=False)
+
+            # 有回复但无法归类 → 视为到账
+            if text:
+                tm["amount"] = time.time()
+                return ClaimResult(True, amount, "dm_captcha", retryable=False)
+
+            return ClaimResult(False, retryable=True)
+
+        finally:
+            self.client.remove_event_handler(_on_dm)
+
     async def claim(self, bot_username: str, start_param: str, tm: dict) -> ClaimResult:
         tm["mode"] = "dm_captcha"
 

@@ -602,6 +602,55 @@ def detect_bot_username(msg) -> str | None:
     return None
 
 
+def claim_link(msg, rp=None, keywords: list[str] | None = None) -> str | None:
+    """提取红包领取入口的直连链接（可复制，直接点开领取）。
+
+    仅返回真正带 URL 的入口：
+    - webapp 红包：WebView / start 参数拼出的 t.me 链接
+    - 福利来：startapp 链接
+    - 普通按钮红包（callback）没有 URL，返回 None
+    """
+    if rp is not None:
+        wv = getattr(rp, "webview_url", None)
+        if wv:
+            return wv
+        bot = getattr(rp, "webapp_bot", None)
+        start = getattr(rp, "start_param", None)
+        if bot and start:
+            return f"https://t.me/{bot}?start={start}"
+        startapp = getattr(rp, "fulilai_startapp", None)
+        if startapp:
+            if bot:
+                return f"https://t.me/{bot}?startapp={startapp}"
+            if msg is not None:
+                for row in _rows(msg):
+                    for btn in row.buttons:
+                        url = btn_url(btn)
+                        if url and f"startapp={startapp}" in url:
+                            return url
+    if msg is None:
+        return None
+
+    kws = keywords or ["领取"]
+    wv = find_webview_button(msg, kws)
+    if wv:
+        return wv
+    info = extract_start(msg, kws)
+    if info:
+        bot, start = info
+        return f"https://t.me/{bot}?start={start}"
+    # 兜底：按钮链接里带 startapp 且文案含领取关键词（部分网页红包）
+    for row in _rows(msg):
+        for btn in row.buttons:
+            url = btn_url(btn)
+            if not url or "startapp=" not in url:
+                continue
+            label = clean(btn_text(btn))
+            if any(k in label for k in kws):
+                return url
+    return None
+
+
 def _has_quiz_buttons(msg) -> bool:
     """是否有多个非领取 callback 按钮（验证码选项）。"""
     count = 0
@@ -614,6 +663,24 @@ def _has_quiz_buttons(msg) -> bool:
     return count >= 2
 
 
+# 设置类 callback data 关键词：红包卡片上的币种/参数设置按钮，不是验证码选项。
+# 典型：rpg 卡片带 USDT/CNY/JIBA 按钮，data=game--setBetCurrency--usdt，
+# 按钮文字是短字母 → 会被误当验证码答案，点下去只返回「✅ 更改成功」。
+_SETTING_CB_KW = ("setbetcurrency", "setcurrency", "betcurrency", "setbet",
+                  "setamount", "setmoney", "setparam", "setconfig", "settings")
+
+
+def _is_setting_callback(data) -> bool:
+    """callback data 是否为设置类动作（切换币种/改参数），而非领取/答题选项。"""
+    if not data:
+        return False
+    try:
+        s = data.decode("utf-8", "ignore").lower()
+    except Exception:
+        s = str(data).lower()
+    return any(k in s for k in _SETTING_CB_KW)
+
+
 def _collect_quiz_buttons(msg) -> list[tuple[str, bytes]]:
     buttons: list[tuple[str, bytes]] = []
     for row in _rows(msg):
@@ -621,8 +688,12 @@ def _collect_quiz_buttons(msg) -> list[tuple[str, bytes]]:
             if btn_type(btn) != "callback":
                 continue
             label = clean(btn_text(btn)).strip()
-            if label and "领取" not in label:
-                buttons.append((label, cb_data(btn)))
+            if not label or "领取" in label:
+                continue
+            # 设置类回调（币种切换等）不是验证码选项：点下去只会「✅ 更改成功」
+            if _is_setting_callback(cb_data(btn)):
+                continue
+            buttons.append((label, cb_data(btn)))
     return buttons
 
 
@@ -718,6 +789,8 @@ def _has_quiz_button_set(msg) -> bool:
     for row in _rows(msg):
         for btn in row.buttons:
             if btn_type(btn) != "callback":
+                continue
+            if _is_setting_callback(cb_data(btn)):
                 continue
             label = clean(btn_text(btn)).strip()
             if not label or "领取" in label:
@@ -985,7 +1058,9 @@ def classify(msg, direct_keywords: list[str] | None = None,
     fll = find_fulilai(msg)
     if fll:
         startapp, packet_id = fll
-        return _wrap(RedPacket("fulilai", fulilai_hash=packet_id, fulilai_startapp=startapp))
+        return _wrap(RedPacket("fulilai", fulilai_hash=packet_id,
+                               fulilai_startapp=startapp,
+                               webapp_bot=detect_bot_username(msg)))
 
     # 4) WebView（小程序）按钮直连：文字含直接关键词 + 已知钱包才触发，
     #    不经过 /start 省一步往返；广告小程序（未知钱包）一律不开

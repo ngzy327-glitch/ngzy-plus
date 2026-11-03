@@ -276,7 +276,11 @@ def _avatar_resp(data: bytes) -> Response:
 
 @router.get("/avatar/{cid}")
 async def get_avatar(cid: int, user: User = Depends(get_current_user)):
-    """头像懒加载：Redis 热缓存 → DB 持久层 → telethon 下载，逐层回填。"""
+    """头像懒加载：Redis 热缓存 → DB 持久层 → telethon 下载，逐层回填。
+
+    群组表为全局资源（无归属字段），头像下载会复用任一运行中账号（含管理员），
+    因此仅管理员可访问，避免子账户借管理员账号读取私有群头像。"""
+    _require_admin(user)
     # 1) Redis 热缓存（本地，避开远程 RDS）
     rv = await _avatar_redis_get(cid)
     if isinstance(rv, bytes):

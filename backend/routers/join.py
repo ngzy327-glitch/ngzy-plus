@@ -242,6 +242,7 @@ async def join_batch(body: JoinBatch, user: User = Depends(get_current_user)):
     job_id = uuid.uuid4().hex
     job = {
         "id": job_id, "state": "running", "created_at": time.time(),
+        "owner_id": user.id, "is_admin": user.is_admin,
         "total": len(accs) * len(targets), "done": 0, "accounts": [],
         "targets": [raw for raw, _, _ in targets],
     }
@@ -283,5 +284,8 @@ async def join_batch(body: JoinBatch, user: User = Depends(get_current_user)):
 async def join_job(job_id: str, user: User = Depends(get_current_user)):
     job = _JOBS.get(job_id)
     if not job:
+        raise HTTPException(404, "任务不存在或已过期")
+    # 归属校验：管理员可看所有任务，普通用户只能看自己创建的任务
+    if not user.is_admin and job.get("owner_id") != user.id:
         raise HTTPException(404, "任务不存在或已过期")
     return job

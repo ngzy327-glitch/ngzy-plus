@@ -203,15 +203,18 @@ def build_report(rp, ok: bool, amount: str | None, winner: str | None,
     return ClaimReport.from_context(rp, ok, amount, winner, tm, chat_title).render()
 
 
-def build_detect_report(rp, chat_title: str, n_accounts: int) -> str:
-    """频道阶段1：检测到红包。"""
+def build_detect_report(rp, chat_title: str, n_accounts: int | None) -> str:
+    """频道阶段1：检测到红包。n_accounts=None 表示各账号独立领取（无跨账号分发）。"""
     wl = WALLET_LABELS.get(getattr(rp, "wallet", "unknown"), "未知钱包")
     kl = KIND_LABELS.get(rp.kind, rp.kind)
     lines = [f"🧧 检测到红包 ｜ {wl} · {kl}", SEP, f"群组：{chat_title}"]
     lines += _info_lines(rp)
     if getattr(rp, "captcha_expr", None):
         lines.append(f"算式：{rp.captcha_expr}")
-    lines.append(f"分发：{n_accounts} 个账号并发领取")
+    if n_accounts is None:
+        lines.append("领取：各账号独立抢自己所在群")
+    else:
+        lines.append(f"分发：{n_accounts} 个账号并发领取")
     return "\n".join(lines)
 
 
@@ -249,7 +252,10 @@ def build_summary_report(rp, results: list[tuple[str, object]], chat_title: str)
         cost = f" ｜ {t:.2f}s" if t else ""
         if getattr(r, "ok", False):
             amt = getattr(r, "amount", None)
-            lines.append(f"✅ {name}：{('+' + amt) if amt else '已领取'}{cost}")
+            if amt:
+                lines.append(f"✅ {name}：+{amt}{cost}")
+            else:
+                lines.append(f"📤 {name}：已提交（未确认到账）{cost}")
         else:
             reason = ERROR_REASON_LABELS.get(getattr(r, "error_reason", None), "未抢到")
             lines.append(f"❌ {name}：{reason}{cost}")

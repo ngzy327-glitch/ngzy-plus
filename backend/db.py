@@ -63,6 +63,18 @@ _COLUMN_MIGRATIONS = [
     # 屏蔽策略按 owner 分离后，旧的 (target_type,target_id) 唯一约束会阻止子账户与
     # 管理员策略同时存在同一个目标，因此移除。
     "ALTER TABLE block_rules DROP CONSTRAINT IF EXISTS uq_block_target",
+    # 营销模块：web_users 到期/来源字段
+    "ALTER TABLE web_users ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP WITH TIME ZONE",
+    "ALTER TABLE web_users ADD COLUMN IF NOT EXISTS source VARCHAR(16) DEFAULT 'manual'",
+    "ALTER TABLE web_users ADD COLUMN IF NOT EXISTS buyer_tg_id BIGINT",
+    "ALTER TABLE orders ADD COLUMN IF NOT EXISTS telegram_charge_id VARCHAR(128)",
+    "ALTER TABLE orders ADD COLUMN IF NOT EXISTS provider_charge_id VARCHAR(128)",
+    "ALTER TABLE products ADD COLUMN IF NOT EXISTS stars INTEGER",
+    "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS last_started_at TIMESTAMP WITH TIME ZONE",
+    # 套餐分档：pro(加强)/std(普通) + 账号数量上限
+    "ALTER TABLE products ADD COLUMN IF NOT EXISTS tier VARCHAR(16) DEFAULT 'pro'",
+    "ALTER TABLE web_users ADD COLUMN IF NOT EXISTS tier VARCHAR(16)",
+    "ALTER TABLE web_users ADD COLUMN IF NOT EXISTS max_accounts INTEGER",
 ]
 
 
@@ -103,6 +115,13 @@ async def _migrate_block_rules_sqlite(conn):
     await conn.execute(text("CREATE INDEX ix_block_rules_target_id ON block_rules (target_id)"))
 
 
+async def _add_col_sqlite(conn, table: str, col: str, ddl: str):
+    """SQLite 专用：列不存在时才 ADD COLUMN（SQLite 不支持 IF NOT EXISTS）。"""
+    cols = [r[1] for r in (await conn.execute(text(f"PRAGMA table_info({table})"))).all()]
+    if col not in cols:
+        await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
+
+
 async def init_db():
     """建表（首次启动自动创建）+ 增量列迁移（SQLite 不支持 IF NOT EXISTS，单独处理）。"""
     from . import models  # noqa: F401  注册映射
@@ -110,6 +129,15 @@ async def init_db():
         await conn.run_sync(Base.metadata.create_all)
         if _is_sqlite:
             await _migrate_block_rules_sqlite(conn)
+            await _add_col_sqlite(conn, "web_users", "expires_at", "DATETIME")
+            await _add_col_sqlite(conn, "web_users", "source", "VARCHAR(16) DEFAULT 'manual'")
+            await _add_col_sqlite(conn, "web_users", "buyer_tg_id", "BIGINT")
+            await _add_col_sqlite(conn, "orders", "telegram_charge_id", "VARCHAR(128)")
+            await _add_col_sqlite(conn, "orders", "provider_charge_id", "VARCHAR(128)")
+            await _add_col_sqlite(conn, "accounts", "last_started_at", "DATETIME")
+            await _add_col_sqlite(conn, "products", "tier", "VARCHAR(16) DEFAULT 'pro'")
+            await _add_col_sqlite(conn, "web_users", "tier", "VARCHAR(16)")
+            await _add_col_sqlite(conn, "web_users", "max_accounts", "INTEGER")
         else:
             for stmt in _COLUMN_MIGRATIONS:
                 await conn.execute(text(stmt))

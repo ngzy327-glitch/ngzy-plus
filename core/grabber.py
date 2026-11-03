@@ -8,6 +8,7 @@
 """
 import asyncio
 import logging
+import os
 import re
 import time
 from collections import deque
@@ -25,7 +26,7 @@ from .claimers.dm_captcha import DmCaptchaClaimer
 from .claimers.fulilai import FulilaiClaimer
 from .claimers.webapp import WebappClaimer
 from .config import RunConfig
-from .detector import KIND_LABELS, classify, detect_state, is_red_packet
+from .detector import KIND_LABELS, claim_link, classify, detect_state, is_red_packet
 from .emoji_decoder import decode_custom_emoji, extract_custom_emoji_ids
 from .filters import check_filters
 from .notifier import Notifier
@@ -136,6 +137,31 @@ _RETRY_DELAY = 0.003
 # 本地去重集合容量上限：Redis 已按 TTL 全局去重，本地仅兜底，超阈值清空防长跑内存增长
 _DEDUP_CAP = 4000
 
+# 诊断群：对这些群把红包原文与全部按钮（含 callback data）打进日志，便于定位识别/答题类红包
+# 配置：DIAG_CHAT_IDS=-1003180174047,-100xxxx（逗号分隔）
+_DIAG_CHAT_IDS = {
+    int(x) for x in (os.getenv("DIAG_CHAT_IDS") or "").split(",")
+    if x.strip().lstrip("-").isdigit()
+}
+
+
+def _diag_dump(msg, chat_title: str, tag: str) -> None:
+    """把红包消息的完整正文与全部按钮写入日志（仅对 _DIAG_CHAT_IDS 生效）。"""
+    if getattr(msg, "chat_id", None) not in _DIAG_CHAT_IDS:
+        return
+    from .buttons import btn_text, btn_type, cb_data
+    rows = []
+    for i, row in enumerate(getattr(getattr(msg, "reply_markup", None), "rows", None) or []):
+        cells = []
+        for b in (getattr(row, "buttons", None) or []):
+            d = cb_data(b)
+            cells.append(f"[{btn_type(b)}]{btn_text(b)!r} data={repr(d)[:80] if d else None}")
+        rows.append(f"r{i}: " + " | ".join(cells))
+    log.info(
+        f"🩺 诊断 {tag} [{chat_title}] chat_id={msg.chat_id} msg_id={msg.id} "
+        f"文本={(msg.text or '')[:1500]!r} 按钮={rows}"
+    )
+
 
 def _parse_proxy(url: str | None):
     """'socks5://user:pass@host:port' → python-socks 元组（Telethon proxy 参数）。
@@ -184,11 +210,6 @@ class OKPayGrabber:
                 self._done.add(key)
                 self.stats["success"] += 1
                 log.info(f"🤖 AI 路径成功 [{chat_title}] → button[{decision['button_index']}]")
-                self._bg(self._report_simple(
-                    chat_title, rp, ClaimResult(True),
-                    {"detect": time.time(), "done": time.time(), "mode": "ai",
-                     "feedback": "AI 已提交，结果未确认（未解析到金额）"},
-                    chat_id=key[0], msg_id=key[1]))
             return ok
         except Exception as e:
             log.warning(f"🤖 AI 路径异常: {e}")
@@ -218,6 +239,8 @@ class OKPayGrabber:
         self.solver = CaptchaSolver(
             self.run.vision_api_key, self.run.vision_base_url, self.run.vision_model)
         self.notifier = Notifier(self.run.notify_bot_token)
+        # 监控通知机器人：独立于领取通知；未配置时复用 notify_bot_token
+        self.monitor_notifier = Notifier(self.run.monitor_bot_token or self.run.notify_bot_token)
         self.me = None
         self.groups_count = 0  # 监听的群组/频道数（窗口数）
         self.groups: list[dict] = []  # 群组列表 [{chat_id, title, username, members_count}]
@@ -239,6 +262,7 @@ class OKPayGrabber:
         self._chat_blocked: dict = {}  # chat_id -> 截止时间
         self._bg_tasks: set = set()  # 后台报告任务（不阻塞点击链路）
         self._member_cache: dict = {}  # chat_id -> (是否成员, 过期时间戳)
+        self._monitor_extra: set = set()  # 群内命令动态添加的监控 username（Redis 持久化）
 
     def _bg(self, coro):
         """点击完成后的报告（落库/推送/通知）放后台执行。
@@ -254,6 +278,22 @@ class OKPayGrabber:
             await coro
         except Exception as e:
             log.debug(f"报告写入失败: {e}")
+
+    def _bg_claim(self, coro):
+        """红包领取调度放后台执行，不阻塞事件循环。
+
+        on_redpacket 内部会 gather 所有账号的领取，若同步 await 会阻塞
+        事件循环，导致后续红包消息的「响应」时间（detect - msg_date）飙高
+        （可达数十秒）。早期 Redis 去重已完成，后台调度不会重复领取。"""
+        task = asyncio.create_task(self._safe_claim(coro))
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    async def _safe_claim(self, coro):
+        try:
+            await coro
+        except Exception as e:
+            log.error(f"后台领取调度异常: {e}")
 
     # ---- 成员判断 ----
     _MEMBER_TTL = 6 * 3600  # 成员身份缓存 6 小时：入群/退群变化无需秒级同步
@@ -339,8 +379,32 @@ class OKPayGrabber:
         """耗时初始化（通知绑定、浏览器、列群），不阻塞主监听。"""
         try:
             await self.notifier.bind(self.client, self.me)
+            # 启动通知：显示账号名称和 ID
+            try:
+                name = self.me.first_name or ""
+                if getattr(self.me, "last_name", None):
+                    name += f" {self.me.last_name}"
+                start_msg = f"🟢 账号已启动\n名称: {name}\nID: {self.me.id}"
+                await self.notifier.send(start_msg, user_id=self.run.notify_primary_id)
+            except Exception as e:
+                log.debug(f"启动通知发送失败: {e}")
         except Exception as e:
             log.debug(f"通知绑定失败: {e}")
+        # 监控通知机器人绑定（独立 token 时单独绑定；复用同一 bot 则幂等）
+        if self.monitor_notifier.token != self.notifier.token:
+            try:
+                await self.monitor_notifier.bind(self.client, self.me)
+            except Exception as e:
+                log.debug(f"监控通知绑定失败: {e}")
+        # 加载群内命令动态添加的监控名单（Redis 持久化）
+        try:
+            from . import cache
+            extra = await cache.hgetall("monitor:users")
+            self._monitor_extra = set(extra.keys())
+            if self._monitor_extra:
+                log.info(f"👀 已加载动态监控名单: {sorted(self._monitor_extra)}")
+        except Exception as e:
+            log.debug(f"动态监控名单加载失败: {e}")
         # 仅 webapp 模块开启时才启动浏览器（每号独立实例，指纹/profile 不共享）
         # 关闭 webapp 的号只走 Telegram 快路径，省下 ~360MB/号
         if (self.run.modules or {}).get("webapp"):
@@ -359,6 +423,7 @@ class OKPayGrabber:
     async def stop(self):
         try:
             await self.notifier.close()
+            await self.monitor_notifier.close()
             if self._browser_close:
                 await self._browser_close()
         finally:
@@ -486,55 +551,69 @@ class OKPayGrabber:
         # 每群独立开关：默认开启，只有显式关闭的群才忽略
         return chat_id not in self.run.disabled_chat_ids
 
+    _CHAT_BLOCK_CAP = 2000  # 超过此阈值时清理已过期条目，防止字典无限增长
+
+    def _is_chat_blocked(self, chat_id: int) -> bool:
+        """检查群是否被临时屏蔽；若已过期则顺手移除该条目。"""
+        deadline = self._chat_blocked.get(chat_id, 0)
+        if time.time() >= deadline:
+            self._chat_blocked.pop(chat_id, None)
+            return False
+        return True
+
+    def _block_chat(self, chat_id: int, seconds: int = 60):
+        """临时屏蔽群 N 秒；超过容量阈值时清理全部已过期条目。"""
+        self._chat_blocked[chat_id] = time.time() + seconds
+        if len(self._chat_blocked) > self._CHAT_BLOCK_CAP:
+            now = time.time()
+            self._chat_blocked = {k: v for k, v in self._chat_blocked.items() if v > now}
+
     def _blocked(self, event, msg) -> str | None:
-        """屏蔽规则命中检测（私信/群/频道/用户/机器人）。
-        支持数字ID和用户名（带或不带@）两种格式。返回命中原因，None=放行。"""
+        """屏蔽规则命中检测（群/频道/用户/机器人）。
+
+        blocklist 入库前已将 @username 解析为数字 ID（target_id BigInteger），
+        因此这里只做数字 ID 匹配，无需再处理用户名。
+        注：私信屏蔽（block_private）已在 _handle_message 入口处处理。"""
         run = self.run
-        if run.block_private and getattr(event, "is_private", False):
-            return "私信"
-        
+
         # 1. 检查群/频道 ID
         cid = getattr(msg, "chat_id", None)
         if cid is not None and cid in run.blocked_chat_ids:
             return f"群/频道 {cid}"
-        
-        # 2. 检查屏蔽发送者（支持 ID 和 用户名）
+
+        # 2. 检查屏蔽发送者（数字 ID，已在入库时由 @username 解析而来）
         if run.blocked_sender_ids:
-            # 将屏蔽列表统一转换为小写字符串，方便与用户名比较
-            blocked_items = [str(x).lower() for x in run.blocked_sender_ids]
-            
-            # 2.1 检查通过机器人发送的消息 (via_bot)
+            # 2.1 通过机器人发送的消息 (via_bot)
             via = getattr(msg, "via_bot", None)
             if via:
-                # 检查数字 ID
                 via_id = getattr(via, "id", None)
                 if via_id and via_id in run.blocked_sender_ids:
                     return f"机器人 ID {via_id}"
-                
-                # 检查用户名 (带 @ 和不带 @ 都匹配)
-                if getattr(via, "username", None):
-                    u = via.username.lower()
-                    if u in blocked_items or f"@{u}" in blocked_items:
-                        return f"机器人 @{u}"
-            
-            # 2.2 检查普通发送者 (sender)
+
+            # 2.2 普通发送者 (sender)
             sender = getattr(msg, "sender", None)
             if sender:
                 sender_id = getattr(sender, "id", None)
                 if sender_id and sender_id in run.blocked_sender_ids:
                     return f"用户 ID {sender_id}"
-                
-                if getattr(sender, "username", None):
-                    su = sender.username.lower()
-                    if su in blocked_items or f"@{su}" in blocked_items:
-                        return f"用户 @{su}"
-                        
+
         return None
 
     async def _decode_emoji_expr(self, msg, buttons=None) -> str | None:
         """只解码表达式行的 Custom Emoji，忽略装饰 emoji。
         buttons 用于推断答案类型（数字/字母），传给 AI 提升识别准确率。"""
         raw = getattr(msg, "raw_text", None) or ""
+
+        # 算式级缓存：同一红包的 emoji 解码结果共享，避免多账号重复解码
+        # （含下载缩略图/AI 识别/轮询等待，单账号可达数秒）。
+        from . import cache
+        expr_cache_key = f"emoji:expr:{msg.chat_id}:{msg.id}"
+        try:
+            cached = await cache.get(expr_cache_key)
+            if cached:
+                return cached
+        except Exception:
+            pass
 
         # 定位表达式行：优先 💡 之后；无 💡 时取最后一个含「= ?」的行
         #（各钱包行首标记不同：💡 / 🔐 等，硬编码 💡 会漏解码）
@@ -599,7 +678,175 @@ class OKPayGrabber:
 
         decoded = "".join(result)
         log.info(f"🔤 表达式解码: {expr_area.strip()!r} → {decoded[marker:].strip()!r}")
+
+        # 写入缓存供其他账号复用（TTL 覆盖红包生命周期）
+        try:
+            await cache.set(expr_cache_key, decoded, ex=300)
+        except Exception:
+            pass
+
         return decoded
+
+    async def _handle_bot_command(self, event, msg):
+        """群内 @监控机器人 命令：
+        - 「监控 @xxx」→ 添加监控（Redis 持久化）
+        - 「查看监听」→ 列出当前监控名单与监听窗口数
+
+        仅首要通知账号（管理员）可操作；命令回复用监控 bot 发到当前群。
+        """
+        text = getattr(msg, "text", None) or getattr(msg, "raw_text", None) or ""
+        bot_user = (getattr(self.monitor_notifier, "bot_username", None)
+                    or getattr(self.notifier, "bot_username", None) or "").lower()
+        if not bot_user or f"@{bot_user}" not in text.lower():
+            return
+        sender = getattr(msg, "sender", None)
+        uid = getattr(sender, "id", 0)
+        admin = self.run.notify_primary_id
+        if admin and uid != admin:
+            log.info(f"⛔ 非管理员({uid})的机器人命令被忽略")
+            return
+        is_list = "查看监听" in text or "监听列表" in text
+        m = re.search(r"监控\s*@?([A-Za-z][A-Za-z0-9_]{3,31})", text)
+        if not is_list and not m:
+            return
+        from . import cache
+        # 全局去重：同一条命令被 N 个账号同时收到，只处理/回复一次
+        try:
+            first = await cache.setnx(f"cmd:monitor:{msg.chat_id}:{msg.id}", "1", ex=300)
+        except Exception:
+            first = True
+        if not first:
+            return
+        target_chat = getattr(msg, "chat_id", 0) or self.run.monitor_chat_id
+        if is_list:
+            names = sorted(set(self.run.monitor_usernames or ()) | self._monitor_extra)
+            if names:
+                body = "\n".join(f"• @{n}" for n in names)
+                reply = f"👀 当前监控名单（{len(names)}）\n{body}"
+            else:
+                reply = "👀 当前没有监控对象，发送「监控 @xxx」添加"
+            reply += f"\n\n📡 监听窗口：{self.groups_count} 个"
+        else:
+            target = m.group(1).lower()
+            try:
+                await cache.hset("monitor:users", target, "1")
+            except Exception:
+                pass
+            self._monitor_extra.add(target)
+            log.info(f"➕ 添加监控 @{target}（操作者 {uid}）")
+            reply = f"✅ 已添加监控 @{target}"
+        try:
+            await self.monitor_notifier.send(reply, user_id=target_chat)
+        except Exception as e:
+            log.debug(f"命令回复失败: {e}")
+
+    async def _check_monitor_notify(self, event):
+        """监控通知：指定用户/机器人发消息时推送提醒。
+
+        匹配来源（任一命中即推送）：
+        - msg.sender.username  （普通发送者 / 机器人直发）
+        - msg.via_bot.username （inline bot 发送）
+        冷却：同一 (sender_id, chat_id) 10 秒内只推一次，避免连发刷屏。
+        """
+        targets = set(self.run.monitor_usernames or ()) | self._monitor_extra
+        if not targets:
+            return
+        msg = getattr(event, "message", None)
+        if msg is None:
+            return
+        # 取发送者：优先 via_bot（inline），否则 sender
+        via = getattr(msg, "via_bot", None)
+        sender = via or getattr(msg, "sender", None)
+        if sender is None:
+            return
+        username = (getattr(sender, "username", None) or "").lower()
+        if not username or username not in targets:
+            return
+        sender_id = getattr(sender, "id", 0)
+        chat_id = getattr(msg, "chat_id", 0)
+        msg_id = getattr(msg, "id", 0)
+
+        # 全局去重（Redis 跨账号共享）：同一个红包消息只推一次。
+        # 不区分领取状态：红包被领取后 bot 会反复编辑原消息（剩余数/已抢完），
+        # 按状态分 key 会导致同一红包持续重复推送。TTL 覆盖红包完整生命周期。
+        try:
+            rp = classify(msg, self.run.direct_keywords,
+                          wallet_whitelist=getattr(self.run, "wallet_whitelist", None))
+        except Exception:
+            rp = None
+        from . import cache
+        monitor_key = f"rp:monitor:{sender_id}:{chat_id}:{msg_id}"
+        try:
+            first = await cache.setnx(monitor_key, "1", ex=86400)
+        except Exception:
+            first = True
+        if not first:
+            return
+        # 同一个红包被 bot 删除重发 / 换消息 ID 时，按红包指纹再兜底去重一次
+        fp = None
+        if rp is not None:
+            for attr in ("fulilai_hash", "start_param", "webview_url", "direct_data"):
+                val = getattr(rp, attr, None)
+                if val:
+                    fp = f"{rp.kind}:{attr}:{val if isinstance(val, str) else bytes(val).hex()}"
+                    break
+        if fp:
+            try:
+                if not await cache.setnx(f"rp:monitor:pkt:{sender_id}:{chat_id}:{fp}", "1", ex=1800):
+                    return
+            except Exception:
+                pass
+
+        # 网页红包：领取按钮可解析出直连链接；普通按钮红包没有链接，仅带消息链接
+        packet_link = claim_link(msg, rp, self.run.direct_keywords)
+
+        # 组装通知内容
+        chat = getattr(event, "chat", None)
+        chat_title = (getattr(chat, "title", None)
+                      or getattr(chat, "first_name", None) or "私聊")
+        text = getattr(msg, "text", None) or getattr(msg, "raw_text", None) or ""
+        # 图片/文件等无文本时给个占位
+        if not text:
+            if getattr(msg, "photo", None):
+                text = "[图片]"
+            elif getattr(msg, "video", None):
+                text = "[视频]"
+            elif getattr(msg, "document", None):
+                text = "[文件]"
+            elif getattr(msg, "sticker", None):
+                text = "[贴纸]"
+            else:
+                text = "[媒体消息]"
+        text = text[:300]  # 截断防刷屏
+        from datetime import datetime
+        from .notifier import message_link
+        link = message_link(chat_id, getattr(msg, "id", 0))
+        ts = datetime.now().strftime("%H:%M:%S")
+        notify_text = (
+            f"🔔 监控通知\n"
+            f"👤 @{username}\n"
+            f"💬 {chat_title}\n"
+            f"🕐 {ts}\n"
+            f"━━━━━━━━━━\n"
+            f"{text}"
+        )
+        if link:
+            notify_text += f"\n\n🔗 消息链接: {link}"
+        if packet_link:
+            notify_text += f"\n🧧 红包链接: {packet_link}"
+        buttons = []
+        if link and link.startswith("http"):
+            buttons.append({"text": "🔗 打开消息", "url": link})
+        if packet_link:
+            buttons.append({"text": "🧧 领取红包", "url": packet_link})
+        # 推送目标：优先指定的通知群（负数群 ID），否则私聊首要通知账号
+        target = self.run.monitor_chat_id or self.run.notify_primary_id
+        try:
+            await self.monitor_notifier.send(notify_text, user_id=target,
+                                             buttons=buttons or None)
+            log.debug(f"📢 监控通知已推送: @{username} in {chat_title}")
+        except Exception as e:
+            log.debug(f"监控通知推送失败: {e}")
 
     async def _on_message(self, event):
         try:
@@ -608,6 +855,13 @@ class OKPayGrabber:
             log.error(f"消息处理异常（不影响监听）: {e}")
 
     async def _handle_message(self, event):
+        # 群内 @监控机器人 命令：「监控 @xxx」添加监控（独立于红包监控开关）
+        _cmd_msg = getattr(event, "message", None)
+        if _cmd_msg is not None:
+            await self._handle_bot_command(event, _cmd_msg)
+        # 监控通知：命中名单的用户/机器人发消息时推送提醒（独立于红包监控开关）
+        await self._check_monitor_notify(event)
+
         if not self.run.monitor_enabled:
             return
 
@@ -618,6 +872,8 @@ class OKPayGrabber:
         # - bot 功能菜单（如 okpay 的「红包」子菜单）含「红包」关键词但不是真红包，
         #   主流程若处理会循环点击菜单按钮，导致误操作
         if getattr(event, "is_private", False):
+            if self.run.block_private:
+                log.debug("⛔ 屏蔽命中（私信），忽略消息")
             return
 
         msg = event.message
@@ -698,6 +954,7 @@ class OKPayGrabber:
                 log.info(f"🔍 未识别红包 [{chat_title}] chat_id={msg.chat_id} "
                          f"wallet={wallet} 正文关键词={kw_hit} 按钮关键词={btn_kw_hit} "
                          f"buttons={btn_texts} 文本={head!r} 尾部={tail!r}")
+                _diag_dump(msg, chat_title, "未识别")
             return
 
         if not self._chat_allowed(msg.chat_id):
@@ -705,18 +962,9 @@ class OKPayGrabber:
         if not self.run.modules.get(rp.kind, True):
             return
 
-        # 早期去重
-        from . import cache
-        early_key = f"rp:detect:{msg.chat_id}:{msg.id}"
-        try:
-            first = await cache.setnx(early_key, "1", ex=300)
-        except Exception:
-            first = True
-        if not first:
-            return
+        _diag_dump(msg, chat_title, f"已识别({rp.kind})")
 
-        # 领取策略过滤（关键词/币种/金额/条件）：与账号无关，检测侧一次判定，
-        # 命中即整体跳过——不分发、不广播、不消耗领取次数
+        # 领取策略过滤（关键词/币种/金额/条件）：命中即跳过——不广播、不消耗领取次数
         skip = check_filters(rp, text, self.run)
         if skip:
             log.info(f"⏭️ 跳过红包({_KIND_LABEL.get(rp.kind, rp.kind)}) [{chat_title}]：{skip}")
@@ -739,17 +987,40 @@ class OKPayGrabber:
                 log.warning("Custom Emoji 解码失败")
                 return
 
-        if self.on_redpacket:
-            await self.on_redpacket(msg.chat_id, msg.id, rp, chat_title, msg)
-        else:
-            await self.claim_remote(msg.chat_id, msg.id, rp, chat_title, msg)
+        # 检测广播（全局去重只广播一次；不含 kind，避免解锁前后 kind 变化导致重复推送）
+        from . import cache
+        bc_key = f"rp:broadcast:{msg.chat_id}:{msg.id}"
+        try:
+            first_bc = await cache.setnx(bc_key, "1", ex=86400)
+        except Exception:
+            first_bc = True
+        if first_bc:
+            from .config import config as app_config
+            from .notifier import broadcast_channel
+            from .reporter import build_detect_report
+            cid_str = str(msg.chat_id).replace("-100", "") if msg.chat_id < 0 else str(msg.chat_id)
+            link = f"https://t.me/c/{cid_str}/{msg.id}"
+            packet_link = claim_link(msg, rp, self.run.direct_keywords)
+            text = build_detect_report(rp, chat_title, None)
+            bc_buttons = [{"text": f"直达「{chat_title}」", "url": link}]
+            if packet_link:
+                text += f"\n🧧 红包链接: {packet_link}"
+                bc_buttons.append({"text": "🧧 领取红包", "url": packet_link})
+            asyncio.create_task(
+                broadcast_channel(app_config.monitor_bot_token or app_config.notify_bot_token,
+                                  app_config.broadcast_channel,
+                                  text,
+                                  bc_buttons))
+
+        # 每个账号只抢自己所在群的红包，不跟随任何其他账号
+        self._bg_claim(self.claim_remote(msg.chat_id, msg.id, rp, chat_title, msg))
 
     async def _broadcast_locked(self, msg, rp, chat_title):
         """未解锁红包 → 频道结构化广播（去重，只通知不领取）。"""
         from . import cache
         lock_key = f"rp:locked:{msg.chat_id}:{msg.id}"
         try:
-            first = await cache.setnx(lock_key, "1", ex=600)
+            first = await cache.setnx(lock_key, "1", ex=86400)
         except Exception:
             first = True
         if not first:
@@ -791,9 +1062,14 @@ class OKPayGrabber:
         from .notifier import broadcast_channel
         from .reporter import build_locked_report
         text = build_locked_report(rp, chat_title)
+        packet_link = claim_link(msg, rp, self.run.direct_keywords)
         bc_buttons = [{"text": f"直达「{chat_title}」", "url": self._msg_link(msg)}]
+        if packet_link:
+            text += f"\n🧧 红包链接: {packet_link}"
+            bc_buttons.append({"text": "🧧 领取红包", "url": packet_link})
         asyncio.create_task(broadcast_channel(
-            app_config.notify_bot_token, app_config.broadcast_channel, text, bc_buttons))
+            app_config.monitor_bot_token or app_config.notify_bot_token,
+            app_config.broadcast_channel, text, bc_buttons))
 
     async def claim_remote(self, chat_id, msg_id, rp, chat_title, preloaded_msg=None):
         """跨账号领取。
@@ -878,7 +1154,7 @@ class OKPayGrabber:
         if not msg:
             return None
 
-        if time.time() < self._chat_blocked.get(chat_id, 0):
+        if self._is_chat_blocked(chat_id):
             return None
 
         self._inflight.add(key)
@@ -977,7 +1253,7 @@ class OKPayGrabber:
         """direct / captcha 跨账号快路径：仅凭 callback data 点击，不 re-fetch 群消息。
 
         非检测账号无 _last_emoji_mapping，无法重识别 emoji，故 wrong_captcha 不空转重试。"""
-        if time.time() < self._chat_blocked.get(chat_id, 0):
+        if self._is_chat_blocked(chat_id):
             return None
         tm0 = {"detect": time.time(), "msg_date": time.time()}
         result = last = None
@@ -993,6 +1269,20 @@ class OKPayGrabber:
             tm = dict(tm0)
             if rp.kind == "direct":
                 r = await self._direct.claim_fast(chat_id, msg_id, rp.direct_data, tm)
+                # 携程等钱包：callback 领取后 bot 私聊出算式题 → 转私聊解题
+                if not r.ok and self._needs_dm_verification(r, tm):
+                    bot_id = None
+                    try:
+                        m = await self.client.get_messages(chat_id, ids=msg_id)
+                        if m:
+                            bot_id = self._bot_from_msg(m)
+                    except Exception:
+                        pass
+                    if bot_id:
+                        log.info(f"🔐 callback 回执提示私聊验证，转私聊解题 [{chat_title}]")
+                        dm_r = await self._dm_captcha.claim_after_callback(bot_id, tm)
+                        if dm_r.ok:
+                            r = dm_r
             else:  # captcha
                 r = await self._captcha.claim_fast(chat_id, msg_id, rp.captcha_expr, rp.captcha_buttons, tm,
                                                    emoji_answer=rp.emoji_answer)
@@ -1007,7 +1297,7 @@ class OKPayGrabber:
             if rp.kind == "captcha" and not r.retryable and n == 1:
                 ai_ok = await self._try_ai_fallback(chat_id, msg_id, rp, key, chat_title)
                 if ai_ok:
-                    result = (r, tm)
+                    result = (ClaimResult(True, amount=None), tm)
                     break
             last = (r, tm)
             # 答错 emoji 验证码：本账号无法重识别，交给检测账号处理，不空转
@@ -1016,7 +1306,7 @@ class OKPayGrabber:
             if not r.retryable:
                 self._done.add(key)
                 if r.amount is None and any(kw in (tm.get("feedback") or "") for kw in BLOCKED_KW):
-                    self._chat_blocked[chat_id] = time.time() + 60
+                    self._block_chat(chat_id)
                 break
             await asyncio.sleep(_RETRY_DELAY)
 
@@ -1026,6 +1316,23 @@ class OKPayGrabber:
         if result:
             r, tm = result
             r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
+            # 空回执未到账 → 可能是携程类钱包：callback 空回执，bot 私聊发题
+            if (not r.ok and r.error_reason == "no_feedback"
+                    and rp.kind == "direct"):
+                bot_id = None
+                try:
+                    m = await self.client.get_messages(chat_id, ids=msg_id)
+                    if m:
+                        bot_id = self._bot_from_msg(m)
+                except Exception:
+                    pass
+                if bot_id:
+                    log.info(f"🔐 空回执，尝试私聊解题 [{chat_title}]")
+                    dm_r = await self._dm_captcha.claim_after_callback(bot_id, tm)
+                    if dm_r.ok:
+                        r = dm_r
+                        self._done.add(key)
+                        self.stats["success"] += 1
             await self._report_simple(chat_title, rp, r, tm, chat_id=chat_id, msg_id=msg_id)
             return r
         return None
@@ -1050,6 +1357,14 @@ class OKPayGrabber:
             tm = dict(tm0)
             if rp.kind == "direct":
                 r = await self._direct.claim(event, msg, rp.direct_data, tm)
+                # 携程等钱包：callback 领取后 bot 私聊出算式题（6x6=?）→ 转私聊解题
+                if not r.ok and self._needs_dm_verification(r, tm):
+                    bot_id = self._bot_from_msg(msg)
+                    if bot_id:
+                        log.info(f"🔐 callback 回执提示私聊验证，转私聊解题 [{chat_title}]")
+                        dm_r = await self._dm_captcha.claim_after_callback(bot_id, tm)
+                        if dm_r.ok:
+                            r = dm_r
             elif rp.kind == "captcha":
                 r = await self._captcha.claim(event, msg, rp.captcha_expr, rp.captcha_buttons, tm,
                                               emoji_answer=rp.emoji_answer)
@@ -1085,7 +1400,7 @@ class OKPayGrabber:
             if not r.retryable:
                 self._done.add(key)
                 if r.amount is None and any(kw in (tm.get("feedback") or "") for kw in BLOCKED_KW):
-                    self._chat_blocked[msg.chat_id] = time.time() + 60
+                    self._block_chat(msg.chat_id)
                 break
             await asyncio.sleep(_RETRY_DELAY)
 
@@ -1105,8 +1420,45 @@ class OKPayGrabber:
                 tm["feedback"] = "机器人无文字回执，已按红包剩余减少确认为到账"
                 self._done.add(key)
                 self.stats["success"] += 1
+            elif rp.kind == "direct":
+                # 静默到账未命中 → 可能是携程类钱包：callback 空回执，bot 私聊发题
+                bot_id = self._bot_from_msg(msg)
+                if bot_id:
+                    log.info(f"🔐 空回执且未静默到账，尝试私聊解题 [{chat_title}]")
+                    dm_r = await self._dm_captcha.claim_after_callback(bot_id, tm)
+                    if dm_r.ok:
+                        r = dm_r
+                        self._done.add(key)
+                        self.stats["success"] += 1
         self._bg(self._report(msg, chat_title, rp, r, tm))
         return r
+
+    # callback 领取后提示需私聊验证的关键词（携程等钱包：点领取→私聊出算式题）
+    _DM_VERIFY_KW = ("私聊", "请前往", "去验证", "真人验证", "完成验证",
+                     "机器人验证", "验证后领取", "验证后")
+
+    @staticmethod
+    def _needs_dm_verification(r, tm: dict) -> bool:
+        """callback 领取失败且回执明确提示需私聊验证 → 转私聊解题。
+
+        仅回执含「私聊/请前往/验证」等关键词时触发；
+        空回执（no_feedback）先走静默到账检测，失败后再由调用方决定是否私聊解题。"""
+        if getattr(r, "ok", False):
+            return False
+        feedback = (tm.get("feedback") or "")
+        return any(k in feedback for k in OKPayGrabber._DM_VERIFY_KW)
+
+    @staticmethod
+    def _bot_from_msg(msg) -> int | None:
+        """从红包消息提取 bot 的 user_id（via_bot_id 优先，from_id 兜底）。"""
+        via = getattr(msg, "via_bot_id", None)
+        if via:
+            return via
+        from_id = getattr(msg, "from_id", None)
+        uid = getattr(from_id, "user_id", None)
+        if uid:
+            return uid
+        return None
 
     async def _confirm_silent_direct(self, chat_id, msg_id, before_text):
         """空回执确认：1s 后回查红包消息，剩余份数减少 → 判定本次已到账。
@@ -1207,6 +1559,26 @@ class OKPayGrabber:
         """从消息对象构造直达链接（兼容旧调用）。"""
         return OKPayGrabber._build_msg_link(getattr(msg, "chat_id", None), getattr(msg, "id", None))
 
+    @staticmethod
+    def _is_unconfirmed(r, tm: dict) -> bool:
+        """领取成功但金额未确认（AI 已提交 / webapp 已提交验证）→ 不推送个人通知。
+
+        判定：ok=True 且无金额，且满足以下任一：
+          - 反馈/输出含「未确认/已提交/等待/未解析」等未确认措辞
+          - 模式为 ai 或 webapp（这两类无金额必然是已提交未确认）
+        direct 模式关键词命中但金额解析失败的，仍按成功推送（有真实回执文本）。
+        """
+        if not getattr(r, "ok", False):
+            return False
+        if getattr(r, "amount", None):
+            return False  # 有金额 = 已确认到账
+        feedback = (tm.get("feedback") or "") + " " + (tm.get("output") or "")
+        if any(k in feedback for k in ("未确认", "已提交", "等待", "未解析")):
+            return True
+        if tm.get("mode") in ("ai", "webapp"):
+            return True
+        return False
+
     def _notify_text(self, report: str) -> str:
         """通知正文顶部标注来源账号（统一通知到首要账号后，用于区分是哪个号领的）。"""
         me = getattr(self, "me", None)
@@ -1242,7 +1614,7 @@ class OKPayGrabber:
             except Exception:
                 pass
 
-        # 通知追加：来源账号 + 群组ID + 领取金额 + 消息直达链接
+        # 通知追加：来源账号 + 群组ID + 领取金额 + 消息/红包直达链接
         push_report = self._notify_text(report)
         if chat_id:
             push_report += f"\n群组ID: {chat_id}"
@@ -1250,11 +1622,28 @@ class OKPayGrabber:
             push_report += f"\n领取金额: {r.amount}"
         if link:
             push_report += f"\n消息链接: {link}"
+        packet_link = claim_link(None, rp)
+        if packet_link:
+            push_report += f"\n红包链接: {packet_link}"
+        push_buttons = []
+        if link and link.startswith("http"):
+            push_buttons.append({"text": "🔗 打开消息", "url": link})
+        if packet_link:
+            push_buttons.append({"text": "🧧 领取红包", "url": packet_link})
 
-        # 判定为领取成功即推送（金额能解析就附带金额，解析不到就展示回执原文）
+        # 仅推送已确认到账（有金额）的成功；AI/webapp 已提交但金额未确认的不推送
         if r.ok:
-            if not await self.notifier.send(push_report, user_id=self.run.notify_primary_id):
-                log.debug("通知未发出")
+            if self._is_unconfirmed(r, tm):
+                log.debug("跳过通知：已提交但金额未确认")
+            else:
+                from . import cache
+                if chat_id and msg_id and not await cache.setnx(
+                    f"notify:claimed:{chat_id}:{msg_id}", "1", ex=3600
+                ):
+                    log.debug("跳过通知：该红包已推送过")
+                elif not await self.notifier.send(push_report, user_id=self.run.notify_primary_id,
+                                                  buttons=push_buttons or None):
+                    log.debug("通知未发出")
         else:
             log.debug("跳过通知：领取失败")
 
@@ -1286,7 +1675,7 @@ class OKPayGrabber:
             except Exception as e:
                 log.debug(f"记录持久化失败: {e}")
 
-        # 通知追加：来源账号 + 群组ID + 领取金额 + 消息直达链接
+        # 通知追加：来源账号 + 群组ID + 领取金额 + 消息/红包直达链接
         push_report = self._notify_text(report)
         cid = getattr(msg, "chat_id", None)
         if cid:
@@ -1295,10 +1684,28 @@ class OKPayGrabber:
             push_report += f"\n领取金额: {r.amount}"
         if link:
             push_report += f"\n消息链接: {link}"
+        packet_link = claim_link(msg, rp, self.run.direct_keywords)
+        if packet_link:
+            push_report += f"\n红包链接: {packet_link}"
+        push_buttons = []
+        if link and link.startswith("http"):
+            push_buttons.append({"text": "🔗 打开消息", "url": link})
+        if packet_link:
+            push_buttons.append({"text": "🧧 领取红包", "url": packet_link})
 
-        # 判定为领取成功即推送（金额能解析就附带金额，解析不到就展示回执原文）
+        # 仅推送已确认到账（有金额）的成功；AI/webapp 已提交但金额未确认的不推送
         if r.ok:
-            if not await self.notifier.send(push_report, user_id=self.run.notify_primary_id):
-                log.debug("通知未发出")
+            if self._is_unconfirmed(r, tm):
+                log.debug("跳过通知：已提交但金额未确认")
+            else:
+                from . import cache
+                mid = getattr(msg, "id", None)
+                if cid and mid and not await cache.setnx(
+                    f"notify:claimed:{cid}:{mid}", "1", ex=3600
+                ):
+                    log.debug("跳过通知：该红包已推送过")
+                elif not await self.notifier.send(push_report, user_id=self.run.notify_primary_id,
+                                                  buttons=push_buttons or None):
+                    log.debug("通知未发出")
         else:
             log.debug("跳过通知：领取失败")

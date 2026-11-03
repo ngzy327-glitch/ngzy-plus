@@ -5,6 +5,7 @@
 import asyncio
 import logging
 import time
+from datetime import datetime
 
 from telethon.errors import (
     AuthKeyDuplicatedError,
@@ -420,7 +421,8 @@ class Runner:
         # 人工重领只回填结果，不向通知频道重复播报「检测到红包」
         if not force:
             asyncio.create_task(
-                broadcast_channel(config.notify_bot_token, config.broadcast_channel,
+                broadcast_channel(config.monitor_bot_token or config.notify_bot_token,
+                                  config.broadcast_channel,
                                   build_detect_report(rp, chat_title, len(grabbers)),
                                   bc_buttons))
 
@@ -452,7 +454,8 @@ class Runner:
             summary.append((name, res))
         if summary:
             asyncio.create_task(
-                broadcast_channel(config.notify_bot_token, config.broadcast_channel,
+                broadcast_channel(config.monitor_bot_token or config.notify_bot_token,
+                                  config.broadcast_channel,
                                   build_summary_report(rp, summary, chat_title),
                                   bc_buttons))
         return summary
@@ -637,6 +640,8 @@ class Runner:
                 acc = await s.get(Account, aid)
                 if acc:
                     acc.status = status
+                    if status == "running":
+                        acc.last_started_at = datetime.utcnow()
                     if enabled is not None:
                         acc.enabled = enabled
                     await s.commit()
