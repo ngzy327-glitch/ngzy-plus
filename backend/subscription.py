@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from .auth import get_current_user, hash_password
 from .db import SessionLocal, get_session
@@ -240,6 +240,59 @@ async def recover_paid_orders() -> int:
             except Exception as e:
                 log.exception(f"恢复订单 {o.order_no} 失败: {e}")
         return n
+
+
+async def daily_report() -> str:
+    """生成每日经营报表并返回文本。统计口径（北京时间日界）：
+    - 启动：accounts.last_started_at 落在今日 [00:00, 次日00:00) 北京时间
+    - 付款：orders.paid_at 落在今日，状态为 paid/delivered
+    - 销售金额：上述订单的 amount 之和（CNY）
+    """
+    bj = timezone(timedelta(hours=8))
+    now_bj = datetime.now(bj)
+    today_bj = now_bj.replace(hour=0, minute=0, second=0, microsecond=0)
+    tomorrow_bj = today_bj + timedelta(days=1)
+    # 北京时间 → UTC（数据库存 naive UTC）
+    today_utc = today_bj.astimezone(timezone.utc).replace(tzinfo=None)
+    tomorrow_utc = tomorrow_bj.astimezone(timezone.utc).replace(tzinfo=None)
+    async with SessionLocal() as s:
+        # 今日启动账号数
+        today_starts = (await s.execute(
+            select(func.count(Account.id)).where(
+                Account.last_started_at >= today_utc,
+                Account.last_started_at < tomorrow_utc,
+            ))).scalar() or 0
+        # 总启动账号数（曾经启动过）
+        total_starts = (await s.execute(
+            select(func.count(Account.id)).where(
+                Account.last_started_at.isnot(None)))).scalar() or 0
+        # 今日付款订单
+        paid_orders = (await s.execute(
+            select(Order).where(
+                Order.paid_at >= today_utc,
+                Order.paid_at < tomorrow_utc,
+                Order.status.in_(("paid", "delivered")),
+            ))).scalars().all()
+        today_payers = len({o.buyer_tg_id for o in paid_orders})
+        today_sales = round(sum(o.amount for o in paid_orders), 2)
+        # 总销售金额
+        total_sales = (await s.execute(
+            select(func.coalesce(func.sum(Order.amount), 0)).where(
+                Order.status.in_(("paid", "delivered"))))).scalar() or 0
+        total_sales = round(float(total_sales), 2)
+
+    date_str = today_bj.strftime("%Y-%m-%d")
+    msg = (
+        f"📊 <b>每日经营报表</b> ({date_str})\n\n"
+        f"📈 <b>今日</b>\n"
+        f"• 启动账号：{today_starts} 个\n"
+        f"• 付款人数：{today_payers} 人\n"
+        f"• 销售金额：¥{today_sales}\n\n"
+        f"💰 <b>累计</b>\n"
+        f"• 总启动账号：{total_starts} 个\n"
+        f"• 总销售金额：¥{total_sales}"
+    )
+    return msg
 
 
 def check_user_active(user: User) -> None:

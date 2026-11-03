@@ -5,6 +5,7 @@
 import asyncio
 import logging
 import time
+from datetime import datetime
 
 from telethon.errors import (
     AuthKeyDuplicatedError,
@@ -639,6 +640,8 @@ class Runner:
                 acc = await s.get(Account, aid)
                 if acc:
                     acc.status = status
+                    if status == "running":
+                        acc.last_started_at = datetime.utcnow()
                     if enabled is not None:
                         acc.enabled = enabled
                     await s.commit()

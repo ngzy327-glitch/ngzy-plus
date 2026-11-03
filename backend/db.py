@@ -70,6 +70,7 @@ _COLUMN_MIGRATIONS = [
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS telegram_charge_id VARCHAR(128)",
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS provider_charge_id VARCHAR(128)",
     "ALTER TABLE products ADD COLUMN IF NOT EXISTS stars INTEGER",
+    "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS last_started_at TIMESTAMP WITH TIME ZONE",
 ]
 
 
@@ -129,6 +130,7 @@ async def init_db():
             await _add_col_sqlite(conn, "web_users", "buyer_tg_id", "BIGINT")
             await _add_col_sqlite(conn, "orders", "telegram_charge_id", "VARCHAR(128)")
             await _add_col_sqlite(conn, "orders", "provider_charge_id", "VARCHAR(128)")
+            await _add_col_sqlite(conn, "accounts", "last_started_at", "DATETIME")
         else:
             for stmt in _COLUMN_MIGRATIONS:
                 await conn.execute(text(stmt))

@@ -70,6 +70,20 @@ async def _tg(token: str, method: str, **kwargs):
         return r.json()
 
 
+async def send_admin_message(text: str) -> bool:
+    """通过营销 bot 给管理员发消息（用于每日报表等）。"""
+    token = config.marketing_bot_token
+    admin = config.marketing_admin_id
+    if not token or not admin:
+        return False
+    try:
+        res = await _tg(token, "sendMessage", chat_id=admin, text=text, parse_mode="HTML")
+        return bool(res.get("ok"))
+    except Exception as e:
+        log.error(f"发送管理员消息失败: {e}")
+        return False
+
+
 def _invoice_amount(product: Product) -> int:
     """Telegram 发票金额。
 

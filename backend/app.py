@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -102,6 +103,26 @@ async def lifespan(app: FastAPI):
                 log.exception(f"到期扫描异常: {e}")
             await asyncio.sleep(60)
     expire_task = asyncio.create_task(_expire_loop(), name="expire-sub-accounts")
+
+    # 每日 00:00（北京时间 UTC+8）发送经营报表给管理员
+    async def _daily_report_loop():
+        from .marketing_bot import send_admin_message
+        from .subscription import daily_report
+        from datetime import timezone as tz
+        bj = timezone(timedelta(hours=8))
+        while True:
+            try:
+                now = datetime.now(bj)
+                next_run = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+                wait_s = (next_run - now).total_seconds()
+                await asyncio.sleep(wait_s)
+                msg = await daily_report()
+                ok = await send_admin_message(msg)
+                log.info(f"📊 每日报表已发送: {'成功' if ok else '失败'}")
+            except Exception as e:
+                log.exception(f"每日报表异常: {e}")
+                await asyncio.sleep(60)
+    report_task = asyncio.create_task(_daily_report_loop(), name="daily-report")
 
     # 营销 bot（独立 token 时启动）
     marketing_task = None
