@@ -2,6 +2,7 @@
 import { computed, reactive, ref, watch } from "vue"
 
 import { api } from "@/api"
+import { getUser } from "@/lib/auth"
 import type { Account, JoinJob } from "@/types"
 
 const props = defineProps<{
@@ -46,8 +47,16 @@ watch(visible, (v) => {
       props.accounts.some((a) => a.id === id && a.has_session)
     )
   } else {
+    // 未预选时，只默认勾选「当前登录用户自己」名下的账号，避免管理员默认勾选全平台所有号
+    const me = getUser()?.id ?? null
     form.account_ids = props.accounts
-      .filter((a) => a.has_session && a.enabled && a.running)
+      .filter(
+        (a) =>
+          a.has_session &&
+          a.enabled &&
+          a.running &&
+          (me == null || a.user_id === me)
+      )
       .map((a) => a.id)
   }
 })
