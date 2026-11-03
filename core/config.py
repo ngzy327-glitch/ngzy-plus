@@ -113,6 +113,8 @@ class Config:
     stars_per_usdt: int = int(os.getenv("STARS_PER_USDT", "67"))
     # Stars 收款账号（个人 TG user_id），买家向此号转账 Stars
     stars_payee_user_id: int = int(os.getenv("STARS_PAYEE_USER_ID", "0") or "0")
+    # 营销 bot 管理员 TG user_id（可执行 /refund 退款等管理操作）
+    marketing_admin_id: int = int(os.getenv("MARKETING_ADMIN_ID", "0") or "0")
 
     # —— 验证码视觉识别 ——
     vision_api_key: str = os.getenv("VISION_API_KEY", "")

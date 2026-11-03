@@ -24,6 +24,35 @@ from .subscription import deliver_order, place_order
 log = logging.getLogger("marketing-bot")
 _API = "https://api.telegram.org/bot{token}/{method}"
 
+_TERMS = (
+    "📋 <b>服务条款</b>\n\n"
+    "1. 本服务为控制台子账号使用权，按购买时长开通，到期自动销毁。\n"
+    "2. 账号仅限本人使用，禁止转借、共享、出售，违者封号且不退款。\n"
+    "3. 禁止利用本服务从事违法违规活动，违者立即封号并追究责任。\n"
+    "4. 因用户违规导致的损失由用户自行承担。\n"
+    "5. 服务正常运行期间，非不可抗力造成的中断按剩余时长比例退款。\n"
+    "6. 购买即视为已阅读并同意以上条款。\n\n"
+    "如有疑问请使用 /support 联系客服。"
+)
+
+_SUPPORT = (
+    "💬 <b>客服支持</b>\n\n"
+    "使用中遇到问题请通过以下方式联系：\n"
+    "• 控制台：" + (config.console_url or "") + "\n"
+    "• 支付问题请使用 /paysupport\n\n"
+    "⚠️ 请注意：Telegram 官方客服或 @botsupport 无法处理通过本 bot 完成的购买，"
+    "所有售后问题请直接联系本 bot 客服。"
+)
+
+_PAYSUPPORT = (
+    "💰 <b>支付支持</b>\n\n"
+    "如遇到支付相关问题（未到账、重复扣款、申请退款等）：\n\n"
+    "1. 请先确认订单状态，发送订单号给客服。\n"
+    "2. 退款申请需在购买后 7 天内提出，且账号未被封禁。\n"
+    "3. 退款将原路退回至您的 Telegram Stars 余额。\n\n"
+    "联系客服请使用 /support。"
+)
+
 
 async def _tg(token: str, method: str, **kwargs):
     async with httpx.AsyncClient(timeout=35) as c:
@@ -80,6 +109,51 @@ async def _send_invoice(token, chat_id, product: Product, order_no: str):
               **payload)
 
 
+async def _handle_refund(token: str, chat_id: int, from_id: int, text: str):
+    """管理员退款：/refund <订单号>。调用 refundStarPayment 退回 Stars。"""
+    if from_id != config.marketing_admin_id or config.marketing_admin_id == 0:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="❌ 无权操作，仅管理员可执行退款")
+        return
+    parts = text.strip().split(maxsplit=1)
+    if len(parts) < 2:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="用法：/refund <订单号>")
+        return
+    order_no = parts[1].strip()
+    async with SessionLocal() as s:
+        o = (await s.execute(
+            select(Order).where(Order.order_no == order_no))).scalar_one_or_none()
+        if not o:
+            await _tg(token, "sendMessage", chat_id=chat_id, text="❌ 订单不存在")
+            return
+        if not o.telegram_charge_id:
+            await _tg(token, "sendMessage", chat_id=chat_id,
+                      text="❌ 该订单无 Telegram 支付凭证，无法退款")
+            return
+        if o.status == "refunded":
+            await _tg(token, "sendMessage", chat_id=chat_id, text="该订单已退款")
+            return
+        # 调用 Telegram 退款接口
+        res = await _tg(token, "refundStarPayment",
+                        user_id=o.buyer_tg_id,
+                        telegram_payment_charge_id=o.telegram_charge_id)
+        if not res.get("ok"):
+            await _tg(token, "sendMessage", chat_id=chat_id,
+                      text=f"❌ 退款失败：{res.get('description', '未知错误')}")
+            return
+        o.status = "refunded"
+        await s.commit()
+        # 通知买家
+        try:
+            await _tg(token, "sendMessage", chat_id=o.buyer_tg_id,
+                      text=f"✅ 订单 {order_no} 已退款，Stars 已退回您的余额。")
+        except Exception:
+            pass
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text=f"✅ 订单 {order_no} 退款成功，已通知买家 {o.buyer_tg_id}")
+
+
 async def handle_update(token: str, upd: dict):
     # —— 结算支付成功 ——
     if "message" in upd:
@@ -113,6 +187,17 @@ async def handle_update(token: str, upd: dict):
             else:
                 await _tg(token, "sendMessage", chat_id=chat_id,
                           text="🛒 选择套餐：", reply_markup=kb)
+        elif text.startswith("/terms"):
+            await _tg(token, "sendMessage", chat_id=chat_id, text=_TERMS,
+                      parse_mode="HTML", disable_web_page_preview=True)
+        elif text.startswith("/support"):
+            await _tg(token, "sendMessage", chat_id=chat_id, text=_SUPPORT,
+                      parse_mode="HTML", disable_web_page_preview=True)
+        elif text.startswith("/paysupport"):
+            await _tg(token, "sendMessage", chat_id=chat_id, text=_PAYSUPPORT,
+                      parse_mode="HTML", disable_web_page_preview=True)
+        elif text.startswith("/refund"):
+            await _handle_refund(token, chat_id, msg["from"]["id"], text)
         return
 
     # —— 预结算校验（必须 10s 内响应）——
@@ -195,11 +280,13 @@ async def run():
                 await asyncio.sleep(5)
                 continue
             for upd in data.get("result", []):
-                offset = upd["update_id"] + 1
                 try:
                     await handle_update(token, upd)
                 except Exception as e:
                     log.exception(f"处理更新失败: {e}")
+                # 处理后再推进 offset：避免处理尚未完成就标记已消费；
+                # 即便处理异常也推进，防止坏 update 阻塞整个队列
+                offset = upd["update_id"] + 1
         except Exception as e:
             log.warning(f"bot 轮询异常: {e}")
             await asyncio.sleep(5)
