@@ -5,6 +5,7 @@ import {
   ArrowDown,
   CircleClose,
   Delete,
+  Plus,
   Search,
   Top,
 } from "@element-plus/icons-vue"
@@ -13,6 +14,7 @@ import { api } from "@/api"
 import { usePolling } from "@/composables/usePolling"
 import { mergeById } from "@/lib/merge"
 import { authUrl } from "@/lib/auth"
+import BatchJoinDialog from "@/components/BatchJoinDialog.vue"
 import type { Account, MonitoredGroup } from "@/types"
 
 const groups = ref<MonitoredGroup[]>([])
@@ -26,6 +28,11 @@ const activeTab = ref("all")
 const typeFilter = ref<"all" | "group" | "channel">("all")
 const page = ref(1)
 const pageSize = ref(20)
+const joinVisible = ref(false)
+
+function openJoin() {
+  joinVisible.value = true
+}
 
 // 账号 tab：仅显示有窗口的账号，带各自窗口数
 const accountTabs = computed(() => {
@@ -255,6 +262,7 @@ usePolling(silentRefresh, 8000, false)
               </el-dropdown-menu>
             </template>
           </el-dropdown>
+          <el-button :icon="Plus" @click="openJoin">批量加群</el-button>
           <el-button
             type="primary"
             :icon="Refresh"
@@ -404,6 +412,7 @@ usePolling(silentRefresh, 8000, false)
       />
     </div>
   </el-card>
+  <BatchJoinDialog v-model="joinVisible" :accounts="accounts" @done="load" />
 </template>
 
 <style scoped>

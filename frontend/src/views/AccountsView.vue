@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue"
-import { ArrowDown, Connection, Delete, Plus, Refresh, VideoPause, VideoPlay } from "@element-plus/icons-vue"
+import { ArrowDown, Connection, Delete, Plus, Promotion, Refresh, VideoPause, VideoPlay } from "@element-plus/icons-vue"
 
 import { api } from "@/api"
 import type { Account } from "@/types"
@@ -9,6 +9,7 @@ import { usePolling } from "@/composables/usePolling"
 import { mergeById } from "@/lib/merge"
 import { authUrl } from "@/lib/auth"
 import LoginDialog from "@/components/LoginDialog.vue"
+import BatchJoinDialog from "@/components/BatchJoinDialog.vue"
 import PageHeader from "@/components/PageHeader.vue"
 import StatusDot from "@/components/StatusDot.vue"
 
@@ -20,6 +21,12 @@ const batchBusy = ref(false)
 const selected = ref<Account[]>([])
 const page = ref(1)
 const pageSize = ref(20)
+const joinVisible = ref(false)
+const joinPreselect = computed(() => selected.value.map((a) => a.id))
+
+function openJoin() {
+  joinVisible.value = true
+}
 
 const AVATAR_COLORS = ["#ec5b13", "#16a34a", "#fcbb00", "#ef4444", "#0ea5e9", "#a855f7", "#14b8a6"]
 function avatarColor(id: number) {
@@ -249,6 +256,7 @@ usePolling(silentRefresh, 8000, false)
     <PageHeader title="账号管理" :desc="`共 ${total} 个账号，${runningCount} 个监听中。登录导入账号并控制每个账号的抢红包监听。`">
       <template #actions>
         <el-button :icon="Refresh" @click="load">刷新</el-button>
+        <el-button :icon="Promotion" @click="openJoin">批量加群</el-button>
         <el-dropdown
           @command="(cmd: string) => {
             if (cmd === 'mon-on') batchMonitor(true)
@@ -427,6 +435,7 @@ usePolling(silentRefresh, 8000, false)
     </el-dialog>
 
     <LoginDialog v-model="dialogOpen" @success="load" />
+    <BatchJoinDialog v-model="joinVisible" :accounts="accounts" :preselect="joinPreselect" />
   </div>
 </template>
 
