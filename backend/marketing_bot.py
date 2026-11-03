@@ -564,14 +564,16 @@ async def _handle_gift(token: str, chat_id: int, from_id: int, text: str):
         desc = res.get("description", "未知错误")
         hint = ""
         d = desc.lower()
-        if "not found" in d or "gift" in d:
+        if "not found" in d:
+            hint = "目标用户未私聊过 bot，请让用户先发 /start，再重试"
+        elif "gift" in d:
             hint = "礼物 ID 无效，请用 /gifts 查看正确的序号或 ID"
         elif "balance" in d or "insufficient" in d:
             hint = "bot Stars 余额不足，请先 /recharge 充值"
-        elif "forbidden" in d or "chat" in d:
-            hint = "用户未私聊过 bot，请让用户先点 /start"
+        elif "forbidden" in d:
+            hint = "用户未私聊过 bot 或已封禁 bot，请让用户先发 /start"
         else:
-            hint = "请检查用户ID、礼物ID、或 bot 余额"
+            hint = "请检查用户ID（需先私聊过 bot）、礼物ID、或 bot 余额"
         await _tg(token, "sendMessage", chat_id=chat_id,
                   text=f"❌ 发送失败：{desc}\n💡 {hint}")
 
