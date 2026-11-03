@@ -45,9 +45,9 @@ if (existing) {
 
     <div class="login-card">
       <div class="brand">
-        <div class="brand-logo">浅</div>
+        <div class="brand-logo">W</div>
         <div class="brand-text">
-          <span class="brand-name">浅秋科技3.0</span>
+          <span class="brand-name">wudie</span>
           <span class="brand-sub">红包秒包控制台</span>
         </div>
       </div>
