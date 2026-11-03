@@ -182,6 +182,7 @@ class RunConfig:
     vision_providers: list[dict] = None  # [{'model','tag','api_key','base_url'}]：多厂商并发
     capmonster_key: str = ""             # CapMonster Cloud API key（福利来 hCaptcha 用）
     notify_primary_id: int | None = None  # 首要通知账号（None=通知账号本人）
+    notify_admin_id: int | None = None    # 管理员汇总通知账号（额外推送一份，None=不汇总）
     monitor_bot_token: str = ""           # 监控通知机器人 token（空=复用 notify_bot_token）
     monitor_usernames: set[str] = None    # 监控通知名单（小写 username，命中即推送提醒）
     monitor_chat_id: int = 0              # 监控通知目标群（负数群 ID；0=私聊 notify_primary_id）

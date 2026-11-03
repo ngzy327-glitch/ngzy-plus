@@ -613,6 +613,8 @@ async def build_runconfig(session, account) -> RunConfig:
     # 策略/配置按 owner 分离：管理员账号走全局，子账户走自己的配置（首次自动复制管理员值）
     block_owner = await resolve_block_owner(session, getattr(account, "owner_id", None))
     s = await get_settings(session, block_owner)
+    # 管理员全局“首要通知账号”：子账户的领取通知额外汇总一份给管理员
+    global_s = s if block_owner is None else await get_settings(session, None)
 
     # 模块独立配置：从 settings dict 解析，零额外查询
     webapp_cfg = _module_cfg_from_settings(s, "webapp")
@@ -676,6 +678,7 @@ async def build_runconfig(session, account) -> RunConfig:
         max_attempts=max_att,
         notify_bot_token=s.get("notify_bot_token", ""),
         notify_primary_id=parse_notify_primary_id(s),
+        notify_admin_id=parse_notify_primary_id(global_s),
         monitor_bot_token=config.monitor_bot_token,
         monitor_usernames=set(config.monitor_usernames),
         monitor_chat_id=config.monitor_chat_id,
