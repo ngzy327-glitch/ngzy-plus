@@ -114,7 +114,7 @@ usePolling(loadStatus, 10000)
           <el-icon :size="20"><Present /></el-icon>
         </div>
         <div v-if="!collapsed" class="brand-text">
-          <span class="brand-name">浅秋科技</span>
+          <span class="brand-name">浅秋科技 3.0</span>
           <span class="brand-sub">红包秒包控制台</span>
         </div>
       </div>
@@ -205,10 +205,8 @@ usePolling(loadStatus, 10000)
 .aside {
   display: flex;
   flex-direction: column;
-  background: rgba(11, 18, 32, 0.75);
-  backdrop-filter: blur(16px) saturate(150%);
-  -webkit-backdrop-filter: blur(16px) saturate(150%);
-  border-right: 1px solid rgba(255, 255, 255, 0.07);
+  background: #ffffff;
+  border-right: 1px solid #eef0f3;
   transition: width 0.2s;
   overflow: hidden;
   flex-shrink: 0;
@@ -232,8 +230,7 @@ usePolling(loadStatus, 10000)
 .mask {
   position: fixed;
   inset: 0;
-  background: rgba(4, 9, 20, 0.55);
-  backdrop-filter: blur(2px);
+  background: rgba(15, 23, 42, 0.32);
   z-index: 1000;
 }
 
@@ -243,7 +240,7 @@ usePolling(loadStatus, 10000)
   gap: 12px;
   height: 64px;
   padding: 0 18px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  border-bottom: 1px solid #eef0f3;
   flex-shrink: 0;
 }
 
@@ -256,7 +253,7 @@ usePolling(loadStatus, 10000)
   border-radius: 10px;
   background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
   color: #fff;
-  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.35);
+  box-shadow: 0 3px 8px rgba(37, 99, 235, 0.28);
   flex-shrink: 0;
 }
 
@@ -271,13 +268,13 @@ usePolling(loadStatus, 10000)
   font-weight: 700;
   font-size: 15px;
   letter-spacing: -0.01em;
-  color: #e6edf7;
+  color: #1f2937;
 }
 
 .brand-sub {
   font-size: 11px;
   font-weight: 500;
-  color: #8fa0b8;
+  color: #9aa3af;
 }
 
 .menu {
@@ -286,9 +283,9 @@ usePolling(loadStatus, 10000)
   padding: 12px 10px;
   --el-menu-item-height: 44px;
   --el-menu-bg-color: transparent;
-  --el-menu-text-color: #8fa0b8;
-  --el-menu-hover-bg-color: rgba(255, 255, 255, 0.05);
-  --el-menu-active-color: #fff;
+  --el-menu-text-color: #5b6472;
+  --el-menu-hover-bg-color: transparent;
+  --el-menu-active-color: #2563eb;
   background: transparent;
   overflow-y: auto;
 }
@@ -297,22 +294,21 @@ usePolling(loadStatus, 10000)
   border-radius: 9px;
   margin-bottom: 4px;
   font-weight: 500;
-  border: 1px solid transparent;
+  color: #5b6472;
   height: 44px;
   transition:
-    background-color 0.12s,
-    color 0.12s,
-    border-color 0.12s;
+    background-color 0.14s,
+    color 0.14s;
 }
 
 .menu :deep(.el-menu-item:hover) {
-  background: rgba(255, 255, 255, 0.06);
+  background: #f3f5f8;
+  color: #1f2937;
 }
 
 .menu :deep(.el-menu-item.is-active) {
-  background: linear-gradient(90deg, rgba(37, 99, 235, 0.28) 0%, rgba(37, 99, 235, 0.12) 100%);
-  color: #fff;
-  border-color: rgba(37, 99, 235, 0.35);
+  background: #eef3fe;
+  color: #2563eb;
   font-weight: 600;
   position: relative;
 }
@@ -326,7 +322,7 @@ usePolling(loadStatus, 10000)
   width: 3px;
   height: 20px;
   border-radius: 3px;
-  background: #3b82f6;
+  background: #2563eb;
 }
 
 .menu :deep(.el-menu-item .el-icon) {
@@ -343,7 +339,7 @@ usePolling(loadStatus, 10000)
 
 .aside-footer {
   padding: 14px 18px;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  border-top: 1px solid #eef0f3;
 }
 
 .version-pill {
@@ -351,9 +347,9 @@ usePolling(loadStatus, 10000)
   padding: 3px 12px;
   font-size: 11px;
   font-weight: 600;
-  color: #8fa0b8;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #9aa3af;
+  background: #f3f5f8;
+  border: 1px solid #eef0f3;
   border-radius: 999px;
 }
 
@@ -362,24 +358,22 @@ usePolling(loadStatus, 10000)
   align-items: center;
   gap: 10px;
   height: 64px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-  background: rgba(11, 18, 32, 0.65);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid #eef0f3;
+  background: #ffffff;
   flex-shrink: 0;
   padding: 0 16px;
 }
 
 .collapse-btn {
   padding: 6px;
-  color: #c4cfdf;
+  color: #5b6472;
 }
 
 .header-title {
   font-size: 16px;
   font-weight: 600;
   letter-spacing: -0.01em;
-  color: #e6edf7;
+  color: #1f2937;
 }
 
 .header-right {
@@ -400,20 +394,20 @@ usePolling(loadStatus, 10000)
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 10px 4px 4px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 4px 12px 4px 4px;
+  border: 1px solid #e5e7eb;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.04);
+  background: #ffffff;
   font-weight: 500;
   font-size: 13px;
-  color: #c4cfdf;
+  color: #1f2937;
   cursor: pointer;
-  transition: border-color 0.12s, background-color 0.12s;
+  transition: border-color 0.14s, background-color 0.14s;
 }
 
 .user-chip:hover {
-  border-color: rgba(37, 99, 235, 0.5);
-  background: rgba(37, 99, 235, 0.1);
+  border-color: #b8ccf9;
+  background: #f9fafb;
 }
 
 .user-avatar {
@@ -435,21 +429,21 @@ usePolling(loadStatus, 10000)
   align-items: center;
   gap: 5px;
   padding: 4px 12px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid #eef0f3;
   border-radius: 999px;
   font-weight: 500;
-  background: rgba(255, 255, 255, 0.03);
-  color: #8fa0b8;
+  background: #f7f8fa;
+  color: #9aa3af;
   white-space: nowrap;
 }
 
 .hs-pill b {
   font-weight: 600;
-  color: #e6edf7;
+  color: #1f2937;
 }
 
 .hs-muted {
-  color: #64748b;
+  color: #9aa3af;
 }
 
 .hs-dot {
@@ -460,20 +454,20 @@ usePolling(loadStatus, 10000)
 }
 
 .hs-dot--running {
-  background: #22c55e;
-  box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.5);
+  background: #16a34a;
+  box-shadow: 0 0 0 0 rgba(22, 163, 74, 0.4);
   animation: pip 1.8s infinite;
 }
 
 @keyframes pip {
   0% {
-    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.5);
+    box-shadow: 0 0 0 0 rgba(22, 163, 74, 0.4);
   }
   70% {
-    box-shadow: 0 0 0 6px rgba(34, 197, 94, 0);
+    box-shadow: 0 0 0 6px rgba(22, 163, 74, 0);
   }
   100% {
-    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0);
+    box-shadow: 0 0 0 0 rgba(22, 163, 74, 0);
   }
 }
 

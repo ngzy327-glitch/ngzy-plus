@@ -102,20 +102,18 @@ if (existing) {
   min-height: 100vh;
   padding: 20px;
   background:
-    radial-gradient(1200px 600px at 20% -10%, rgba(37, 99, 235, 0.16) 0%, transparent 55%),
-    radial-gradient(1000px 600px at 100% 10%, rgba(34, 211, 238, 0.1) 0%, transparent 50%),
-    #0b1220;
+    radial-gradient(1200px 600px at 20% -10%, rgba(37, 99, 235, 0.06) 0%, transparent 55%),
+    #f7f8fa;
 }
 
 .login-card {
   width: 100%;
   max-width: 400px;
-  background: linear-gradient(180deg, #16223a 0%, #111a2b 100%);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #ffffff;
+  border: 1px solid #eef0f3;
   border-radius: 16px;
   padding: 36px 32px 28px;
-  box-shadow: 0 24px 60px rgba(2, 6, 23, 0.55);
-  backdrop-filter: blur(14px);
+  box-shadow: 0 8px 30px rgba(16, 24, 40, 0.08);
 }
 
 .brand {
@@ -134,7 +132,7 @@ if (existing) {
   border-radius: 11px;
   background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
   color: #fff;
-  box-shadow: 0 8px 20px rgba(37, 99, 235, 0.4);
+  box-shadow: 0 4px 10px rgba(37, 99, 235, 0.3);
 }
 
 .brand-text {
@@ -146,25 +144,25 @@ if (existing) {
 .brand-name {
   font-weight: 700;
   font-size: 17px;
-  color: #e6edf7;
+  color: #1f2937;
 }
 
 .brand-sub {
   font-size: 12px;
-  color: #8fa0b8;
+  color: #9aa3af;
 }
 
 .title {
   margin: 0;
   font-size: 22px;
   font-weight: 700;
-  color: #e6edf7;
+  color: #1f2937;
 }
 
 .subtitle {
   margin: 6px 0 24px;
   font-size: 13px;
-  color: #8fa0b8;
+  color: #9aa3af;
 }
 
 .form {
@@ -180,16 +178,16 @@ if (existing) {
 .foot-tip {
   margin: 20px 0 0;
   font-size: 12px;
-  color: #8fa0b8;
+  color: #9aa3af;
   line-height: 1.6;
   text-align: center;
 }
 
 .foot-tip code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  background: rgba(255, 255, 255, 0.06);
+  background: #f3f4f6;
   padding: 1px 5px;
   border-radius: 4px;
-  color: #c4cfdf;
+  color: #374151;
 }
 </style>

@@ -336,9 +336,9 @@ onMounted(load)
   align-items: center;
   gap: 6px;
   padding: 12px 8px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid #eef0f3;
   border-radius: 10px;
-  background: var(--bg-elevated, #1b2940);
+  background: #ffffff;
 }
 
 .emoji-thumb {
@@ -399,7 +399,7 @@ onMounted(load)
   text-align: center;
   font-size: 24px;
   font-weight: 800;
-  color: #3b82f6;
+  color: #2563eb;
 }
 
 .pair-preview {
@@ -425,16 +425,16 @@ onMounted(load)
   display: inline-flex;
   align-items: center;
   padding: 4px 10px;
-  background: var(--bg-elevated, #1b2940);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #f3f4f6;
+  border: 1px solid #e5e7eb;
   border-radius: 6px;
   font-size: 13px;
   font-weight: 500;
-  color: var(--el-text-color-regular);
+  color: #374151;
 }
 
 .pair-chip b {
-  color: #93b4fb;
+  color: #2563eb;
   font-weight: 700;
 }
 

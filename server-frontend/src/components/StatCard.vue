@@ -31,10 +31,10 @@ withDefaults(
   align-items: center;
   gap: 14px;
   padding: 18px 20px;
-  background: linear-gradient(180deg, #16223a 0%, #111a2b 100%);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: #ffffff;
+  border: 1px solid #eef0f3;
   border-radius: 12px;
-  box-shadow: 0 10px 30px rgba(2, 6, 23, 0.35);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 3px rgba(16, 24, 40, 0.06);
 }
 
 .sc-icon {
@@ -49,24 +49,24 @@ withDefaults(
 }
 
 .sc-icon--primary {
-  background: rgba(37, 99, 235, 0.18);
-  color: #93b4fb;
+  background: #eef3fe;
+  color: #2563eb;
 }
 .sc-icon--success {
-  background: rgba(34, 197, 94, 0.16);
-  color: #86efac;
+  background: #ecf9f0;
+  color: #16a34a;
 }
 .sc-icon--warning {
-  background: rgba(245, 158, 11, 0.16);
-  color: #fcd34d;
+  background: #fdf5e8;
+  color: #d97706;
 }
 .sc-icon--danger {
-  background: rgba(239, 68, 68, 0.16);
-  color: #fca5a5;
+  background: #fdecec;
+  color: #dc2626;
 }
 .sc-icon--info {
-  background: rgba(34, 211, 238, 0.16);
-  color: #67e8f9;
+  background: #f1f3f6;
+  color: #64748b;
 }
 
 .sc-body {
@@ -78,19 +78,19 @@ withDefaults(
   font-weight: 700;
   line-height: 1.1;
   letter-spacing: -0.01em;
-  color: #e6edf7;
+  color: #1f2937;
 }
 
 .sc-label {
   margin-top: 4px;
   font-size: 12.5px;
   font-weight: 500;
-  color: #8fa0b8;
+  color: #9aa3af;
 }
 
 .sc-sub {
   margin-left: 6px;
-  color: #64748b;
+  color: #b0b8c1;
 }
 
 @media (max-width: 768px) {

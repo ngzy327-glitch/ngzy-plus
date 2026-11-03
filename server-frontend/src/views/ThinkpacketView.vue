@@ -162,16 +162,16 @@ function statusTag(s: string) {
 
 .cfg-hint code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  background: rgba(255, 255, 255, 0.06);
+  background: #eef0f3;
   padding: 1px 5px;
   border-radius: 4px;
-  color: #c4cfdf;
+  color: #374151;
 }
 
 /* AI 思考面板 */
 .ai-box {
-  background: var(--bg-elevated, #1b2940);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: #f9fafb;
+  border: 1px solid #eef0f3;
   border-radius: 8px;
   padding: 12px;
   font-size: 13px;
@@ -195,7 +195,7 @@ function statusTag(s: string) {
 }
 
 .ai-decision {
-  color: #22d3ee;
+  color: #0891b2;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 

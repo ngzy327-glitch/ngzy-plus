@@ -539,17 +539,16 @@ usePolling(loadStatus, 5000)
   min-width: 0;
 }
 
-/* 模块图标：品牌蓝软底 */
+/* 模块图标：品牌蓝浅底 */
 .module-icon {
   display: flex;
   align-items: center;
   justify-content: center;
   width: 36px;
   height: 36px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 9px;
-  background: rgba(37, 99, 235, 0.16);
-  color: #93b4fb;
+  background: #eef3fe;
+  color: #2563eb;
   flex-shrink: 0;
 }
 

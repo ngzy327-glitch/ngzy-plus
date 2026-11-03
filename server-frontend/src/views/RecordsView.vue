@@ -281,29 +281,28 @@ onMounted(load)
   justify-content: center;
   width: 44px;
   height: 44px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 10px;
   flex-shrink: 0;
 }
 
 .stat-icon--total {
-  background: rgba(37, 99, 235, 0.16);
-  color: #93b4fb;
+  background: #eef3fe;
+  color: #2563eb;
 }
 
 .stat-icon--ok {
-  background: rgba(34, 197, 94, 0.16);
-  color: #86efac;
+  background: #ecf9f0;
+  color: #16a34a;
 }
 
 .stat-icon--fail {
-  background: rgba(239, 68, 68, 0.16);
-  color: #fca5a5;
+  background: #fdecec;
+  color: #dc2626;
 }
 
 .stat-icon--rate {
-  background: rgba(245, 158, 11, 0.16);
-  color: #fcd34d;
+  background: #fdf5e8;
+  color: #d97706;
 }
 
 .stat-value {

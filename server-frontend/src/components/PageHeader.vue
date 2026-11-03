@@ -30,7 +30,7 @@ defineProps<{ title: string; desc?: string }>()
   font-weight: 700;
   line-height: 1.3;
   letter-spacing: -0.01em;
-  color: #e6edf7;
+  color: #1f2937;
   display: inline-block;
   position: relative;
   padding-left: 14px;

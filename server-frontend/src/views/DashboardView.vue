@@ -19,18 +19,18 @@ import StatCard from "@/components/StatCard.vue"
 const ov = ref<Overview | null>(null)
 const loading = ref(true)
 
-// ECharts 深色调色板（与主题 token 对齐：品牌蓝 + 语义色）
+// ECharts 浅色调色板（与主题 token 对齐：品牌蓝 + 语义色）
 const C = {
-  primary: "#3b82f6",
-  success: "#22c55e",
-  warning: "#f59e0b",
-  danger: "#ef4444",
+  primary: "#2563eb",
+  success: "#16a34a",
+  warning: "#d97706",
+  danger: "#dc2626",
   info: "#64748b",
-  axis: "#2b3a52",
-  grid: "rgba(255, 255, 255, 0.06)",
-  text: "#8fa0b8",
+  axis: "#e5e7eb",
+  grid: "rgba(15, 23, 42, 0.06)",
+  text: "#9aa3af",
 }
-const PIE = ["#3b82f6", "#22c55e", "#22d3ee", "#f59e0b", "#a855f7", "#ef4444", "#34d399"]
+const PIE = ["#2563eb", "#16a34a", "#0891b2", "#d97706", "#7c3aed", "#dc2626", "#0d9488"]
 
 async function load() {
   try {
@@ -99,7 +99,7 @@ const walletOption = computed(() => {
         radius: ["45%", "70%"],
         center: ["50%", "42%"],
         avoidLabelOverlap: true,
-        itemStyle: { borderColor: "#111a2b", borderWidth: 2 },
+        itemStyle: { borderColor: "#ffffff", borderWidth: 2 },
         label: { color: C.text },
         data: w.map((x) => ({ name: WALLET_LABEL[x.wallet] || x.wallet, value: x.count })),
       },
