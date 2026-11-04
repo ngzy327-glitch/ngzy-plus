@@ -160,7 +160,7 @@ class VbipayClaimer:
                 await btn.wait_for(state="visible", timeout=_CLAIM_BTN_TIMEOUT * 1000)
             except Exception:
                 body = await self._body_text(page)
-                log.debug(f"VBiPay 领取页未出按钮: {body[:80]}")
+                log.info(f"VBiPay 领取页未出按钮: {body[:150]!r}")
                 tm["fail_reason"] = "领取页未加载出按钮"
                 return False, body
             tm["clicked"] = time.time()
@@ -177,6 +177,7 @@ class VbipayClaimer:
                 pass
             body = await self._body_text(page)
             tm["page_text"] = body[:300]
+            log.info(f"VBiPay 点击后页面: {body[:150]!r}")
             # 页面结果判定
             if any(k in body for k in EMPTY_KW):
                 tm["feedback"] = body
