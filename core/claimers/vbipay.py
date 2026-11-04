@@ -242,10 +242,25 @@ class VbipayClaimer:
             log.info(f"VBiPay 页面落地URL: {page.url[:150]}")
             # 等开包按钮刷新出来（页面异步加载）。按钮文案：红包图上「開」/
             # 下方「点击开启」/ 部分页面「领取」，任一命中即可点。
-            btn = page.locator("text=点击开启, text=開, text=领取").first
-            try:
-                await btn.wait_for(state="visible", timeout=_CLAIM_BTN_TIMEOUT * 1000)
-            except Exception:
+            btn = None
+            deadline = time.monotonic() + _CLAIM_BTN_TIMEOUT
+            for sel in ("text=点击开启", "text=開", "text=领取"):
+                try:
+                    loc = page.locator(sel).first
+                    await loc.wait_for(state="visible", timeout=max(
+                        1000, (deadline - time.monotonic()) * 1000))
+                    btn = loc
+                    break
+                except Exception:
+                    continue
+            if btn is None:
+                # 按钮可能是 canvas 绘制（DOM 无节点）：点红包图中央「開」金币兜底
+                body = await self._body_text(page)
+                if "点击开启" in body or "開" in body:
+                    vp = page.viewport_size or {"width": 390, "height": 844}
+                    await page.mouse.click(vp["width"] / 2, vp["height"] * 0.58)
+                    btn = "coord"
+            if btn is None:
                 body = await self._body_text(page)
                 log.info(f"VBiPay 领取页未出按钮: {body[:150]!r}")
                 # 失败时截图存证，便于排查页面实际渲染
@@ -258,7 +273,8 @@ class VbipayClaimer:
                 tm["fail_reason"] = "领取页未加载出按钮"
                 return False, body
             tm["clicked"] = time.time()
-            await btn.click(timeout=3000)
+            if btn != "coord":
+                await btn.click(timeout=3000)
             # 等结果：页面出现金额 / 成功 / 失败文案
             try:
                 await page.wait_for_function(
