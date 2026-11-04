@@ -30,6 +30,51 @@ _CLAIM_BTN_TIMEOUT = 12.0
 _RESULT_TIMEOUT = 15.0
 
 
+# 页面加载前注入 Telegram WebApp 桥接模拟：SPA 会检测 window.Telegram.WebApp，
+# 裸浏览器没有该对象会降级渲染成官网首页。initData 从 URL hash 的 tgWebAppData 解析。
+_TG_WEBAPP_EMULATE_JS = """() => {
+  try {
+    const m = window.location.hash.match(/tgWebAppData=([^&]*)/);
+    const initData = m ? decodeURIComponent(m[1]) : '';
+    const qs = new URLSearchParams(initData);
+    let user = null;
+    try { user = JSON.parse(qs.get('user') || 'null'); } catch (e) {}
+    const vp = { setText(){}, show(){}, hide(){}, onClick(){}, offClick(){},
+                 enable(){}, disable(){}, showProgress(){}, hideProgress(){} };
+    window.Telegram = { WebApp: {
+      initData: initData,
+      initDataUnsafe: {
+        query_id: qs.get('query_id'), user: user,
+        auth_date: Number(qs.get('auth_date') || 0),
+        signature: qs.get('signature') || '',
+        hash: qs.get('hash') || '',
+      },
+      version: '9.6', platform: 'android', colorScheme: 'light',
+      themeParams: {}, isExpanded: true, isActive: true,
+      viewportHeight: window.innerHeight, viewportStableHeight: window.innerHeight,
+      headerColor: '#ffffff', backgroundColor: '#ffffff',
+      isClosingConfirmationEnabled: false,
+      ready(){}, expand(){}, close(){}, confirm(){},
+      enableClosingConfirmation(){}, disableClosingConfirmation(){},
+      setHeaderColor(){}, setBackgroundColor(){},
+      openLink(u){ window.open(u, '_blank'); },
+      openTelegramLink(u){}, openInvoice(u, cb){ if (cb) cb({status: 'cancelled'}); },
+      showPopup(){}, showAlert(m){ console.log('alert', m); }, showConfirm(m, cb){ if (cb) cb(true); },
+      requestWriteAccess(cb){ if (cb) cb(true); },
+      requestContact(cb){ if (cb) cb(false); },
+      MainButton: vp, BackButton: { show(){}, hide(){}, onClick(){}, offClick(){} },
+      SettingsButton: { show(){}, hide(){}, onClick(){}, offClick(){} },
+      HapticFeedback: { impactOccurred(){}, notificationOccurred(){}, selectionChanged(){} },
+      CloudStorage: { setItem(k,v,cb){ if (cb) cb(null,true); },
+                      getItem(k,cb){ if (cb) cb(null,''); },
+                      getItems(k,cb){ if (cb) cb(null,{}); },
+                      removeItem(k,cb){ if (cb) cb(null,true); },
+                      getKeys(cb){ if (cb) cb(null,[]); } },
+    }};
+  } catch (e) { console.error('tg-emulate error', e); }
+}"""
+
+
 class VbipayClaimer:
     """VBiPay 网页领取器。browser 由调度方预启动并复用（与 webapp 共享实例）。"""
 
@@ -155,6 +200,7 @@ class VbipayClaimer:
         page = await self.browser.new_page(
             viewport={"width": 420, "height": 780}, device_scale_factor=2)
         try:
+            await page.add_init_script(_TG_WEBAPP_EMULATE_JS)
             await page.goto(res.url, wait_until="domcontentloaded", timeout=12000)
             # 等页面 JS 可能的重定向稳定下来
             try:
