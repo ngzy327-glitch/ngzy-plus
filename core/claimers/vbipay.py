@@ -229,16 +229,18 @@ class VbipayClaimer:
             page.on("framenavigated", lambda f: log.info(f"主帧导航: {f.url[:110]}")
                     if f.parent_frame is None else None)
             await page.add_init_script(_TG_WEBAPP_EMULATE_JS)
-            # 页面内置 disable-devtool 反调试库，误判"开了开发者工具"会
-            # location.replace 跳官网首页。直接拦截该库加载，跳转逻辑装不上
-            await page.route(re.compile(r"disable-devtool"),
-                             lambda route: route.abort())
+            # 提速 + 反检测拦截，一个路由全做：
+            # - disable-devtool 反调试库：拦死，防误判跳官网
+            # - 图片/媒体/字体：红包页大图和动画是加载大头，按钮是 DOM 文本不受影响
+            async def _intercept(route):
+                req = route.request
+                if (req.resource_type in ("image", "media", "font")
+                        or "disable-devtool" in req.url):
+                    await route.abort()
+                else:
+                    await route.continue_()
+            await page.route("**/*", _intercept)
             await page.goto(url, wait_until="domcontentloaded", timeout=12000)
-            # 等页面 JS 可能的重定向稳定下来
-            try:
-                await page.wait_for_load_state("networkidle", timeout=5000)
-            except Exception:
-                pass
             log.info(f"VBiPay 页面落地URL: {page.url[:150]}")
             # 等开包按钮刷新出来（页面异步加载）。按钮文案：红包图上「開」/
             # 下方「点击开启」/ 部分页面「领取」，任一命中即可点。
