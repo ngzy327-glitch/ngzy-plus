@@ -71,6 +71,8 @@ _TG_WEBAPP_EMULATE_JS = """() => {
                       removeItem(k,cb){ if (cb) cb(null,true); },
                       getKeys(cb){ if (cb) cb(null,[]); } },
     }};
+    // 原生客户端桥接（telegram-web-app.js 会检测）
+    window.TelegramWebviewProxy = { postEvent(){}, };
   } catch (e) { console.error('tg-emulate error', e); }
 }"""
 

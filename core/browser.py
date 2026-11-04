@@ -44,6 +44,9 @@ async def launch_browser(chrome_path: str | None = None):
     kwargs["args"] = [
         "--disable-dev-shm-usage",
         "--disable-gpu",
+        # 无 GPU 时用 SwiftShader 软件渲染 WebGL（红包页 3D 动画需要，
+        # 否则页面检测到无 WebGL 会跳转官网首页）
+        "--enable-unsafe-swiftshader",
         "--disable-extensions",
         "--disable-background-networking",
         "--disable-component-update",
