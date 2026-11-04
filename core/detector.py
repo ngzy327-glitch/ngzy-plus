@@ -41,6 +41,7 @@ KIND_LABELS: dict[str, str] = {
     "dm_captcha": "私信验证",
     "webapp": "网页验证",
     "fulilai": "福利来红包",
+    "vbipay": "VBiPay红包",
     "locked": "未解锁红包",
 }
 
@@ -67,6 +68,7 @@ WALLET_USERNAMES: dict[str, str] = {
     "dlqb": "dlqb",
     "fllqb": "fllqb",
     "tcqb": "tcqb",       # 汤臣钱包
+    "vbipaybot": "vbipay",  # VBiPay（@vbqb 群发的 rpl_ 跳转链接红包）
 }
 
 # callback data 前缀 → 钱包（bot_id 识别失败时的回退；kkpay/dlqb 前缀相同，靠 bot_id 区分）
@@ -86,7 +88,7 @@ CLAIM_DATA_PREFIXES: tuple[str, ...] = ("grab_",)
 WALLET_LABELS: dict[str, str] = {
     "okpay": "OKPay钱包", "kkpay": "KKPay钱包", "wlqb": "未来钱包",
     "dlqb": "达利钱包", "fllqb": "福利来钱包", "tcqb": "汤臣钱包",
-    "kpay": "KPay钱包",
+    "kpay": "KPay钱包", "vbipay": "VBiPay钱包",
     "unknown": "未知钱包",
 }
 
@@ -493,6 +495,40 @@ def extract_start(msg, keywords: list[str] | None = None) -> tuple[str, str] | N
             path = parsed.path.strip("/")
             bot = path.split("/")[-1] if path else ""
             return (bot, start)
+    return None
+
+
+# VBiPay 红包链接：t.me/VbiPayBot?start=rpl_RP0261...（@vbqb 群发，跳转私聊网页领取）
+_VBIPAY_LINK_RE = re.compile(
+    r"t\.me/VbiPayBot\?start=(rpl_[A-Za-z0-9]+)", re.IGNORECASE)
+
+
+def find_vbipay(msg) -> tuple[str, str] | None:
+    """识别 VBiPay 红包消息 → (bot_username, start_param)。
+
+    @vbqb 发的红包只有一个 t.me/VbiPayBot?start=rpl_XXX 跳转链接，
+    按钮文案不含「领取」（如「访问红包消息」），也可能是纯文本链接，
+    因此不看按钮关键词，按链接特征直接识别（host+start 前缀足够特异，无误伤）。"""
+    # 1) URL 按钮
+    for row in _rows(msg):
+        for btn in row.buttons:
+            url = btn_url(btn)
+            if not url:
+                continue
+            m = _VBIPAY_LINK_RE.search(url)
+            if m:
+                return ("VbiPayBot", m.group(1))
+    # 2) 文本内嵌链接实体（MessageEntityTextUrl）
+    for e in getattr(msg, "entities", None) or []:
+        url = getattr(e, "url", None)
+        if url:
+            m = _VBIPAY_LINK_RE.search(url)
+            if m:
+                return ("VbiPayBot", m.group(1))
+    # 3) 纯文本 URL
+    m = _VBIPAY_LINK_RE.search(_raw(msg))
+    if m:
+        return ("VbiPayBot", m.group(1))
     return None
 
 
@@ -994,7 +1030,7 @@ def classify(msg, direct_keywords: list[str] | None = None,
     # 验证码选项特征（≥3 个短字母数字按钮）也放行进识别——识别失败只会打
     # 🔍 日志、不会点击，无广告误点风险；纯验证码文案（正文无红包关键词）靠它进流程。
     if not (is_red_packet(text) or has_direct_keyword_button(msg, direct_keywords)
-            or _has_quiz_button_set(msg)):
+            or _has_quiz_button_set(msg) or find_vbipay(msg)):
         return None
 
     # 识别维度：钱包 / 状态 / 条件 / 元数据（与具体领取方式无关，全 kind 共用）
@@ -1061,6 +1097,13 @@ def classify(msg, direct_keywords: list[str] | None = None,
         return _wrap(RedPacket("fulilai", fulilai_hash=packet_id,
                                fulilai_startapp=startapp,
                                webapp_bot=detect_bot_username(msg)))
+
+    # 3.5) VBiPay 红包：t.me/VbiPayBot?start=rpl_ 跳转链接（按钮/文本链接均可），
+    #    跳转私聊后 WebView 网页点「领取」，无验证码。放在通用 URL 按钮之前拦截。
+    vb = find_vbipay(msg)
+    if vb:
+        bot, start = vb
+        return _wrap(RedPacket("vbipay", start_param=start, webapp_bot=bot))
 
     # 4) WebView（小程序）按钮直连：文字含直接关键词 + 已知钱包才触发，
     #    不经过 /start 省一步往返；广告小程序（未知钱包）一律不开

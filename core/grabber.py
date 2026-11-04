@@ -25,6 +25,7 @@ from .claimers.kpay import KpayClaimer
 from .claimers.dm_captcha import DmCaptchaClaimer
 from .claimers.fulilai import FulilaiClaimer
 from .claimers.webapp import WebappClaimer
+from .claimers.vbipay import VbipayClaimer
 from .config import RunConfig
 from .detector import KIND_LABELS, claim_link, classify, detect_state, is_red_packet
 from .emoji_decoder import decode_custom_emoji, extract_custom_emoji_ids
@@ -254,6 +255,7 @@ class OKPayGrabber:
         self._kpay: KpayClaimer | None = None
         self._dm_captcha: DmCaptchaClaimer | None = None
         self._webapp: WebappClaimer | None = None
+        self._vbipay: VbipayClaimer | None = None
         self._fulilai: FulilaiClaimer | None = None
 
         self._done: set = set()
@@ -395,19 +397,23 @@ class OKPayGrabber:
                 log.info(f"👀 已加载动态监控名单: {sorted(self._monitor_extra)}")
         except Exception as e:
             log.debug(f"动态监控名单加载失败: {e}")
-        # 仅 webapp 模块开启时才启动浏览器（每号独立实例，指纹/profile 不共享）
-        # 关闭 webapp 的号只走 Telegram 快路径，省下 ~360MB/号
-        if (self.run.modules or {}).get("webapp"):
+        # 仅 webapp/vbipay 模块开启时才启动浏览器（每号独立实例，指纹/profile 不共享）
+        # 关闭两者的号只走 Telegram 快路径，省下 ~360MB/号
+        _mods = self.run.modules or {}
+        if _mods.get("webapp") or _mods.get("vbipay"):
             try:
                 self._browser, self._browser_close = await launch_browser(self.run.chrome_path)
-                self._webapp = WebappClaimer(self.client, self.solver, self._browser,
-                                              models=self.run.vision_models,
-                                              providers=self.run.vision_providers)
+                if _mods.get("webapp"):
+                    self._webapp = WebappClaimer(self.client, self.solver, self._browser,
+                                                 models=self.run.vision_models,
+                                                 providers=self.run.vision_providers)
+                if _mods.get("vbipay"):
+                    self._vbipay = VbipayClaimer(self.client, self._browser)
                 log.debug(f"🟢 就绪（模块: {self.run.modules}，浏览器已启动）")
             except Exception as e:
-                log.warning(f"浏览器启动失败（webapp 模块不可用）: {e}")
+                log.warning(f"浏览器启动失败（webapp/vbipay 模块不可用）: {e}")
         else:
-            log.debug(f"🟢 就绪（模块: {self.run.modules}，webapp 关闭 → 不启动浏览器）")
+            log.debug(f"🟢 就绪（模块: {self.run.modules}，webapp/vbipay 关闭 → 不启动浏览器）")
         await self._list_groups()
 
     async def stop(self):
@@ -1127,6 +1133,16 @@ class OKPayGrabber:
             finally:
                 self._inflight.discard(key)
 
+        # vbipay 快路径：/start rpl_XXX → WebView 网页点「领取」，无需群消息对象
+        if rp.kind == "vbipay" and rp.start_param:
+            if not self._vbipay:
+                return None
+            self._inflight.add(key)
+            try:
+                return await self._run_vbipay_direct(rp, key, chat_title)
+            finally:
+                self._inflight.discard(key)
+
         # fulilai 快路径：不需要消息对象，纯 HTTP
         if rp.kind == "fulilai" and rp.fulilai_hash:
             if not self._fulilai:
@@ -1258,6 +1274,34 @@ class OKPayGrabber:
         self.stats["detected"] += 1
 
         r = await self._dm_captcha.claim(rp.webapp_bot, rp.start_param, tm)
+        tm["done"] = time.time()
+
+        if r.ok:
+            self._done.add(key)
+            self.stats["success"] += 1
+        elif not r.retryable:
+            self._done.add(key)
+        else:
+            self.stats["failed"] += 1
+
+        r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
+        self._bg(self._report_simple(chat_title, rp, r, tm, chat_id=key[0], msg_id=key[1]))
+        return r
+
+    async def _run_vbipay_direct(self, rp, key, chat_title):
+        """vbipay 快路径：/start rpl_XXX → WebView 网页点「领取」。"""
+        tm = {"detect": time.time(), "msg_date": time.time()}
+        self._attempts[key] = self._attempts.get(key, 0) + 1
+        self.stats["detected"] += 1
+        log.info(f"🧧 检测到红包({_KIND_LABEL.get('vbipay')}) [{chat_title}]")
+
+        try:
+            r = await self._vbipay.claim(rp.start_param, tm,
+                                         bot_username=rp.webapp_bot or "VbiPayBot")
+        except Exception as e:
+            log.warning(f"VBiPay 领取异常 [{chat_title}]: {e}")
+            tm["feedback"] = f"领取异常: {e}"
+            r = ClaimResult(False, retryable=False)
         tm["done"] = time.time()
 
         if r.ok:

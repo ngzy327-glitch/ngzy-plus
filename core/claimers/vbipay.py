@@ -1,0 +1,210 @@
+"""模块6 VBiPay 红包：群内跳转链接 → 私聊 VbiPayBot → WebView 网页点「领取」。
+
+@vbqb 在群里发的红包是 t.me/VbiPayBot?start=rpl_XXX 跳转链接，领取流程：
+1. 给 @VbiPayBot 发 /start rpl_XXX，bot 回一条带 WebView 按钮（不可复制）的消息
+2. RequestWebView 打开领取页，等页面刷新出「领取」按钮 / 红包图按钮
+3. 点击「领取」，页面显示领取金额 → 成功；bot 私聊回执作兜底判定
+
+无验证码、无需 AI/打码，纯浏览器点击。
+"""
+import asyncio
+import logging
+import re
+import time
+
+from telethon import events
+from telethon.tl import functions, types
+
+Message = types.Message
+
+from core.buttons import btn_type, btn_url
+from .base import EMPTY_KW, SUCCESS_KW, ClaimResult, derive_error_reason
+
+log = logging.getLogger("core.vbipay")
+
+# 页面/回执里的金额：数字 + 币种（U/USDT/CNY/TRX 等）
+_AMOUNT_RE = re.compile(r"([\d]+\.?\d*)\s*(USDT|TRX|CNY|U|RMB|元)", re.IGNORECASE)
+# 页面加载后「领取」入口可能出现的最长等待
+_CLAIM_BTN_TIMEOUT = 12.0
+# 点击后等结果的最长时间
+_RESULT_TIMEOUT = 15.0
+
+
+class VbipayClaimer:
+    """VBiPay 网页领取器。browser 由调度方预启动并复用（与 webapp 共享实例）。"""
+
+    def __init__(self, client, browser):
+        self.client = client
+        self.browser = browser
+        # 同一账号串行：事件按 bot_id 过滤，但浏览器页/DM 回执仍可能串包
+        self._claim_lock = asyncio.Lock()
+
+    async def claim(self, start_param: str, tm: dict,
+                    bot_username: str = "VbiPayBot") -> ClaimResult:
+        async with self._claim_lock:
+            return await self._claim_locked(start_param, tm, bot_username)
+
+    async def _claim_locked(self, start_param: str, tm: dict,
+                            bot_username: str) -> ClaimResult:
+        tm["mode"] = "vbipay"
+        try:
+            bot_entity = await self.client.get_input_entity(bot_username)
+            bot_full = await self.client.get_entity(bot_entity)
+        except Exception as e:
+            log.warning(f"解析 @{bot_username} 失败: {e}")
+            tm["fail_reason"] = f"无法解析 bot @{bot_username}"
+            return ClaimResult(False, retryable=False, error_reason="blocked")
+        bot_id = bot_full.id
+
+        loop = asyncio.get_running_loop()
+        wv_fut = loop.create_future()
+        res_fut = loop.create_future()
+
+        async def _wv_handler(ev):
+            mk = ev.message.reply_markup
+            if not mk:
+                return
+            for row in mk.rows:
+                for btn in row.buttons:
+                    if btn_type(btn) == "webview" and not wv_fut.done():
+                        url = btn_url(btn)
+                        if url:
+                            wv_fut.set_result(url)
+
+        async def _res_handler(ev):
+            t = ev.message.text or ""
+            if not t:
+                return
+            # 失败优先（EMPTY 先于 SUCCESS，与 base 约定一致）
+            if any(k in t for k in EMPTY_KW):
+                if not res_fut.done():
+                    res_fut.set_result(("fail", t))
+            elif any(k in t for k in SUCCESS_KW) or "🎉" in t:
+                if not res_fut.done():
+                    res_fut.set_result(("ok", t))
+
+        self.client.add_event_handler(_wv_handler, events.NewMessage(from_users=bot_id))
+        self.client.add_event_handler(_res_handler, events.NewMessage(from_users=bot_id))
+        try:
+            await self.client.send_message(bot_entity, f"/start {start_param}")
+            tm["start_sent"] = time.time()
+            try:
+                webview_url = await asyncio.wait_for(wv_fut, 8.0)
+            except asyncio.TimeoutError:
+                tm["step"] = "start"
+                tm["fail_reason"] = "8秒内未收到领取页面按钮"
+                log.debug("VBiPay 未回 WebView 按钮")
+                return ClaimResult(False, retryable=True)
+            tm["webview"] = time.time()
+
+            ok, page_text = await self._open_and_claim(bot_entity, webview_url, tm)
+            if ok:
+                amount = self._extract_amount(page_text)
+                tm["step"] = "done"
+                tm["amount"] = time.time()
+                tm["output"] = (page_text or "")[:200]
+                log.info(f"💰 VBiPay 领取成功: {amount or page_text[:60]}")
+                return ClaimResult(True, amount, "vbipay", retryable=False)
+
+            # 页面未出明确结果 → 等 bot 私聊回执兜底
+            try:
+                status, text = await asyncio.wait_for(res_fut, 6.0)
+            except asyncio.TimeoutError:
+                status, text = "timeout", ""
+        finally:
+            self.client.remove_event_handler(_wv_handler)
+            self.client.remove_event_handler(_res_handler)
+
+        if status == "ok":
+            amount = self._extract_amount(text)
+            tm["step"] = "done"
+            tm["amount"] = time.time()
+            tm["output"] = text.strip()
+            log.info(f"💰 {text.strip()[:80]}")
+            return ClaimResult(True, amount, "vbipay", retryable=False)
+        if status == "fail" and text:
+            tm["step"] = "done"
+            tm["output"] = text.strip()
+            tm["feedback"] = text
+            tm["fail_reason"] = derive_error_reason(text) or "领取失败"
+            log.info(f"🈳 {text.strip()[:80]}")
+            return ClaimResult(False, self._extract_amount(text), "vbipay",
+                               retryable=False, error_reason=derive_error_reason(text))
+        # 页面点了但两边都没回执 → 视为已提交（不重试，避免重复领取）
+        if tm.get("clicked"):
+            tm["step"] = "submit"
+            tm["output"] = "已点击领取，等待 bot 确认"
+            log.info("✅ VBiPay 已点击领取，等待 bot 确认")
+            return ClaimResult(True, None, "vbipay", retryable=False)
+        tm["step"] = "webview"
+        tm["fail_reason"] = tm.get("fail_reason") or "领取页未出结果"
+        return ClaimResult(False, None, "vbipay", retryable=False)
+
+    async def _open_and_claim(self, bot_entity, webview_url: str, tm: dict) -> tuple[bool, str]:
+        """RequestWebView → 打开领取页 → 等「领取」按钮 → 点击 → 等金额结果。"""
+        try:
+            res = await self.client(functions.messages.RequestWebViewRequest(
+                peer=bot_entity, bot=bot_entity, url=webview_url, platform="android"))
+        except Exception as e:
+            log.error(f"VBiPay RequestWebView 失败: {e}")
+            tm["fail_reason"] = "打开领取页失败"
+            return False, ""
+
+        page = await self.browser.new_page(
+            viewport={"width": 420, "height": 780}, device_scale_factor=2)
+        try:
+            await page.goto(res.url, wait_until="domcontentloaded", timeout=12000)
+            # 等「领取」按钮刷新出来（页面异步加载）
+            try:
+                btn = page.get_by_text(re.compile(r"领取"), exact=False).first
+                await btn.wait_for(state="visible", timeout=_CLAIM_BTN_TIMEOUT * 1000)
+            except Exception:
+                body = await self._body_text(page)
+                log.debug(f"VBiPay 领取页未出按钮: {body[:80]}")
+                tm["fail_reason"] = "领取页未加载出按钮"
+                return False, body
+            tm["clicked"] = time.time()
+            await btn.click(timeout=3000)
+            # 等结果：页面出现金额 / 成功 / 失败文案
+            try:
+                await page.wait_for_function(
+                    "() => { const t = document.body ? document.body.innerText : '';"
+                    " return /[\\d]+\\.?\\d*\\s*(USDT|TRX|CNY|U|元)/i.test(t)"
+                    " || t.includes('成功') || t.includes('恭喜')"
+                    " || t.includes('已领完') || t.includes('已过期') || t.includes('抢完'); }",
+                    timeout=_RESULT_TIMEOUT * 1000)
+            except Exception:
+                pass
+            body = await self._body_text(page)
+            tm["page_text"] = body[:300]
+            # 页面结果判定
+            if any(k in body for k in EMPTY_KW):
+                tm["feedback"] = body
+                return False, body
+            if self._extract_amount(body) or "成功" in body or "恭喜" in body:
+                return True, body
+            return False, body
+        except Exception as e:
+            log.error(f"VBiPay 浏览器异常: {e}")
+            tm["fail_reason"] = "浏览器异常"
+            return False, ""
+        finally:
+            try:
+                await page.close()
+            except Exception:
+                pass
+
+    @staticmethod
+    async def _body_text(page) -> str:
+        try:
+            return await page.evaluate("() => document.body ? document.body.innerText : ''")
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _extract_amount(text: str) -> str | None:
+        m = _AMOUNT_RE.search(text or "")
+        if not m:
+            return None
+        unit = m.group(2)
+        return f"{m.group(1)} {'USDT' if unit.upper() == 'U' else unit.upper()}"

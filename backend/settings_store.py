@@ -87,6 +87,7 @@ MODULE_DEFAULTS = [
     ("dm_captcha", "私信验证码", "群内跳转 bot 私聊解算式验证码（wlqb 等）", 3, True),
     ("webapp", "网页验证", "URL 网页图片验证码，AI 多模型并发识别（okpay/kkpay）", 4, True),
     ("fulilai", "福利来红包", "hCaptcha token 池 + HTTP 领取（需打码 Key，未充值请保持关闭）", 5, False),
+    ("vbipay", "VBiPay红包", "群链接跳转 VbiPayBot 私聊 → 网页点领取（无验证码，需开浏览器）", 6, True),
 ]
 
 
@@ -688,6 +689,7 @@ async def build_runconfig(session, account) -> RunConfig:
             "dm_captcha": mods.get("dm_captcha", True),
             "webapp": mods.get("webapp", True),
             "fulilai": mods.get("fulilai", True),
+            "vbipay": mods.get("vbipay", True),
         },
         capmonster_key=capmonster,
         direct_keywords=direct_kw,

@@ -5,15 +5,17 @@
 - webapp     : 模块3 网页验证（URL 图片验证码，AI 多模型并发，okpay/kkpay）
 - dm_captcha : 模块4 私信验证码（群内触发 → bot 私聊解算式，wlqb 等）
 - fulilai    : 模块5 福利来红包（hCaptcha token 池 + HTTP，一 token 一号）
+- vbipay     : 模块6 VBiPay 红包（跳转私聊 → WebView 网页点领取，无验证码）
 """
 from .base import ClaimResult
 from .captcha import CaptchaClaimer
 from .direct import DirectClaimer
 from .dm_captcha import DmCaptchaClaimer
 from .fulilai import FulilaiClaimer
+from .vbipay import VbipayClaimer
 from .webapp import WebappClaimer, solve_captcha_page
 
 __all__ = [
     "ClaimResult", "CaptchaClaimer", "DirectClaimer", "DmCaptchaClaimer",
-    "FulilaiClaimer", "WebappClaimer", "solve_captcha_page",
+    "FulilaiClaimer", "VbipayClaimer", "WebappClaimer", "solve_captcha_page",
 ]
