@@ -498,38 +498,42 @@ def extract_start(msg, keywords: list[str] | None = None) -> tuple[str, str] | N
     return None
 
 
-# VBiPay 红包链接：t.me/VbiPayBot?start=rpl_RP0261...（@vbqb 群发，跳转私聊网页领取）
+# VBiPay 红包链接：t.me/VbiPayBot?start=rp_RP...（@vbqb 群发，跳转私聊网页领取）
+# 两个按钮：「立即抢红包」start=rp_XXX（领取）、「领取详情」start=rpl_XXX（详情页），
+# 优先取 rp_ 领取链接。
 _VBIPAY_LINK_RE = re.compile(
-    r"t\.me/VbiPayBot\?start=(rpl_[A-Za-z0-9]+)", re.IGNORECASE)
+    r"t\.me/VbiPayBot\?start=(rpl?_[A-Za-z0-9]+)", re.IGNORECASE)
 
 
 def find_vbipay(msg) -> tuple[str, str] | None:
     """识别 VBiPay 红包消息 → (bot_username, start_param)。
 
-    @vbqb 发的红包只有一个 t.me/VbiPayBot?start=rpl_XXX 跳转链接，
-    按钮文案不含「领取」（如「访问红包消息」），也可能是纯文本链接，
-    因此不看按钮关键词，按链接特征直接识别（host+start 前缀足够特异，无误伤）。"""
+    @vbqb 发的红包带 t.me/VbiPayBot?start=rp_/rpl_ 跳转链接（按钮或纯文本），
+    不看按钮关键词，按链接特征直接识别（host+start 前缀足够特异，无误伤）。
+    所有来源的匹配汇总后优先返回 rp_ 领取参数。"""
+    found: list[tuple[str, str]] = []
     # 1) URL 按钮
     for row in _rows(msg):
         for btn in row.buttons:
             url = btn_url(btn)
-            if not url:
-                continue
-            m = _VBIPAY_LINK_RE.search(url)
-            if m:
-                return ("VbiPayBot", m.group(1))
+            if url:
+                for p in _VBIPAY_LINK_RE.findall(url):
+                    found.append(("VbiPayBot", p))
     # 2) 文本内嵌链接实体（MessageEntityTextUrl）
     for e in getattr(msg, "entities", None) or []:
         url = getattr(e, "url", None)
         if url:
-            m = _VBIPAY_LINK_RE.search(url)
-            if m:
-                return ("VbiPayBot", m.group(1))
+            for p in _VBIPAY_LINK_RE.findall(url):
+                found.append(("VbiPayBot", p))
     # 3) 纯文本 URL
-    m = _VBIPAY_LINK_RE.search(_raw(msg))
-    if m:
-        return ("VbiPayBot", m.group(1))
-    return None
+    for p in _VBIPAY_LINK_RE.findall(_raw(msg)):
+        found.append(("VbiPayBot", p))
+    if not found:
+        return None
+    for f in found:
+        if not f[1].lower().startswith("rpl_"):
+            return f
+    return found[0]
 
 
 def _label_is_lock(text: str) -> bool:
