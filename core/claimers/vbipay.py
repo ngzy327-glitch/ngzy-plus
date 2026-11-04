@@ -197,8 +197,15 @@ class VbipayClaimer:
             tm["fail_reason"] = "打开领取页失败"
             return False, ""
 
-        page = await self.browser.new_page(
-            viewport={"width": 420, "height": 780}, device_scale_factor=2)
+        # 模拟 Telegram Android 客户端内嵌浏览器：UA 不对时 SPA 会降级成官网首页
+        ctx = await self.browser.new_context(
+            viewport={"width": 420, "height": 780}, device_scale_factor=2,
+            is_mobile=True, has_touch=True, locale="zh-CN",
+            user_agent=("Mozilla/5.0 (Linux; Android 13; Pixel 7) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/120.0.6099.144 Mobile Safari/537.36 "
+                        "Telegram-Android/11.4.2 (Pixel 7; Android 13; SDK 33; HIGH)"))
+        page = await ctx.new_page()
         try:
             await page.add_init_script(_TG_WEBAPP_EMULATE_JS)
             await page.goto(res.url, wait_until="domcontentloaded", timeout=12000)
@@ -216,6 +223,13 @@ class VbipayClaimer:
             except Exception:
                 body = await self._body_text(page)
                 log.info(f"VBiPay 领取页未出按钮: {body[:150]!r}")
+                # 失败时截图存证，便于排查页面实际渲染
+                try:
+                    shot = f"/tmp/vbipay_fail_{int(time.time())}.png"
+                    await page.screenshot(path=shot, full_page=True)
+                    log.info(f"VBiPay 失败截图: {shot}")
+                except Exception:
+                    pass
                 tm["fail_reason"] = "领取页未加载出按钮"
                 return False, body
             tm["clicked"] = time.time()
@@ -246,7 +260,7 @@ class VbipayClaimer:
             return False, ""
         finally:
             try:
-                await page.close()
+                await ctx.close()
             except Exception:
                 pass
 
