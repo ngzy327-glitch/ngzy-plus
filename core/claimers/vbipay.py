@@ -223,6 +223,10 @@ class VbipayClaimer:
                     log.info(f"页响应 {r.status} {r.url[:110]}")
             page.on("response", _on_resp)
             await page.add_init_script(_TG_WEBAPP_EMULATE_JS)
+            # 页面内置 disable-devtool 反调试，误判时 location.replace 到官网首页。
+            # 直接拦截跳官网根路径的导航，保住红包页
+            await page.route(re.compile(r"^https://www\.vbipay\.com/?($|\?)"),
+                             lambda route: route.abort())
             await page.goto(url, wait_until="domcontentloaded", timeout=12000)
             # 等页面 JS 可能的重定向稳定下来
             try:
