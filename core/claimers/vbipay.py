@@ -197,8 +197,12 @@ class VbipayClaimer:
                 peer=bot_entity, bot=bot_entity, url=webview_url, platform="android"))
             url = res.url
             # @telegram-apps/sdk 环境检测要求 hash 里有完整启动参数
-            if "#tgWebAppData=" in url and "tgWebAppVersion=" not in url:
-                url += "&tgWebAppVersion=8.0&tgWebAppPlatform=android"
+            if "#tgWebAppData=" in url:
+                if "tgWebAppVersion=" not in url:
+                    url += "&tgWebAppVersion=8.0&tgWebAppPlatform=android"
+                if "tgWebAppThemeParams=" not in url:
+                    url += ("&tgWebAppThemeParams=%7B%22bg_color%22%3A%22%23ffffff%22"
+                            "%2C%22text_color%22%3A%22%23000000%22%7D")
             log.info(f"VBiPay WebView URL尾: ...{url[-90:]}")
         except Exception as e:
             log.error(f"VBiPay RequestWebView 失败: {e}")
