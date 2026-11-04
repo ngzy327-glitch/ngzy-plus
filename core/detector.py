@@ -1103,7 +1103,9 @@ def classify(msg, direct_keywords: list[str] | None = None,
     vb = find_vbipay(msg)
     if vb:
         bot, start = vb
-        return _wrap(RedPacket("vbipay", start_param=start, webapp_bot=bot))
+        rp = _wrap(RedPacket("vbipay", start_param=start, webapp_bot=bot))
+        rp.wallet = "vbipay"  # 纯文本链接时 detect_wallet 识别不到，这里固定钱包标识
+        return rp
 
     # 4) WebView（小程序）按钮直连：文字含直接关键词 + 已知钱包才触发，
     #    不经过 /start 省一步往返；广告小程序（未知钱包）一律不开
