@@ -96,6 +96,7 @@ class VbipayClaimer:
                 log.debug("VBiPay 未回 WebView 按钮")
                 return ClaimResult(False, retryable=True)
             tm["webview"] = time.time()
+            log.info(f"VBiPay 按钮URL: {webview_url[:120]}")
 
             ok, page_text = await self._open_and_claim(bot_entity, webview_url, tm)
             if ok:
@@ -145,6 +146,7 @@ class VbipayClaimer:
         try:
             res = await self.client(functions.messages.RequestWebViewRequest(
                 peer=bot_entity, bot=bot_entity, url=webview_url, platform="android"))
+            log.info(f"VBiPay WebView URL: {res.url[:150]}")
         except Exception as e:
             log.error(f"VBiPay RequestWebView 失败: {e}")
             tm["fail_reason"] = "打开领取页失败"
@@ -154,6 +156,12 @@ class VbipayClaimer:
             viewport={"width": 420, "height": 780}, device_scale_factor=2)
         try:
             await page.goto(res.url, wait_until="domcontentloaded", timeout=12000)
+            # 等页面 JS 可能的重定向稳定下来
+            try:
+                await page.wait_for_load_state("networkidle", timeout=5000)
+            except Exception:
+                pass
+            log.info(f"VBiPay 页面落地URL: {page.url[:150]}")
             # 等开包按钮刷新出来（页面异步加载）。按钮文案：红包图上「開」/
             # 下方「点击开启」/ 部分页面「领取」，任一命中即可点。
             btn = page.locator("text=点击开启, text=開, text=领取").first
