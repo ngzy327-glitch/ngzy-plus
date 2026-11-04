@@ -73,6 +73,8 @@ _TG_WEBAPP_EMULATE_JS = """() => {
     }};
     // 原生客户端桥接（telegram-web-app.js 会检测）
     window.TelegramWebviewProxy = { postEvent(){}, };
+    // VBiPay App 内嵌 webview 桥接存根（页面环境检测 ze()||Le() 用）
+    window.flutter_inappwebview = { callHandler(){ return Promise.resolve(null); } };
   } catch (e) { console.error('tg-emulate error', e); }
 }"""
 
@@ -193,7 +195,11 @@ class VbipayClaimer:
         try:
             res = await self.client(functions.messages.RequestWebViewRequest(
                 peer=bot_entity, bot=bot_entity, url=webview_url, platform="android"))
-            log.info(f"VBiPay WebView URL: {res.url[:150]}")
+            url = res.url
+            # @telegram-apps/sdk 环境检测要求 hash 里有完整启动参数
+            if "#tgWebAppData=" in url and "tgWebAppVersion=" not in url:
+                url += "&tgWebAppVersion=8.0&tgWebAppPlatform=android"
+            log.info(f"VBiPay WebView URL: {url[:150]}")
         except Exception as e:
             log.error(f"VBiPay RequestWebView 失败: {e}")
             tm["fail_reason"] = "打开领取页失败"
@@ -217,7 +223,7 @@ class VbipayClaimer:
                     log.info(f"页响应 {r.status} {r.url[:110]}")
             page.on("response", _on_resp)
             await page.add_init_script(_TG_WEBAPP_EMULATE_JS)
-            await page.goto(res.url, wait_until="domcontentloaded", timeout=12000)
+            await page.goto(url, wait_until="domcontentloaded", timeout=12000)
             # 等页面 JS 可能的重定向稳定下来
             try:
                 await page.wait_for_load_state("networkidle", timeout=5000)
