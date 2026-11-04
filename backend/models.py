@@ -312,6 +312,22 @@ class RedPacket(Base):
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class TwitterWatch(Base):
+    """推特账号监控列表：轮询 RSSHub 获取新推文并推送到监控频道。
+
+    - last_tweet_id：已推送的最新推文 ID（数字字符串），用于增量推送
+    - 新加账号首轮只记录基线不推送，避免刷屏历史推文
+    """
+    __tablename__ = "twitter_watches"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    last_tweet_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # 基线是否已建立（False → 首轮只记录 last_tweet_id，不推送）
+    initialized: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class RedPacketClaim(Base):
     """红包领取记录（用于一人一包去重）。"""
     __tablename__ = "red_packet_claims"

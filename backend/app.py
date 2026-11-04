@@ -141,6 +141,14 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         log.warning("Stars 监听启动失败: %s", e)
 
+    # 推特监控（轮询 RSSHub，新推文推送到监控频道）
+    twitter_task = None
+    try:
+        from .twitter_watch import start_twitter_watch
+        twitter_task = asyncio.create_task(start_twitter_watch(), name="twitter-watch")
+    except Exception as e:
+        log.warning("推特监控启动失败: %s", e)
+
     try:
         yield
     finally:
@@ -149,7 +157,7 @@ async def lifespan(app: FastAPI):
             await stop_stars_listener()
         except Exception:
             pass
-        for t in (autostart_task, expire_task, marketing_task):
+        for t in (autostart_task, expire_task, marketing_task, twitter_task):
             if t and not t.done():
                 t.cancel()
                 try:

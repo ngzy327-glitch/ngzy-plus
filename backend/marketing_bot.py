@@ -19,7 +19,7 @@ from sqlalchemy import select
 
 from core.config import config
 from .db import SessionLocal
-from .models import Order, Product, User, RedPacket, RedPacketClaim
+from .models import Order, Product, User, RedPacket, RedPacketClaim, TwitterWatch
 from .subscription import deliver_order, find_or_create_sub_user, place_order
 
 log = logging.getLogger("marketing-bot")
@@ -69,6 +69,9 @@ _MENU_COMMANDS = [
     {"command": "gift", "description": "🎁 发送 Star Gift（管理员）"},
     {"command": "recharge", "description": "💎 给 bot 充值 Stars（管理员）"},
     {"command": "balance", "description": "💎 查看 bot Stars 余额（管理员）"},
+    {"command": "tw_add", "description": "🐦 添加推特监控（管理员）"},
+    {"command": "tw_del", "description": "🐦 删除推特监控（管理员）"},
+    {"command": "tw_list", "description": "🐦 推特监控列表（管理员）"},
 ]
 
 
@@ -315,6 +318,64 @@ async def _handle_broadcast(token: str, chat_id: int, from_id: int, text: str):
         await asyncio.sleep(0.05)
     await _tg(token, "sendMessage", chat_id=chat_id,
               text=f"✅ 群发完成\n成功 {success} / 失败 {fail} / 共 {total}")
+
+
+async def _handle_tw(token: str, chat_id: int, from_id: int, text: str):
+    """管理员管理推特监控：/tw_add <用户名>、/tw_del <用户名>、/tw_list。"""
+    if from_id != config.marketing_admin_id or config.marketing_admin_id == 0:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="❌ 无权操作，仅管理员可管理推特监控")
+        return
+    parts = text.strip().split()
+    cmd = parts[0].split("@")[0].lower()
+    if cmd == "/tw_list":
+        async with SessionLocal() as s:
+            rows = (await s.execute(select(TwitterWatch))).scalars().all()
+        if not rows:
+            await _tg(token, "sendMessage", chat_id=chat_id,
+                      text="📭 暂无监控的推特账号\n添加：<code>/tw_add 用户名</code>",
+                      parse_mode="HTML")
+            return
+        lines = [f"{i}. @{w.username}" for i, w in enumerate(rows, 1)]
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text="🐦 <b>推特监控列表</b>\n\n" + "\n".join(lines),
+                  parse_mode="HTML")
+        return
+    if len(parts) < 2:
+        await _tg(token, "sendMessage", chat_id=chat_id,
+                  text=("用法：\n"
+                        "<code>/tw_add 用户名</code>  添加监控\n"
+                        "<code>/tw_del 用户名</code>  删除监控\n"
+                        "<code>/tw_list</code>  查看列表"),
+                  parse_mode="HTML")
+        return
+    username = parts[1].lstrip("@").strip()
+    if not username or len(username) > 64:
+        await _tg(token, "sendMessage", chat_id=chat_id, text="❌ 用户名不合法")
+        return
+    async with SessionLocal() as s:
+        w = (await s.execute(
+            select(TwitterWatch).where(TwitterWatch.username == username)
+        )).scalar_one_or_none()
+        if cmd == "/tw_add":
+            if w:
+                await _tg(token, "sendMessage", chat_id=chat_id,
+                          text=f"⚠️ @{username} 已在监控列表中")
+                return
+            s.add(TwitterWatch(username=username))
+            await s.commit()
+            await _tg(token, "sendMessage", chat_id=chat_id,
+                      text=(f"✅ 已添加监控 @{username}\n"
+                            f"首轮仅建立基线，之后的新推文才会推送到监控频道"))
+        elif cmd == "/tw_del":
+            if not w:
+                await _tg(token, "sendMessage", chat_id=chat_id,
+                          text=f"⚠️ @{username} 不在监控列表中")
+                return
+            await s.delete(w)
+            await s.commit()
+            await _tg(token, "sendMessage", chat_id=chat_id,
+                      text=f"✅ 已删除监控 @{username}")
 
 
 def _packet_text(packet: RedPacket) -> str:
@@ -758,6 +819,8 @@ async def handle_update(token: str, upd: dict):
             await _handle_recharge(token, chat_id, msg["from"]["id"], text)
         elif text.startswith("/balance"):
             await _handle_balance(token, chat_id, msg["from"]["id"])
+        elif text.startswith("/tw_add") or text.startswith("/tw_del") or text.startswith("/tw_list"):
+            await _handle_tw(token, chat_id, msg["from"]["id"], text)
         return
 
     # —— 预结算校验（必须 10s 内响应）——
