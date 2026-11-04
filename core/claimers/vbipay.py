@@ -199,7 +199,7 @@ class VbipayClaimer:
             # @telegram-apps/sdk 环境检测要求 hash 里有完整启动参数
             if "#tgWebAppData=" in url and "tgWebAppVersion=" not in url:
                 url += "&tgWebAppVersion=8.0&tgWebAppPlatform=android"
-            log.info(f"VBiPay WebView URL: {url[:150]}")
+            log.info(f"VBiPay WebView URL尾: ...{url[-90:]}")
         except Exception as e:
             log.error(f"VBiPay RequestWebView 失败: {e}")
             tm["fail_reason"] = "打开领取页失败"
@@ -222,6 +222,8 @@ class VbipayClaimer:
                 if "/api" in r.url or r.status >= 400:
                     log.info(f"页响应 {r.status} {r.url[:110]}")
             page.on("response", _on_resp)
+            page.on("framenavigated", lambda f: log.info(f"主帧导航: {f.url[:110]}")
+                    if f.parent_frame is None else None)
             await page.add_init_script(_TG_WEBAPP_EMULATE_JS)
             # 页面内置 disable-devtool 反调试库，误判"开了开发者工具"会
             # location.replace 跳官网首页。直接拦截该库加载，跳转逻辑装不上
