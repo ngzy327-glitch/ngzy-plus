@@ -294,7 +294,9 @@ class VbipayClaimer:
             if any(k in body for k in EMPTY_KW):
                 tm["feedback"] = body
                 return False, body
-            if self._extract_amount(body) or "领取成功" in body or "已存入" in body:
+            # 成功必须出现「领取成功/已存入」且能提出金额——
+            # 已抢光红包的详情页获奖名单也带金额，单看金额会误报
+            if ("领取成功" in body or "已存入" in body) and self._extract_amount(body):
                 return True, body
             return False, body
         except Exception as e:

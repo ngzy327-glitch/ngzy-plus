@@ -58,7 +58,12 @@ async def launch_browser(chrome_path: str | None = None):
         "--disable-features=site-per-process,IsolateOrigins",
         "--js-flags=--max-old-space-size=128",
     ]
-    browser = await pw.chromium.launch(**kwargs)
+    try:
+        browser = await pw.chromium.launch(**kwargs)
+    except Exception:
+        # launch 失败（如 OOM）时回收 driver 进程，避免孤儿泄漏
+        await pw.stop()
+        raise
     log.debug(f"浏览器内核: playwright ({'系统 Chrome' if path else '自带 chromium'}, "
               f"headless={headless})")
 
