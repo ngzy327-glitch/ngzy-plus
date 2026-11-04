@@ -207,6 +207,13 @@ class VbipayClaimer:
                         "Telegram-Android/11.4.2 (Pixel 7; Android 13; SDK 33; HIGH)"))
         page = await ctx.new_page()
         try:
+            # 排查期：记录控制台报错和 API 响应，看 SPA 为何渲染成首页
+            page.on("console", lambda m: log.info(f"页console[{m.type}]: {m.text[:150]}")
+                    if m.type in ("error", "warning") else None)
+            def _on_resp(r):
+                if "/api" in r.url or r.status >= 400:
+                    log.info(f"页响应 {r.status} {r.url[:110]}")
+            page.on("response", _on_resp)
             await page.add_init_script(_TG_WEBAPP_EMULATE_JS)
             await page.goto(res.url, wait_until="domcontentloaded", timeout=12000)
             # 等页面 JS 可能的重定向稳定下来
