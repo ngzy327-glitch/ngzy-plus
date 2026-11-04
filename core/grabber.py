@@ -808,6 +808,18 @@ class OKPayGrabber:
             else:
                 text = "[媒体消息]"
         text = text[:300]  # 截断防刷屏
+        # 内容指纹去重：广告 bot 删了重发/换消息 ID 时 msg_id 去重失效，
+        # 按「发送者+群+文本指纹」30 分钟内只推一次（数字归一化，抵消份数/计数变化）
+        import hashlib
+        norm = re.sub(r"\d+", "", " ".join(text.split()))[:120]
+        if norm:
+            try:
+                if not await cache.setnx(
+                        f"rp:monitor:txt:{sender_id}:{chat_id}:{hashlib.md5(norm.encode()).hexdigest()}",
+                        "1", ex=1800):
+                    return
+            except Exception:
+                pass
         from datetime import datetime
         from .notifier import message_link
         link = message_link(chat_id, getattr(msg, "id", 0))
