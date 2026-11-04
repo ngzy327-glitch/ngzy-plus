@@ -39,6 +39,22 @@ async def launch_browser(chrome_path: str | None = None):
     path = chrome_path if chrome_path is not None else config.chrome_path
     if path:  # 留空 → 用 Playwright 自带 chromium（服务器友好）
         kwargs["executable_path"] = path
+    # 小内存服务器优化：限制渲染进程数/V8 堆，关掉无关后台功能，
+    # 避免多账号同时开页时 OOM 导致 Page crashed
+    kwargs["args"] = [
+        "--disable-dev-shm-usage",
+        "--disable-gpu",
+        "--disable-extensions",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-sync",
+        "--metrics-recording-only",
+        "--mute-audio",
+        "--no-first-run",
+        "--renderer-process-limit=2",
+        "--disable-features=site-per-process,IsolateOrigins",
+        "--js-flags=--max-old-space-size=128",
+    ]
     browser = await pw.chromium.launch(**kwargs)
     log.debug(f"浏览器内核: playwright ({'系统 Chrome' if path else '自带 chromium'}, "
               f"headless={headless})")
