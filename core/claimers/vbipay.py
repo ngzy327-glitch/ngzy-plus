@@ -154,9 +154,10 @@ class VbipayClaimer:
             viewport={"width": 420, "height": 780}, device_scale_factor=2)
         try:
             await page.goto(res.url, wait_until="domcontentloaded", timeout=12000)
-            # 等「领取」按钮刷新出来（页面异步加载）
+            # 等开包按钮刷新出来（页面异步加载）。按钮文案：红包图上「開」/
+            # 下方「点击开启」/ 部分页面「领取」，任一命中即可点。
+            btn = page.locator("text=点击开启, text=開, text=领取").first
             try:
-                btn = page.get_by_text(re.compile(r"领取"), exact=False).first
                 await btn.wait_for(state="visible", timeout=_CLAIM_BTN_TIMEOUT * 1000)
             except Exception:
                 body = await self._body_text(page)
