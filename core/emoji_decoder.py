@@ -433,22 +433,22 @@ async def _count_glyphs() -> int:
 
 
 async def _broadcast_new_glyphs(count: int):
-    if not app_config.broadcast_channel:
+    if not app_config.redpacket_broadcast_channel:
         return
     total = await _count_glyphs()
     text = f"🆕 新识别 {count} 个字体\n系统已识别 {total} 个字体"
     try:
-        await broadcast_channel(app_config.notify_bot_token, app_config.broadcast_channel, text)
+        await broadcast_channel(app_config.notify_bot_token, app_config.redpacket_broadcast_channel, text)
     except Exception as e:
         log.debug(f"字体播报失败: {e}")
 
 
 async def _broadcast_correction(old: str | None, new: str):
-    if not app_config.broadcast_channel:
+    if not app_config.redpacket_broadcast_channel:
         return
     text = f"🔧 字体纠正：{old or '?'} → {new}（按 MD5 修正）"
     try:
-        await broadcast_channel(app_config.notify_bot_token, app_config.broadcast_channel, text)
+        await broadcast_channel(app_config.notify_bot_token, app_config.redpacket_broadcast_channel, text)
     except Exception as e:
         log.debug(f"纠正播报失败: {e}")
 

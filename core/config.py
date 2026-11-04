@@ -98,6 +98,8 @@ class Config:
 
     # —— 跨账号红包共享：通信频道（用 notify bot 广播红包事件，记录可见）——
     broadcast_channel: int = int(os.getenv("BROADCAST_CHANNEL") or "0")
+    # 红包检测/汇总播报目标（独立配置，默认关闭；与推特监控的 broadcast_channel 解耦）
+    redpacket_broadcast_channel: int = int(os.getenv("REDPACKET_BROADCAST_CHANNEL") or "0")
 
     # —— 监控通知推送目标群（负数群 ID；0=私聊 notify_primary_id）——
     monitor_chat_id: int = int(os.getenv("MONITOR_CHAT_ID") or "0")

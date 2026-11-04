@@ -1006,11 +1006,12 @@ class OKPayGrabber:
             if packet_link:
                 text += f"\n🧧 红包链接: {packet_link}"
                 bc_buttons.append({"text": "🧧 领取红包", "url": packet_link})
-            asyncio.create_task(
-                broadcast_channel(app_config.monitor_bot_token or app_config.notify_bot_token,
-                                  app_config.broadcast_channel,
-                                  text,
-                                  bc_buttons))
+            if app_config.redpacket_broadcast_channel:
+                asyncio.create_task(
+                    broadcast_channel(app_config.monitor_bot_token or app_config.notify_bot_token,
+                                      app_config.redpacket_broadcast_channel,
+                                      text,
+                                      bc_buttons))
 
         # 每个账号只抢自己所在群的红包，不跟随任何其他账号
         self._bg_claim(self.claim_remote(msg.chat_id, msg.id, rp, chat_title, msg))
@@ -1067,9 +1068,10 @@ class OKPayGrabber:
         if packet_link:
             text += f"\n🧧 红包链接: {packet_link}"
             bc_buttons.append({"text": "🧧 领取红包", "url": packet_link})
-        asyncio.create_task(broadcast_channel(
-            app_config.monitor_bot_token or app_config.notify_bot_token,
-            app_config.broadcast_channel, text, bc_buttons))
+        if app_config.redpacket_broadcast_channel:
+            asyncio.create_task(broadcast_channel(
+                app_config.monitor_bot_token or app_config.notify_bot_token,
+                app_config.redpacket_broadcast_channel, text, bc_buttons))
 
     async def claim_remote(self, chat_id, msg_id, rp, chat_title, preloaded_msg=None):
         """跨账号领取。

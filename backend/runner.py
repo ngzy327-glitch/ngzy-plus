@@ -519,10 +519,11 @@ class Runner:
 
         # 阶段1：检测广播（结构化：钱包/金额/条件/算式/分发数）
         # 人工重领只回填结果，不向通知频道重复播报「检测到红包」
-        if not force:
+        # 播报目标独立配置（REDPACKET_BROADCAST_CHANNEL），默认关闭
+        if not force and config.redpacket_broadcast_channel:
             asyncio.create_task(
                 broadcast_channel(config.monitor_bot_token or config.notify_bot_token,
-                                  config.broadcast_channel,
+                                  config.redpacket_broadcast_channel,
                                   build_detect_report(rp, chat_title, len(grabbers)),
                                   bc_buttons))
 
@@ -552,10 +553,10 @@ class Runner:
                 continue
             name = (g.me.first_name if getattr(g, "me", None) else None) or f"账号{aid}"
             summary.append((name, res))
-        if summary:
+        if summary and config.redpacket_broadcast_channel:
             asyncio.create_task(
                 broadcast_channel(config.monitor_bot_token or config.notify_bot_token,
-                                  config.broadcast_channel,
+                                  config.redpacket_broadcast_channel,
                                   build_summary_report(rp, summary, chat_title),
                                   bc_buttons))
         return summary
