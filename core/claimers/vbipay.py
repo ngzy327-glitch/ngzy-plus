@@ -275,24 +275,26 @@ class VbipayClaimer:
             tm["clicked"] = time.time()
             if btn != "coord":
                 await btn.click(timeout=3000)
-            # 等结果：页面出现金额 / 成功 / 失败文案
+            # 等结果：页面出现领取金额 / 明确成功 / 失败文案
+            # 注意不能用「恭喜」——红包页自带「恭喜发财」祝福语会误判
             try:
                 await page.wait_for_function(
                     "() => { const t = document.body ? document.body.innerText : '';"
                     " return /[\\d]+\\.?\\d*\\s*(USDT|TRX|CNY|U|元)/i.test(t)"
-                    " || t.includes('成功') || t.includes('恭喜')"
+                    " || t.includes('领取成功') || t.includes('已存入')"
                     " || t.includes('已领完') || t.includes('已过期') || t.includes('抢完'); }",
                     timeout=_RESULT_TIMEOUT * 1000)
             except Exception:
                 pass
+            click_ms = int((time.time() - tm["clicked"]) * 1000)
             body = await self._body_text(page)
             tm["page_text"] = body[:300]
-            log.info(f"VBiPay 点击后页面: {body[:150]!r}")
+            log.info(f"VBiPay 点击后页面({click_ms}ms): {body[:150]!r}")
             # 页面结果判定
             if any(k in body for k in EMPTY_KW):
                 tm["feedback"] = body
                 return False, body
-            if self._extract_amount(body) or "成功" in body or "恭喜" in body:
+            if self._extract_amount(body) or "领取成功" in body or "已存入" in body:
                 return True, body
             return False, body
         except Exception as e:
