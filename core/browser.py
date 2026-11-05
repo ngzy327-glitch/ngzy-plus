@@ -47,6 +47,8 @@ async def launch_browser(chrome_path: str | None = None):
         # 无 GPU 时用 SwiftShader 软件渲染 WebGL（红包页 3D 动画需要，
         # 否则页面检测到无 WebGL 会跳转官网首页）
         "--enable-unsafe-swiftshader",
+        # 进一步减内存/提速：单进程省掉 50%+ 子进程开销，安全隔离对 headless 内部场景不重要
+        "--single-process",
         "--disable-extensions",
         "--disable-background-networking",
         "--disable-component-update",
@@ -54,9 +56,13 @@ async def launch_browser(chrome_path: str | None = None):
         "--metrics-recording-only",
         "--mute-audio",
         "--no-first-run",
-        "--renderer-process-limit=2",
+        "--no-zygote",
+        "--renderer-process-limit=1",
         "--disable-features=site-per-process,IsolateOrigins",
-        "--js-flags=--max-old-space-size=128",
+        "--disable-background-timer-throttling",
+        "--disable-backgrounding-occluded-windows",
+        "--disable-renderer-backgrounding",
+        "--js-flags=--max-old-space-size=64",
     ]
     try:
         browser = await pw.chromium.launch(**kwargs)

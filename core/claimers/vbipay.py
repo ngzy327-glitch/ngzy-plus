@@ -240,21 +240,31 @@ class VbipayClaimer:
                 else:
                     await route.continue_()
             await page.route("**/*", _intercept)
-            await page.goto(url, wait_until="domcontentloaded", timeout=12000)
+            # commit = HTTP 首字节到了就往下走，不等浏览器解析完 DOM
+            # 然后快速轮询按钮（150ms），按钮一渲染出来立刻点
+            await page.goto(url, wait_until="commit", timeout=12000)
             log.info(f"VBiPay 页面落地URL: {page.url[:150]}")
-            # 等开包按钮刷新出来（页面异步加载）。按钮文案：红包图上「開」/
-            # 下方「点击开启」/ 部分页面「领取」，任一命中即可点。
+            # 快速轮询开包按钮：红包页按钮是 JS 渲染出来的，不等整个 DOM ready
             btn = None
             deadline = time.monotonic() + _CLAIM_BTN_TIMEOUT
-            for sel in ("text=点击开启", "text=開", "text=领取"):
-                try:
-                    loc = page.locator(sel).first
-                    await loc.wait_for(state="visible", timeout=max(
-                        1000, (deadline - time.monotonic()) * 1000))
-                    btn = loc
+            _selectors = ("text=点击开启", "text=開", "text=领取")
+            while time.monotonic() < deadline:
+                for sel in _selectors:
+                    try:
+                        loc = page.locator(sel).first
+                        count = await loc.count()
+                        if count > 0:
+                            try:
+                                await loc.wait_for(state="visible", timeout=150)
+                                btn = loc
+                                break
+                            except Exception:
+                                pass
+                    except Exception:
+                        continue
+                if btn:
                     break
-                except Exception:
-                    continue
+                await asyncio.sleep(0.15)
             if btn is None:
                 # 按钮可能是 canvas 绘制（DOM 无节点）：点红包图中央「開」金币兜底
                 body = await self._body_text(page)
