@@ -7,10 +7,21 @@
   - `pip install cloakbrowser`，二进制首次自动下载；OKPay 若上反爬时启用。
 
 返回 (browser, closer)：browser 与 Playwright 的 Browser 接口一致；closer() 释放底层资源。
+
+并发控制：BROWSER_PAGE_CONCURRENCY 环境变量（默认 5）限制同时开的 Chromium
+页面数——抢红包时多个账号并发打开 VBiPay/WebApp 页面会让 CPU 排队变慢，
+这个 semaphore 让超出的请求排队等前面的领完再开，保证单个领取速度。
 """
+import asyncio
 import logging
+import os
 
 from .config import config
+
+# 全局 Chromium 页面并发槽（所有网页类红包共用）
+PAGE_SEMAPHORE = asyncio.Semaphore(
+    int(os.environ.get("BROWSER_PAGE_CONCURRENCY", "5"))
+)
 
 log = logging.getLogger("core.browser")
 

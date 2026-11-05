@@ -17,6 +17,7 @@ from telethon.tl import functions, types
 
 Message = types.Message
 
+from core.browser import PAGE_SEMAPHORE
 from core.buttons import btn_type, btn_url
 from .base import EMPTY_KW, SUCCESS_KW, ClaimResult, derive_error_reason
 
@@ -209,6 +210,12 @@ class VbipayClaimer:
             tm["fail_reason"] = "打开领取页失败"
             return False, ""
 
+        # 全局并发槽：多个账号同时抢时排队，避免 Chromium 并发过多 CPU 排队变慢
+        async with PAGE_SEMAPHORE:
+            return await self._do_claim_page(bot_entity, webview_url, tm)
+
+    async def _do_claim_page(self, bot_entity, webview_url: str, tm: dict) -> tuple[bool, str]:
+        """真正的页面领取逻辑（在 semaphore 保护下运行）。"""
         # 模拟 Telegram Android 客户端内嵌浏览器：UA 不对时 SPA 会降级成官网首页
         ctx = await self.browser.new_context(
             viewport={"width": 420, "height": 780}, device_scale_factor=2,
