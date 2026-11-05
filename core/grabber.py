@@ -877,8 +877,11 @@ class OKPayGrabber:
         _cmd_msg = getattr(event, "message", None)
         if _cmd_msg is not None:
             await self._handle_bot_command(event, _cmd_msg)
-        # 监控通知：命中名单的用户/机器人发消息时推送提醒（独立于红包监控开关）
-        await self._check_monitor_notify(event)
+        # 独立监控通知（监控频道转发）—— 但屏蔽规则优先：
+        # 被 block_rules 屏蔽的用户/机器人，独立监控也不推
+        _msg_for_block = getattr(event, "message", None)
+        if self._blocked(event, _msg_for_block) is None:
+            await self._check_monitor_notify(event)
 
         if not self.run.monitor_enabled:
             return
