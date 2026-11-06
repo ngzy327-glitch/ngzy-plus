@@ -14,7 +14,7 @@ import time
 from urllib.parse import urlsplit, parse_qs
 
 from telethon import events
-from telethon.tl import functions
+from telethon.tl import functions, types
 
 from core.browser import PAGE_SEMAPHORE
 from core.buttons import btn_type, btn_url
@@ -119,6 +119,7 @@ _TG_WEBAPP_EMULATE_JS = """() => {
       initData: initData,
       initDataUnsafe: {
         query_id: qs.get('query_id'), user: user,
+        start_param: qs.get('start_param') || new URLSearchParams(window.location.hash.slice(1)).get('tgWebAppStartParam'),
         auth_date: Number(qs.get('auth_date') || 0),
         signature: qs.get('signature') || '',
         hash: qs.get('hash') || '',
@@ -209,6 +210,12 @@ class VbipayClaimer:
             else:
                 web_url = await asyncio.wait_for(self._bot_webview(bot, start_param), 12)
             ok, text = await asyncio.wait_for(self._open_and_claim(bot, web_url, tm), 50)
+            # A receipt captured after verification wins over a stale SDK failure.
+            # Do not submit a second request when the page already confirms funds.
+            if not ok and self._success(text) and not self._terminal(text):
+                ok = True
+                tm.pop("challenge_failed", None)
+                tm.pop("slider_debug", None)
             # Some legacy /start links only work via the bot-provided WebView.
             # Never submit a second claim after a click or an explicit terminal result.
             if (packet and not ok and not tm.get("clicked")
@@ -306,15 +313,12 @@ class VbipayClaimer:
 
     async def _open_and_claim(self, bot_entity, webview_url: str, tm: dict) -> tuple[bool, str]:
         """关注前置 → RequestWebView → 打开领取页 → 等「领取」按钮 → 点击 → 等金额结果。"""
+        tm["entry_url"] = webview_url
         self._mark(tm, "ensure_follow")
         await asyncio.wait_for(self._ensure_follow(), 20)
         self._mark(tm, "sign_webview")
         try:
-            res = await asyncio.wait_for(self.client(
-                functions.messages.RequestWebViewRequest(
-                    peer=bot_entity, bot=bot_entity, url=webview_url, platform="android")),
-                timeout=20)
-            url = res.url
+            url = await asyncio.wait_for(self._signed_url(bot_entity, webview_url), 20)
             tm["webview"] = time.time()
             tm.setdefault("start_sent", tm["webview"])
             # @telegram-apps/sdk 环境检测要求 hash 里有完整启动参数
@@ -352,21 +356,53 @@ class VbipayClaimer:
             PAGE_SEMAPHORE.release()
 
     async def _signed_url(self, bot, url: str) -> str:
-        res = await asyncio.wait_for(self.client(functions.messages.RequestWebViewRequest(
+        parsed = urlsplit(url)
+        numbers = parse_qs(parsed.query).get("no", [])
+        if numbers and parsed.path in ("/activity/tg-red-packet/claim",
+                                       "/activity/tg-red-packet/detail"):
+            # Telegram resolves the app's CURRENT origin. Signing a guessed
+            # mobile.vbipay.com URL succeeds even when that hostname is stale.
+            app = getattr(self, "_bot_app", None)
+            if app is None:
+                response = await asyncio.wait_for(self.client(
+                    functions.messages.GetBotAppRequest(
+                        app=types.InputBotAppShortName(bot_id=bot, short_name="vpay"),
+                        hash=0)), 8)
+                app = response.app
+                self._bot_app = app
+            payload = base64.urlsafe_b64encode(
+                (parsed.path + "?no=" + numbers[0]).encode()).decode().rstrip("=")
+            response = await asyncio.wait_for(self.client(
+                functions.messages.RequestAppWebViewRequest(
+                    peer=bot, app=types.InputBotAppID(id=app.id, access_hash=app.access_hash),
+                    platform="android", start_param=payload, write_allowed=False)), 10)
+            return response.url
+        response = await asyncio.wait_for(self.client(functions.messages.RequestWebViewRequest(
             peer=bot, bot=bot, url=url, platform="android")), 10)
-        return res.url
+        return response.url
+
+    async def _launch_claim_browser(self):
+        from core.browser import _shared_pw, config
+        driver = await asyncio.wait_for(_shared_pw(), 5)
+        # Single-process Chromium cannot reliably destroy/recreate isolated
+        # contexts. Keep driver sharing, but bound this browser to one claim.
+        kwargs = {"headless": config.headless, "args": [
+            "--disable-dev-shm-usage", "--disable-gpu", "--enable-unsafe-swiftshader"]}
+        if config.chrome_path:
+            kwargs["executable_path"] = config.chrome_path
+        return await asyncio.wait_for(driver.chromium.launch(**kwargs), 12)
 
     async def _do_claim_page(self, bot_entity, webview_url: str, tm: dict) -> tuple[bool, str]:
-        if not self.browser.is_connected():
-            raise RuntimeError("Browser disconnected")
         self._mark(tm, "create_page")
-        ctx = await asyncio.wait_for(self.browser.new_context(
-            viewport={"width": 420, "height": 780}, is_mobile=True,
-            has_touch=True, locale="zh-CN",
-            user_agent=("Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
-                        "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 "
-                        "Telegram-Android/11.4.2")), 10)
+        browser = await asyncio.wait_for(self._launch_claim_browser(), 15)
+        ctx = None
         try:
+            ctx = await asyncio.wait_for(browser.new_context(
+                viewport={"width": 420, "height": 780}, is_mobile=True,
+                has_touch=True, locale="zh-CN",
+                user_agent=("Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
+                            "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 "
+                            "Telegram-Android/11.4.2")), 8)
             page = await asyncio.wait_for(ctx.new_page(), 8)
             page.set_default_timeout(1200)
             # add_init_script expects executable code, not an uncalled arrow function.
@@ -377,8 +413,13 @@ class VbipayClaimer:
             await asyncio.wait_for(page.goto(webview_url, wait_until="commit", timeout=10000), 11)
             return await asyncio.wait_for(self._drive_page(page, bot_entity, webview_url, tm), 32)
         finally:
+            if ctx is not None:
+                try:
+                    await asyncio.wait_for(ctx.close(), 5)
+                except Exception:
+                    pass
             try:
-                await asyncio.wait_for(ctx.close(), 5)
+                await asyncio.wait_for(browser.close(), 5)
             except Exception:
                 pass
 
@@ -393,6 +434,7 @@ class VbipayClaimer:
         rounds = 0
         last_click = 0.0
         last_label = None
+        verification_grace_until = 0.0
         while True:
             text = await asyncio.wait_for(self._body_text(page), 3)
             if re.search(r"登录.{0,8}(失效|过期)|登入.{0,8}(失效|過期)|登录状态已失效", text):
@@ -402,7 +444,7 @@ class VbipayClaimer:
                 self._mark(tm, "refresh_login")
                 refreshes += 1
                 # Reloading the same signed URL can reuse an expired initData.
-                fresh_url = await asyncio.wait_for(self._signed_url(bot, signed_url.split('#')[0]), 11)
+                fresh_url = await asyncio.wait_for(self._signed_url(bot, tm.get("entry_url", signed_url.split('#')[0])), 11)
                 await asyncio.wait_for(page.goto(fresh_url, wait_until="commit", timeout=10000), 11)
                 last_label = None
                 continue
@@ -415,6 +457,15 @@ class VbipayClaimer:
                 await asyncio.sleep(0.1)
                 continue
             if self._success(text):
+                # The SPA may render the receipt before the amount. Briefly wait
+                # for its amount without weakening the success criterion.
+                for _ in range(4):
+                    if self._extract_amount(text):
+                        break
+                    await asyncio.sleep(0.1)
+                    refreshed = await asyncio.wait_for(self._body_text(page), 3)
+                    if self._success(refreshed):
+                        text = refreshed
                 self._mark(tm, "success")
                 return True, text
             if self._terminal(text):
@@ -427,6 +478,9 @@ class VbipayClaimer:
                 tm["fail_reason"] = "出现图标顺序验证，当前无已验证的处理器"
                 return False, text
             slider = await asyncio.wait_for(page.evaluate(_SLIDER_VISIBLE_JS), 3)
+            if slider and time.monotonic() < verification_grace_until:
+                await asyncio.sleep(0.1)
+                continue
             if slider:
                 rounds += 1
                 if rounds > 3:
@@ -435,11 +489,16 @@ class VbipayClaimer:
                     return False, text
                 self._mark(tm, "slider")
                 passed = await asyncio.wait_for(self._solve_slider(page, tm), 25)
+                if passed is None:
+                    last_label = None
+                    continue
                 if passed is not True:
                     tm["challenge_failed"] = True
                     tm["fail_reason"] = "滑块验证未通过"
                     return False, await asyncio.wait_for(self._body_text(page), 3)
                 last_label = None
+                verification_grace_until = time.monotonic() + 1.0
+                self._mark(tm, "verified")
                 # Do not click through an actually visible challenge; reobserve first.
                 await asyncio.sleep(0.1)
                 continue
@@ -595,6 +654,8 @@ class VbipayClaimer:
                     break
                 await asyncio.sleep(0.2)
             if not geom:
+                if not await asyncio.wait_for(page.evaluate(_SLIDER_VISIBLE_JS), 3):
+                    return None
                 try:
                     diag = await asyncio.wait_for(page.evaluate(
                         """() => { const o = {};

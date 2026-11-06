@@ -115,6 +115,7 @@ class PageFlowTests(unittest.IsolatedAsyncioTestCase):
             contexts.append(ctx)
             await ctx.route('**/packet',lambda r:r.fulfill(content_type='text/html; charset=utf-8',body='<script>document.write(Telegram.WebApp ? "领取成功" : "FAIL")</script>'))
             return ctx
+        self.claimer._launch_claim_browser=AsyncMock(return_value=self.browser)
         self.browser.new_context=context
         ok, _=await self.claimer._do_claim_page(None,'https://mobile.vbipay.com/packet',self.tm)
         self.assertTrue(ok)
@@ -338,3 +339,65 @@ class BrowserInitializationTests(unittest.IsolatedAsyncioTestCase):
         g._ensure_browser.assert_awaited_once()
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):await task
+
+
+class MiniAppResolutionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_uses_registered_app_origin_and_packet_payload(self):
+        from telethon.tl import functions
+        requests=[]
+        async def rpc(request):
+            requests.append(request)
+            if isinstance(request,functions.messages.GetBotAppRequest):
+                return SimpleNamespace(app=SimpleNamespace(id=17,access_hash=23))
+            return SimpleNamespace(url='https://current-wallet.example/claim#signed')
+        client=AsyncMock(side_effect=rpc)
+        claimer=VbipayClaimer(client,None)
+        url=await claimer._signed_url(object(),
+            'https://mobile.vbipay.com/activity/tg-red-packet/claim?no=RP123')
+        self.assertEqual(url,'https://current-wallet.example/claim#signed')
+        self.assertIsInstance(requests[1],functions.messages.RequestAppWebViewRequest)
+        raw=requests[1].start_param
+        self.assertEqual(base64.urlsafe_b64decode(raw+'='*(-len(raw)%4)).decode(),
+                         '/activity/tg-red-packet/claim?no=RP123')
+        self.assertFalse(requests[1].write_allowed)
+        await claimer._signed_url(object(),
+            'https://mobile.vbipay.com/activity/tg-red-packet/detail?no=RP456')
+        self.assertEqual(sum(isinstance(r,functions.messages.GetBotAppRequest) for r in requests),1)
+
+
+class SliderFadeTests(PageFlowTests):
+    async def test_passed_slider_fade_does_not_start_second_solver(self):
+        image='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"/>'
+        await self.page.set_content('<img id="aliyunCaptcha-img" style="width:200px;height:100px">')
+        await self.page.locator('img').evaluate('(e,src)=>e.src=src',image)
+        await self.page.wait_for_function('document.querySelector("img").naturalWidth > 0')
+        async def solve(page,tm):
+            await page.evaluate('''() => {
+              const b=document.createElement('button');b.textContent='领取红包';
+              b.onclick=()=>document.body.innerHTML='领取成功 1 USDT';
+              document.body.appendChild(b);
+              setTimeout(()=>document.querySelector('img').style.display='none',350);
+            }''')
+            return True
+        self.claimer._solve_slider=AsyncMock(side_effect=solve)
+        self.assertTrue((await self.drive())[0])
+        self.claimer._solve_slider.assert_awaited_once()
+
+
+class ReceiptReconciliationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_receipt_overrides_stale_slider_failure_without_retry(self):
+        client=SimpleNamespace(get_input_entity=AsyncMock(return_value=object()))
+        claimer=VbipayClaimer(client,None)
+        receipt='0.500\nUSDT\n领取成功, 已存入余额\n小蒲\n0.500 USDT'
+        async def page(bot,url,tm):
+            tm['challenge_failed']=True
+            tm['fail_reason']='滑块验证未通过'
+            return False,receipt
+        claimer._open_and_claim=AsyncMock(side_effect=page)
+        claimer._bot_webview=AsyncMock()
+        tm={}
+        result=await claimer.claim('rp_RP123',tm)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.amount,'0.500 USDT')
+        self.assertNotIn('fail_reason',tm)
+        claimer._bot_webview.assert_not_awaited()
