@@ -1309,8 +1309,9 @@ class OKPayGrabber:
             "ms_submit": _ms(t_submit, t_wv),
             "ms_result": _ms(t_end, t_submit),
             "total_ms": _ms(t_end, t_start),
-            "detail": json.dumps(tm.get("lines", []), ensure_ascii=False)
-                      if tm.get("lines") else None,
+            "detail": json.dumps(tm.get("lines") or [
+                {"tag": item["stage"], "output": f'{item["elapsed_ms"]}ms'}
+                for item in tm.get("trace", [])], ensure_ascii=False),
         }
         try:
             await self.on_webapp_log(record)
@@ -1378,6 +1379,10 @@ class OKPayGrabber:
             self.stats["failed"] += 1
 
         r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
+        try:
+            await asyncio.wait_for(self._emit_webapp_log(chat_title, rp, r, tm), 5)
+        except Exception:
+            log.warning("VBiPay 阶段日志写入失败")
         self._bg(self._report_simple(chat_title, rp, r, tm, chat_id=key[0], msg_id=key[1]))
         return r
 

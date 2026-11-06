@@ -204,3 +204,91 @@ class ClaimTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await claimer.claim('rp_RP123',{})
         self.assertFalse(claimer._claim_lock.locked())
+
+
+class WebButtonTests(unittest.TestCase):
+    def test_actual_webview_address_and_telegram_link(self):
+        from core.detector import classify
+        for path,prefix in [('claim','rp_'),('detail','rpl_')]:
+            button=SimpleNamespace(text='立即抢红包',
+                url=f'https://mobile.vbipay.com/activity/tg-red-packet/{path}?no=RP123')
+            msg=SimpleNamespace(text='1.50 USDT 的普通红包，剩余红包个数3/3',
+                raw_text='',entities=[],via_bot_id=None,from_id=None,
+                reply_markup=SimpleNamespace(rows=[SimpleNamespace(buttons=[button])]))
+            result=classify(msg)
+            self.assertIsNotNone(result)
+            self.assertEqual(result.kind,'vbipay')
+            self.assertEqual(result.start_param,prefix+'RP123')
+
+    def test_unrelated_host_and_path_not_matched(self):
+        from core.detector import find_vbipay
+        for url in ('https://mobile.vbipay.com.evil.test/activity/tg-red-packet/claim?no=RP123',
+                    'https://mobile.vbipay.com/unrelated?no=RP123'):
+            self.assertIsNone(find_vbipay(SimpleNamespace(
+                text=url,raw_text=url,entities=[],reply_markup=None)))
+
+
+class ProbeRouteTests(unittest.TestCase):
+    def setUp(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from backend.routers import reclaim
+        from backend.auth import get_current_user
+        self.module=reclaim
+        app=FastAPI();app.include_router(reclaim.router)
+        self.app=app
+        app.dependency_overrides[get_current_user]=lambda:SimpleNamespace(is_admin=True)
+        self.client=TestClient(app)
+        self.url='https://mobile.vbipay.com/activity/tg-red-packet/claim?no=RP123'
+
+    def test_only_selected_existing_account_claims(self):
+        import asyncio
+        from unittest.mock import patch
+        from core.claimers.base import ClaimResult
+        claimer=SimpleNamespace(_claim_lock=asyncio.Lock(),
+            claim=AsyncMock(return_value=ClaimResult(True,'1 USDT','vbipay',False)))
+        g=SimpleNamespace(run=SimpleNamespace(claim_enabled=True,vbipay_accounts={1,10},
+                modules={'vbipay':True}),_vbipay=claimer,
+                _ensure_browser=AsyncMock(return_value=True),_emit_webapp_log=AsyncMock())
+        with patch.object(self.module.runner,'grabber',return_value=g) as grabber, \
+             patch.object(self.module.runner,'is_connected',return_value=True), \
+             patch.object(self.module.runner,'reclaim_latest',new=AsyncMock()) as mass:
+            r=self.client.post('/api/reclaim/vbipay',json={'account_id':1,'url':self.url})
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertTrue(r.json()['ok'])
+        grabber.assert_called_once_with(1)
+        claimer.claim.assert_awaited_once()
+        mass.assert_not_awaited()
+        g._emit_webapp_log.assert_awaited_once()
+
+    def test_rejects_excluded_account_before_browser(self):
+        from unittest.mock import patch
+        g=SimpleNamespace(run=SimpleNamespace(claim_enabled=True,vbipay_accounts={1,10}),
+                          _ensure_browser=AsyncMock())
+        with patch.object(self.module.runner,'grabber',return_value=g), \
+             patch.object(self.module.runner,'is_connected',return_value=True):
+            r=self.client.post('/api/reclaim/vbipay',json={'account_id':68,'url':self.url})
+        self.assertEqual(r.status_code,409)
+        g._ensure_browser.assert_not_awaited()
+
+    def test_non_admin_and_foreign_urls_rejected(self):
+        from backend.auth import get_current_user
+        for url in ('https://evil.test/packet',
+                    'https://mobile.vbipay.com:8080/activity/tg-red-packet/claim?no=RP123'):
+            self.assertEqual(self.client.post('/api/reclaim/vbipay',
+                json={'account_id':1,'url':url}).status_code,400)
+        self.app.dependency_overrides[get_current_user]=lambda:SimpleNamespace(is_admin=False)
+        self.assertEqual(self.client.post('/api/reclaim/vbipay',
+            json={'account_id':1,'url':self.url}).status_code,403)
+
+
+class StageTraceTests(unittest.TestCase):
+    def test_ordered_trace_contains_no_urls_or_credentials(self):
+        import time
+        tm={'detect':time.time()}
+        for stage in ('navigate','slider','submit','confirm','success'):
+            VbipayClaimer._mark(tm,stage)
+        self.assertEqual(tm['step'],'success')
+        self.assertEqual([x['stage'] for x in tm['trace']],
+                         ['navigate','slider','submit','confirm','success'])
+        self.assertTrue(all(set(x)=={'stage','elapsed_ms'} for x in tm['trace']))

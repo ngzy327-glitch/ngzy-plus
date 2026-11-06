@@ -164,9 +164,21 @@ class VbipayClaimer:
         # 关注状态缓存：已确认关注后不再每次领取都查一遍（省一次 API 往返）
         self._follow_ok = False
 
+    @staticmethod
+    def _mark(tm: dict, stage: str):
+        tm["step"] = stage
+        trace = tm.setdefault("trace", [])
+        if not trace or trace[-1]["stage"] != stage:
+            trace.append({"stage": stage, "elapsed_ms": max(0, int(
+                (time.time() - tm.get("detect", time.time())) * 1000))})
+        # Deliberately omit URLs, initData, page text and account credentials.
+        log.info("VBiPay stage=%s", stage)
+
     async def claim(self, start_param: str, tm: dict,
                     bot_username: str = "VbiPayBot") -> ClaimResult:
         tm["mode"] = "vbipay"
+        tm["trace"] = []
+        self._mark(tm, "queue_account")
         for key in ("clicked", "claim_clicks", "challenge_failed", "fail_reason", "slider_debug"):
             tm.pop(key, None)
         # Includes lock acquisition: queued packets must not wait indefinitely.
@@ -176,17 +188,21 @@ class VbipayClaimer:
                     return await asyncio.wait_for(
                         self._claim_locked(start_param, tm, bot_username), 70)
         except TimeoutError:
-            tm["fail_reason"] = "领取超时（未确认到账）"
+            last = tm.get("step", "unknown")
+            self._mark(tm, "timeout")
+            tm["fail_reason"] = f"领取超时（最后阶段: {last}，未确认到账）"
             return ClaimResult(False, winner="vbipay", retryable=True,
                                error_reason=tm["fail_reason"])
 
     async def _claim_locked(self, start_param: str, tm: dict,
                             bot_username: str) -> ClaimResult:
         try:
+            self._mark(tm, "resolve_bot")
             bot = await asyncio.wait_for(self.client.get_input_entity(bot_username), 10)
             # Direct signed link is the fast path for both normalized startapp forms.
             packet = re.fullmatch(r"(rp_|rpl_)([A-Za-z0-9]+)", start_param)
             if packet:
+                self._mark(tm, "direct_link")
                 web_url = ("https://mobile.vbipay.com/activity/tg-red-packet/"
                            + ("detail" if packet[1] == "rpl_" else "claim")
                            + "?no=" + packet[2])
@@ -202,7 +218,7 @@ class VbipayClaimer:
             tm["output"] = text[:200]
             if ok:
                 tm.pop("fail_reason", None)
-                tm["step"] = "done"
+                self._mark(tm, "success")
                 tm["amount"] = time.time()
                 return ClaimResult(True, self._extract_amount(text), "vbipay", retryable=False)
             reason = tm.get("fail_reason") or derive_error_reason(text) or "未确认领取结果"
@@ -211,6 +227,12 @@ class VbipayClaimer:
             return ClaimResult(False, winner="vbipay",
                                retryable=not (self._terminal(text) or tm.get("challenge_failed")),
                                error_reason=reason)
+        except TimeoutError:
+            last = tm.get("step", "unknown")
+            self._mark(tm, "timeout")
+            tm["fail_reason"] = f"领取超时（最后阶段: {last}，未确认到账）"
+            return ClaimResult(False, winner="vbipay", retryable=True,
+                               error_reason=tm["fail_reason"])
         except Exception as exc:
             # Exception strings and WebView URLs may contain signed Telegram credentials.
             log.warning("VBiPay 领取异常: %s", type(exc).__name__)
@@ -284,13 +306,17 @@ class VbipayClaimer:
 
     async def _open_and_claim(self, bot_entity, webview_url: str, tm: dict) -> tuple[bool, str]:
         """关注前置 → RequestWebView → 打开领取页 → 等「领取」按钮 → 点击 → 等金额结果。"""
+        self._mark(tm, "ensure_follow")
         await asyncio.wait_for(self._ensure_follow(), 20)
+        self._mark(tm, "sign_webview")
         try:
             res = await asyncio.wait_for(self.client(
                 functions.messages.RequestWebViewRequest(
                     peer=bot_entity, bot=bot_entity, url=webview_url, platform="android")),
                 timeout=20)
             url = res.url
+            tm["webview"] = time.time()
+            tm.setdefault("start_sent", tm["webview"])
             # @telegram-apps/sdk 环境检测要求 hash 里有完整启动参数
             if "#tgWebAppData=" in url:
                 if "tgWebAppVersion=" not in url:
@@ -307,6 +333,7 @@ class VbipayClaimer:
         # 全局并发槽：多个账号同时抢时排队，避免 Chromium 并发过多 CPU 排队变慢
         # 拿槽带超时 + 临界区总超时：playwright transport 断开会让调用永久挂起，
         # 槽位泄漏后全链路无声堵死；超时 cancel 确保槽位释放、有日志可查。
+        self._mark(tm, "queue_browser")
         try:
             await asyncio.wait_for(PAGE_SEMAPHORE.acquire(), timeout=8)
         except asyncio.TimeoutError:
@@ -316,7 +343,10 @@ class VbipayClaimer:
             return await asyncio.wait_for(
                 self._do_claim_page(bot_entity, url, tm), timeout=40)
         except asyncio.TimeoutError:
-            log.error("VBiPay 页面操作总超时(40s)，已强制释放并发槽")
+            last = tm.get("step", "unknown")
+            tm["fail_reason"] = f"页面操作超时（最后阶段: {last}）"
+            self._mark(tm, "timeout")
+            log.error("VBiPay 页面操作总超时，已释放并发槽")
             return False, "页面操作总超时"
         finally:
             PAGE_SEMAPHORE.release()
@@ -329,6 +359,7 @@ class VbipayClaimer:
     async def _do_claim_page(self, bot_entity, webview_url: str, tm: dict) -> tuple[bool, str]:
         if not self.browser.is_connected():
             raise RuntimeError("Browser disconnected")
+        self._mark(tm, "create_page")
         ctx = await asyncio.wait_for(self.browser.new_context(
             viewport={"width": 420, "height": 780}, is_mobile=True,
             has_touch=True, locale="zh-CN",
@@ -342,6 +373,7 @@ class VbipayClaimer:
             await asyncio.wait_for(page.add_init_script(
                 "(" + _TG_WEBAPP_EMULATE_JS + ")();"), 5)
             # Keep images, scripts and wallet APIs intact; SDK challenges need them.
+            self._mark(tm, "navigate")
             await asyncio.wait_for(page.goto(webview_url, wait_until="commit", timeout=10000), 11)
             return await asyncio.wait_for(self._drive_page(page, bot_entity, webview_url, tm), 32)
         finally:
@@ -356,6 +388,7 @@ class VbipayClaimer:
         No fixed five-second captcha probe on the normal no-challenge path.
         Clicks are edge-triggered: do not spam a button while submission is pending.
         """
+        self._mark(tm, "observe_page")
         refreshes = 0
         rounds = 0
         last_click = 0.0
@@ -366,6 +399,7 @@ class VbipayClaimer:
                 if refreshes >= 2:
                     tm["fail_reason"] = "登录状态刷新后仍失效"
                     return False, text
+                self._mark(tm, "refresh_login")
                 refreshes += 1
                 # Reloading the same signed URL can reuse an expired initData.
                 fresh_url = await asyncio.wait_for(self._signed_url(bot, signed_url.split('#')[0]), 11)
@@ -373,6 +407,7 @@ class VbipayClaimer:
                 last_label = None
                 continue
             if re.search(r"网页.{0,8}(失效|过期)|網頁.{0,8}(失效|過期)|最新版本|新版本", text):
+                self._mark(tm, "dismiss_notice")
                 if await asyncio.wait_for(self._dismiss_notice(page), 3):
                     await asyncio.sleep(0.08)
                     continue
@@ -380,12 +415,15 @@ class VbipayClaimer:
                 await asyncio.sleep(0.1)
                 continue
             if self._success(text):
+                self._mark(tm, "success")
                 return True, text
             if self._terminal(text):
+                self._mark(tm, "packet_terminal")
                 return False, text
             # New challenge types are an explicit unsupported state, never a success.
             if re.search(r"依次[点點]|按[顺順]序|图标验证|圖標驗證|点选验证|點選驗證", text):
                 tm["challenge_failed"] = True
+                self._mark(tm, "unsupported_challenge")
                 tm["fail_reason"] = "出现图标顺序验证，当前无已验证的处理器"
                 return False, text
             slider = await asyncio.wait_for(page.evaluate(_SLIDER_VISIBLE_JS), 3)
@@ -395,6 +433,7 @@ class VbipayClaimer:
                     tm["challenge_failed"] = True
                     tm["fail_reason"] = "连续验证超过3轮"
                     return False, text
+                self._mark(tm, "slider")
                 passed = await asyncio.wait_for(self._solve_slider(page, tm), 25)
                 if passed is not True:
                     tm["challenge_failed"] = True
@@ -417,9 +456,11 @@ class VbipayClaimer:
                         await asyncio.sleep(0.08)
                         continue
                     tm["clicked"] = time.time()
+                    tm["submit"] = tm["clicked"]
+                    self._mark(tm, "submit")
                     tm["claim_clicks"] = clicks + 1
                     last_label, last_click = label, now
-                    tm["step"] = "confirm"
+                    self._mark(tm, "confirm")
             await asyncio.sleep(0.1)
 
     async def _dismiss_notice(self, page) -> bool:

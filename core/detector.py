@@ -538,6 +538,17 @@ def _vb_startapp_to_param(payload: str) -> str | None:
 def _vb_collect(text: str, found: list) -> None:
     """收集 VBiPay 红包参数：旧版 ?start=、新版 startapp
     （按钮 URL / 从按钮复制出来的纯文本链接 / tg:// 形式全部覆盖）。"""
+    # WebView buttons may carry the wallet URL; Telegram's copy-link UI
+    # exposes a different t.me startapp URL. Recognize both representations.
+    for raw in re.findall(r"https://mobile\.vbipay\.com/[^\s<>\"']+", text, re.I):
+        parsed = urlparse(raw)
+        if (parsed.hostname == "mobile.vbipay.com" and parsed.port in (None, 443)
+                and parsed.path in ("/activity/tg-red-packet/claim",
+                                    "/activity/tg-red-packet/detail")):
+            number = parse_qs(parsed.query).get("no", [""])[0]
+            if re.fullmatch(r"[A-Za-z0-9]+", number):
+                prefix = "rpl_" if parsed.path.endswith("/detail") else "rp_"
+                found.append(("VbiPayBot", prefix + number))
     for p in _VBIPAY_LINK_RE.findall(text):
         found.append(("VbiPayBot", p))
     for _bot, pl in _TME_STARTAPP_RE.findall(text):
