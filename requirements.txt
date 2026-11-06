@@ -26,4 +26,8 @@ pydantic>=2.7.0
 
 # ==== 可选能力 ====
 python-socks[asyncio]>=2.4.0  # 多账号独立代理出口（配置了代理才需要）
-playwright>=1.44.0            # webapp claimer 网页验证码（qwen 视觉识别）；装完再 playwright install chromium
+playwright>=1.51.0            # webapp claimer 网页验证码（qwen 视觉识别）；装完再 playwright install chromium
+
+# VBiPay slider image decoding and matching (headless servers)
+numpy>=1.26
+opencv-python-headless>=4.10
