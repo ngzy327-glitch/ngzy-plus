@@ -11,9 +11,14 @@ test -x "$python"
 systemctl is-active --quiet hongbao.service
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-curl --fail --location --silent --show-error --connect-timeout 15 --max-time 60 \
- "https://raw.githubusercontent.com/ngzy327-glitch/ngzy-plus/$commit/core/claimers/vbipay.py" \
- --output "$stage/vbipay.py"
+# Reuse the production checkout's existing Git authentication and fetched objects.
+# Do not reset, pull, switch branches or overwrite unrelated production changes.
+if git -C "$repo" cat-file -e "$commit:core/claimers/vbipay.py" 2>/dev/null; then
+ git -C "$repo" show "$commit:core/claimers/vbipay.py" > "$stage/vbipay.py"
+else
+ echo 'Required commit is missing. Run git fetch origin main in the production checkout first.' >&2
+ exit 1
+fi
 printf '%s  %s\n' "$expected" "$stage/vbipay.py" | sha256sum --check --status
 "$python" -m py_compile "$stage/vbipay.py"
 backup="/opt/ngzy-plus-backups/$(date -u +%Y%m%dT%H%M%SZ)-$$"
