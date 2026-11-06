@@ -78,12 +78,7 @@ cp .env.example .env
 
 ## 部署架构（生产）
 
-双机分工（同一套代码，systemd 服务 `hongbao.service`）：
-
-| 角色 | 职责 |
-|---|---|
-| 香港节点 | 领取主力（50+ 账号）+ 营销 bot + Stars 收款监听（唯一实例） |
-| 美国节点 | 纯领取（Stars 监听与营销 bot 关闭，避免双实例冲突） |
+单机部署：香港节点（systemd 服务 `hongbao.service`），承担全部职责——领取主力（50+ 账号）+ 营销 bot + Stars 收款监听。
 
 - 数据库：SQLite `hongbao.db`（含账号 session_string，**严禁入库/外发**）
 - 控制台：FastAPI 直接托管 `frontend/dist`
