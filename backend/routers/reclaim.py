@@ -83,17 +83,17 @@ async def probe_vbipay(body: VbipayProbeReq, user: User = Depends(get_current_us
     allowed_accounts = g.run.vbipay_accounts
     if allowed_accounts and body.account_id not in allowed_accounts:
         raise HTTPException(409, "指定账号不在 VBiPay 白名单")
-    if not g.run.modules.get("vbipay", False) or g._vbipay is None:
+    if not g.run.modules.get("vbipay", False):
         raise HTTPException(409, "指定账号的 VBiPay 领取器未启动")
     # Avoid creating a second browser while the account is already processing.
-    if g._vbipay._claim_lock.locked():
+    if g._vbipay is not None and g._vbipay._claim_lock.locked():
         raise HTTPException(409, "指定账号正在处理另一条 VBiPay 红包")
     tm = {"detect": time.time(), "mode": "vbipay"}
     from core.claimers.base import ClaimResult
     result = ClaimResult(False, retryable=True, error_reason="试领未完成")
     try:
         ready = await asyncio.wait_for(g._ensure_browser(), 35)
-        if not ready:
+        if not ready or g._vbipay is None:
             raise HTTPException(409, "账号浏览器未就绪")
         result = await asyncio.wait_for(g._vbipay.claim(match[1], tm, match[0]), 80)
         return {"account_id": body.account_id, "ok": result.ok,

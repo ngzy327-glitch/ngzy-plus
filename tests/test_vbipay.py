@@ -292,3 +292,49 @@ class StageTraceTests(unittest.TestCase):
         self.assertEqual([x['stage'] for x in tm['trace']],
                          ['navigate','slider','submit','confirm','success'])
         self.assertTrue(all(set(x)=={'stage','elapsed_ms'} for x in tm['trace']))
+
+
+class BrowserInitializationTests(unittest.IsolatedAsyncioTestCase):
+    def make_grabber(self):
+        from core.grabber import OKPayGrabber
+        g=OKPayGrabber.__new__(OKPayGrabber)
+        g.run=SimpleNamespace(modules={'webapp':False,'vbipay':True},
+            vbipay_accounts={1,10},account_id=1,chrome_path='')
+        g._browser_lock=asyncio.Lock()
+        g._browser=None;g._browser_close=None;g._webapp=None;g._vbipay=None
+        g.client=object()
+        return g
+
+    async def test_concurrent_initialization_creates_one_browser(self):
+        from unittest.mock import patch
+        g=self.make_grabber()
+        browser=SimpleNamespace(is_connected=lambda:True)
+        launch=AsyncMock(return_value=(browser,AsyncMock()))
+        with patch('core.grabber.launch_browser',launch):
+            results=await asyncio.gather(g._ensure_browser(),g._ensure_browser())
+        self.assertEqual(results,[True,True])
+        launch.assert_awaited_once()
+        self.assertIs(g._vbipay.browser,browser)
+
+    async def test_excluded_account_does_not_launch_browser(self):
+        from unittest.mock import patch
+        g=self.make_grabber();g.run.account_id=68
+        with patch('core.grabber.launch_browser',new=AsyncMock()) as launch:
+            self.assertTrue(await g._ensure_browser())
+            launch.assert_not_awaited()
+        self.assertIsNone(g._vbipay)
+
+    async def test_slow_notifications_do_not_block_browser_initialization(self):
+        g=self.make_grabber()
+        started=asyncio.Event()
+        async def notify(*args):
+            started.set()
+            await asyncio.Future()
+        g._ensure_browser=AsyncMock(return_value=True)
+        g.notifier=SimpleNamespace(bind=notify)
+        g.me=None
+        task=asyncio.create_task(g._async_init())
+        await asyncio.wait_for(started.wait(),1)
+        g._ensure_browser.assert_awaited_once()
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):await task
