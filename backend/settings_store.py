@@ -35,7 +35,10 @@ SETTING_KEYS = ["vision_api_key", "vision_base_url", "vision_model",
                 # 答题库（captcha 题库：问题关键词=答案，命中直接点按钮，不走 AI）
                 "captcha_qa_bank",
                 # 屏蔽：私信总开关（群/频道/用户/机器人走 block_rules 表）
-                "block_private"]
+                "block_private",
+                # 子账户是否使用管理员屏蔽策略（"1" 开）
+                "use_admin_blocklist", "vbipay_accounts"
+]
 
 # 钱包白名单默认值：bot username（小写不带@，逗号分隔）。控制台可改，保存即热更新。
 _DEFAULT_WALLET_WHITELIST = ("hongbao_hb_fs_bot,chyl,xcyl,xingli,okpay,kkpay,"
@@ -87,6 +90,7 @@ MODULE_DEFAULTS = [
     ("dm_captcha", "私信验证码", "群内跳转 bot 私聊解算式验证码（wlqb 等）", 3, True),
     ("webapp", "网页验证", "URL 网页图片验证码，AI 多模型并发识别（okpay/kkpay）", 4, True),
     ("fulilai", "福利来红包", "hCaptcha token 池 + HTTP 领取（需打码 Key，未充值请保持关闭）", 5, False),
+    ("vbipay", "VBiPay红包", "群链接跳转 VbiPayBot 私聊 → 网页点领取（无验证码，需开浏览器）", 6, True),
 ]
 
 
@@ -110,10 +114,10 @@ def _defaults() -> dict:
         "filter_keywords": "",        # 换行分隔
         "filter_currency_mode": "off",  # off|white|black
         "filter_currencies": "",      # 逗号分隔，大写
-        "filter_min_amounts": "",     # JSON 对象 {"USDT":1,"*":0.5}
+        "filter_min_amounts": '{"CNY":200,"USDT":70,"TRX":333}',  # JSON 对象，各币种最低领取金额
         "filter_skip_conditions": "",  # 逗号分隔 premium,turnover,...
         "filter_block_wallets": "",   # 逗号分隔钱包标识 kkpay,dlqb,...
-        "filter_block_tokens": "",    # 逗号分隔币种/代币关键词 kkcoin,kk币,...
+        "filter_block_tokens": "kkcoin,jbcoin,wlcoin",    # 逗号分隔币种/代币关键词
         "wallet_whitelist": _DEFAULT_WALLET_WHITELIST,  # 钱包白名单（逗号分隔 bot username）
         # 游牧群轮询：每行 `群,账号ID,间隔秒`（账号ID 可多个用 + 连接；留空=交给 id 最小的启用账号）
         "poll_groups": "",
@@ -126,6 +130,7 @@ def _defaults() -> dict:
                             "合集机器人用户名=heji/nn28\n"
                             "电子=nn88/ng66/ngyx_bot"),
         "block_private": "0",         # 屏蔽所有私信红包（"1" 开）
+        "use_admin_blocklist": "0",   # 子账户是否使用管理员屏蔽策略（"1" 开）
     }
 
 
@@ -143,6 +148,7 @@ def setting_key(key: str, owner_id: int | None) -> str:
 def _is_owner_scoped(key: str) -> bool:
     """是否属于某个账号的私有 key（含屏蔽策略/种子标记），不应混入管理员视图。"""
     return bool(_OWNER_KEY_RE.match(key)) or key.startswith("block_private:") \
+        or key.startswith("use_admin_blocklist:") \
         or key.startswith("block_seed_done:") or key.startswith("settings_seed_done:")
 
 
@@ -223,7 +229,9 @@ async def ensure_block_seed(session, user: User) -> None:
     """子账户首次启用屏蔽策略时，把管理员当前策略复制一份作为自己的初始策略。
 
     只复制一次（用 settings marker 记录）；之后子账户怎么改都只影响自己的账号。
-    管理员账户不参与（直接使用全局策略）。"""
+    管理员账户不参与（直接使用全局策略）。
+    付费购买的子账号（source=payment）不继承管理员的群组/用户/bot 屏蔽规则，
+    但仍继承「屏蔽所有私信」开关；金额过滤由 ensure_settings_seed 单独处理。"""
     if user.is_admin:
         return
     marker = f"{_SEED_MARKER}{user.id}"
@@ -232,12 +240,15 @@ async def ensure_block_seed(session, user: User) -> None:
     own = (await session.execute(
         select(BlockRule.id).where(BlockRule.owner_id == user.id).limit(1))).first()
     if not own:
-        rows = (await session.execute(
-            select(BlockRule).where(BlockRule.owner_id.is_(None)))).scalars().all()
-        for r in rows:
-            session.add(BlockRule(owner_id=user.id, target_type=r.target_type,
-                                  target_id=r.target_id, target_name=r.target_name,
-                                  note=r.note))
+        # 付费用户不继承管理员的群组/用户/bot/频道屏蔽规则，从零开始
+        if getattr(user, "source", None) != "payment":
+            rows = (await session.execute(
+                select(BlockRule).where(BlockRule.owner_id.is_(None)))).scalars().all()
+            for r in rows:
+                session.add(BlockRule(owner_id=user.id, target_type=r.target_type,
+                                      target_id=r.target_id, target_name=r.target_name,
+                                      note=r.note))
+        # 所有子账号都继承「屏蔽所有私信」开关
         gs = await get_settings(session)
         session.add(Setting(key=block_private_key(user.id),
                             value=gs.get("block_private", "0")))
@@ -608,6 +619,12 @@ async def build_runconfig(session, account) -> RunConfig:
     # 策略/配置按 owner 分离：管理员账号走全局，子账户走自己的配置（首次自动复制管理员值）
     block_owner = await resolve_block_owner(session, getattr(account, "owner_id", None))
     s = await get_settings(session, block_owner)
+    # 管理员全局“首要通知账号”：子账户的领取通知额外汇总一份给管理员
+    global_s = s if block_owner is None else await get_settings(session, None)
+    # 子账户开启「使用管理员屏蔽策略」→ 屏蔽规则与私信开关跟随管理员全局
+    eff_block_owner = block_owner
+    if block_owner is not None and (s.get("use_admin_blocklist") or "0") == "1":
+        eff_block_owner = None
 
     # 模块独立配置：从 settings dict 解析，零额外查询
     webapp_cfg = _module_cfg_from_settings(s, "webapp")
@@ -628,7 +645,7 @@ async def build_runconfig(session, account) -> RunConfig:
 
     async def _load_block() -> tuple[set, set]:
         async with SessionLocal() as bs:
-            return await load_blocklist(bs, block_owner)
+            return await load_blocklist(bs, eff_block_owner)
 
     mods, disabled_ids, block = await asyncio.gather(
         _load_mods(), _load_disabled(), _load_block())
@@ -671,6 +688,9 @@ async def build_runconfig(session, account) -> RunConfig:
         max_attempts=max_att,
         notify_bot_token=s.get("notify_bot_token", ""),
         notify_primary_id=parse_notify_primary_id(s),
+        monitor_bot_token=config.monitor_bot_token,
+        monitor_usernames=set(config.monitor_usernames),
+        monitor_chat_id=config.monitor_chat_id,
         chrome_path=config.chrome_path,
         modules={
             "direct": mods.get("direct", True),
@@ -678,6 +698,7 @@ async def build_runconfig(session, account) -> RunConfig:
             "dm_captcha": mods.get("dm_captcha", True),
             "webapp": mods.get("webapp", True),
             "fulilai": mods.get("fulilai", True),
+            "vbipay": mods.get("vbipay", True),
         },
         capmonster_key=capmonster,
         direct_keywords=direct_kw,
@@ -687,6 +708,7 @@ async def build_runconfig(session, account) -> RunConfig:
         disabled_chat_ids=disabled_ids,
         monitor_enabled=getattr(account, "monitor_enabled", True),
         claim_enabled=getattr(account, "claim_enabled", True),
+        vbipay_accounts=frozenset(int(x) for x in (s.get("vbipay_accounts") or "").split(",") if x.strip().isdigit()),
         module_configs={
             "captcha": captcha_cfg,
             "webapp": webapp_cfg,
@@ -698,7 +720,7 @@ async def build_runconfig(session, account) -> RunConfig:
         blocked_sender_ids=blocked_senders,
         block_owner_id=block_owner,
         settings_owner_id=block_owner,
-        block_private=(s.get("block_private") or "0") == "1",
+        block_private=((global_s if eff_block_owner is None else s).get("block_private") or "0") == "1",
         **parse_filter_settings(s),
         **parse_think_settings(s),
         qa_bank=parse_qa_bank(s),

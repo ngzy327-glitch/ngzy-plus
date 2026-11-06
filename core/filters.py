@@ -19,6 +19,15 @@ _AMOUNT_RE = re.compile(r"([\d,]+(?:\.\d+)?)\s*([A-Za-z]+)?")
 # 任意币种兜底规则的 key（金额下限表里用）
 ANY_CURRENCY = "*"
 
+# 币种别名归一：红包文案常写 8.88U / 8.88RMB，配置表里是 USDT / CNY
+_CURRENCY_ALIASES = {
+    "U": "USDT",
+    "TETHER": "USDT",
+    "USDTTRC20": "USDT",
+    "RMB": "CNY",
+    "YUAN": "CNY",
+}
+
 
 def parse_amount(amount_text: str | None) -> tuple[float | None, str | None]:
     """'1,000.5 KKCOIN' → (1000.5, 'KKCOIN')；'200' → (200.0, None)；解析失败 → (None, None)。"""
@@ -32,6 +41,8 @@ def parse_amount(amount_text: str | None) -> tuple[float | None, str | None]:
     except ValueError:
         return None, None
     currency = (m.group(2) or "").upper() or None
+    if currency:
+        currency = _CURRENCY_ALIASES.get(currency, currency)
     return value, currency
 
 
@@ -121,11 +132,16 @@ def check_filters(rp, text: str, run) -> str | None:
             return f"币种 {currency} 在黑名单"
 
     # 3) 金额下限：按币种查规则，没有则用 '*' 兜底（未识别出金额 → 不拦）
+    #    只按红包「总金额」判定，不做单包平均；币种未识别时低于所有门槛才跳过。
+    #    VBiPay 测试期豁免：0.01 也领（其余关键词/币种/条件策略照常生效）。
     mins: dict = getattr(run, "filter_min_amounts", None) or {}
-    if value is not None and mins:
+    if wallet != "vbipay" and value is not None and mins:
         limit = mins.get(currency) if currency else None
         if limit is None:
             limit = mins.get(ANY_CURRENCY)
+        if limit is None:
+            nums = [float(v) for v in mins.values() if isinstance(v, (int, float))]
+            limit = min(nums) if nums else None
         if limit is not None and value < float(limit):
             unit = currency or ""
             return f"总金额 {value:g}{unit} 低于下限 {float(limit):g}"

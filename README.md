@@ -76,6 +76,50 @@ cp .env.example .env
 | dm_captcha | 私聊 bot 解算式 | start_param 共享 |
 | fulilai | hCaptcha token + HTTP | 一 token 一号 |
 
+## 部署架构（生产）
+
+双机分工（同一套代码，systemd 服务 `hongbao.service`）：
+
+| 角色 | 职责 |
+|---|---|
+| 香港节点 | 领取主力（50+ 账号）+ 营销 bot + Stars 收款监听（唯一实例） |
+| 美国节点 | 纯领取（Stars 监听与营销 bot 关闭，避免双实例冲突） |
+
+- 数据库：SQLite `hongbao.db`（含账号 session_string，**严禁入库/外发**）
+- 控制台：FastAPI 直接托管 `frontend/dist`
+
+## 关键运行时机制
+
+### 热重载（免重启）
+`backend/runner.py` 监视 `core/claimers/*.py` 的 mtime，变更约 2 秒内自动重建对应 Claimer（日志关键字 `♻️ 热重载`）。**改 `core/claimers/` 不需要重启**；改 `core/detector.py`、`core/grabber.py`、`backend/*` 必须重启。
+
+### 全局共享 Playwright driver
+`core/browser.py` 的 `_shared_pw()` 持有全局唯一 Playwright driver；各账号仍各自起 Chromium 进程（指纹/profile 隔离），但不再每号一个 driver —— 59 账号常驻内存从 ~4.9GB 降到 ~1.4GB。
+
+### 页面并发槽 PAGE_SEMAPHORE
+`BROWSER_PAGE_CONCURRENCY`（默认 5）限制全局同时打开的 Chromium 页面数。防护层（2026-11 槽位泄漏事故后加固）：
+- 获取槽位 150s 超时（超时报错，不再无声等待）
+- 临界区总超时（vbipay 120s / webapp 开页 15s），超时 cancel 强制释放
+- 热重载自愈：重载 claimer 模块时检测到满员泄漏则自动重置信号量
+
+### Telegram RPC 超时
+claimer 内所有 RPC（`get_entity` / `JoinChannel` / `RequestWebViewRequest` 等）均带 15-20s `asyncio.wait_for` —— 无超时 RPC 挂起曾导致 claimer 锁被永久持有、领取无声堵死。
+
+### VBiPay 白名单
+`settings.vbipay_accounts`（逗号分隔账号 id）控制启用 VBiPay 的账号；非白名单不启动其 VbipayClaimer。
+
+### 通知机器人防重复 /start
+`core/notifier.py` 绑定前先 `getChat` 探测已有会话，已有则跳过 `/start`。
+
+## 运维速查
+
+```bash
+systemctl restart hongbao.service     # 仅改了非热重载文件时需要
+journalctl -u hongbao.service -f      # 实时日志
+```
+
+日志关键字：`♻️ 热重载`（热更新生效）、`🧩`（VBiPay 滑块诊断）、`🧧 捕获/检测到红包`、`💰 领取成功`。
+
 ## 合规说明
 
 本项目用于管理你自己拥有的 Telegram 账号。多账号自动化请遵守 Telegram 服务条款。

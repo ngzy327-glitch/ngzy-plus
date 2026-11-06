@@ -6,6 +6,8 @@ export interface WebUser {
   id: number
   username: string
   is_admin: boolean
+  // manual = 管理员添加（可使用 VBiPay）；payment = 自助购买
+  source?: string
 }
 
 export function getToken(): string | null {

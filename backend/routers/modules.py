@@ -34,7 +34,13 @@ async def list_modules(user: User = Depends(get_current_user),
 async def toggle_module(key: str, body: ModuleUpdate,
                         user: User = Depends(get_current_user),
                         s: AsyncSession = Depends(get_session)):
-    _require_admin(user)
+    if key == "vbipay":
+        # vbipay 仅对「管理员添加的账号」（source=manual）开放；
+        # 自助购买/自动创建的账号一律未开放，前端点击会提示并自动弹回。
+        if not (user.is_admin or (user.source or "") == "manual"):
+            raise HTTPException(403, "暂时未开放")
+    else:
+        _require_admin(user)
     m = await update_module(s, key, body.enabled)
     if not m:
         raise HTTPException(404, "模块不存在")
@@ -48,6 +54,8 @@ async def batch_toggle_modules(body: ModuleBatchToggle,
                                user: User = Depends(get_current_user),
                                s: AsyncSession = Depends(get_session)):
     """一键全开/全关所有红包模块（保存后热推送到运行中 grabber）。"""
+    if not user.is_admin:
+        raise HTTPException(403, "仅管理员可批量操作")
     _require_admin(user)
     mods = await get_modules(s)
     for m in mods:

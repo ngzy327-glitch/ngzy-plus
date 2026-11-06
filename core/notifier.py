@@ -17,6 +17,19 @@ from .config import config
 log = logging.getLogger("core.notify")
 
 
+def message_link(chat_id: int, msg_id: int) -> str | None:
+    """生成 Telegram 消息直达链接。
+
+    超级群/频道（-100 开头）用 https://t.me/c/<id>/<msg>；
+    普通群/私聊用 tg://openmessage 深链（客户端内可直接跳转）。"""
+    if not chat_id or not msg_id:
+        return None
+    cid = str(chat_id)
+    if cid.startswith("-100"):
+        return f"https://t.me/c/{cid[4:]}/{msg_id}"
+    return f"tg://openmessage?chat_id={chat_id}&message_id={msg_id}"
+
+
 class Notifier:
     def __init__(self, token: str = ""):
         self.token = token or config.notify_bot_token
@@ -38,8 +51,19 @@ class Notifier:
             if me is None:
                 me = await user_client.get_me()
             self.user_id = me.id
-            # 账号给 bot 发 /start，建立私聊会话，使 bot 能主动推送
-            await user_client.send_message(self.bot_username, "/start")
+            # 只在「还没和 bot 建立私聊」时发一次 /start。
+            # 先问 bot 侧是否已有该账号的会话（getChat 成功=已 start 过），
+            # 避免每次重新部署都把 54 个账号集体再刷一遍 /start。
+            need_start = True
+            try:
+                r = await self._http.get(f"{self.api}/getChat",
+                                         params={"chat_id": self.user_id})
+                need_start = not r.json().get("ok")
+            except Exception:
+                need_start = True
+            if need_start:
+                await user_client.send_message(self.bot_username, "/start")
+                log.info(f"🤖 首次绑定通知机器人 @{self.bot_username}（已发 /start）")
             log.debug(f"🤖 通知机器人 @{self.bot_username} 已绑定账号 {me.first_name}({me.id})")
             return True
         except Exception as e:
@@ -55,22 +79,23 @@ class Notifier:
             raise RuntimeError(data.get("description", "getMe 失败"))
         return data["result"]
 
-    async def send(self, text: str, user_id: int | None = None) -> bool:
-        """私聊推送通知给指定账号（默认绑定的本人）。"""
+    async def send(self, text: str, user_id: int | None = None,
+                   buttons: list[dict] | None = None) -> bool:
+        """私聊推送通知给指定账号（默认绑定的本人）。buttons: [{"text","url"}, ...]"""
         if not self.enabled or not self._http:
             return False
         uid = user_id or self.user_id
         if not uid:
             return False
+        payload: dict = {
+            "chat_id": uid,
+            "text": text,
+            "link_preview_options": {"is_disabled": True},
+        }
+        if buttons:
+            payload["reply_markup"] = {"inline_keyboard": [[btn] for btn in buttons]}
         try:
-            r = await self._http.post(
-                f"{self.api}/sendMessage",
-                json={
-                    "chat_id": uid,
-                    "text": text,
-                    "link_preview_options": {"is_disabled": True},
-                },
-            )
+            r = await self._http.post(f"{self.api}/sendMessage", json=payload)
             if not r.json().get("ok"):
                 # 设置了首要通知账号时，推送失败要能看见（通常是对方还没给 bot 发过 /start）
                 if user_id:

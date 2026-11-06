@@ -9,7 +9,7 @@
 /* html:root 提升优先级：压过 unplugin 按需注入的 EP 基础变量（加载顺序在本文件之后） */
 html:root {
   /* —— 色板 —— */
-  --memphis-red: #e11d2e;
+  --memphis-orange: #2563eb;
   --memphis-yellow: #fef08a;
   --memphis-mint: #a7f3d0;
   --memphis-pink: #ffc1cc;
@@ -24,13 +24,13 @@ html:root {
   --app-radius: 8px;
 
   /* —— Element Plus 变量覆盖（亮色） —— */
-  --el-color-primary: #e11d2e;
-  --el-color-primary-light-3: #ea616d;
-  --el-color-primary-light-5: #f08e96;
-  --el-color-primary-light-7: #f6bbc0;
-  --el-color-primary-light-8: #f9d1d5;
-  --el-color-primary-light-9: #fce8ea;
-  --el-color-primary-dark-2: #b41725;
+  --el-color-primary: #2563eb;
+  --el-color-primary-light-3: #5b8def;
+  --el-color-primary-light-5: #8fb1f4;
+  --el-color-primary-light-7: #bfd3f9;
+  --el-color-primary-light-8: #dbe6fc;
+  --el-color-primary-light-9: #eff6ff;
+  --el-color-primary-dark-2: #1d4ed8;
 
   --el-color-success: #16a34a;
   --el-color-success-light-3: #5cbf80;

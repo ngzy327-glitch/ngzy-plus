@@ -1,0 +1,439 @@
+/* ========== 玻璃拟态设计系统 ========== */
+/* 主色：青色系 #06b6d4 */
+/* 布局：全屏卡片流 */
+
+:root {
+  /* 核心色板 */
+  --glass-primary: #06b6d4;
+  --glass-primary-light: #22d3ee;
+  --glass-primary-dark: #0891b2;
+  --glass-primary-gradient: linear-gradient(135deg, #06b6d4 0%, #3b82f6 100%);
+  
+  /* 深色模式 */
+  --glass-bg-dark: #0a0a0f;
+  --glass-bg-dark-secondary: #111118;
+  --glass-card-dark: rgba(255, 255, 255, 0.03);
+  --glass-card-dark-hover: rgba(255, 255, 255, 0.06);
+  --glass-border-dark: rgba(255, 255, 255, 0.08);
+  --glass-text-dark: #e2e8f0;
+  --glass-text-dark-secondary: #94a3b8;
+  
+  /* 浅色模式 */
+  --glass-bg-light: #f0f4f8;
+  --glass-bg-light-secondary: #ffffff;
+  --glass-card-light: rgba(255, 255, 255, 0.7);
+  --glass-card-light-hover: rgba(255, 255, 255, 0.9);
+  --glass-border-light: rgba(0, 0, 0, 0.06);
+  --glass-text-light: #1e293b;
+  --glass-text-light-secondary: #64748b;
+  
+  /* 默认深色模式 */
+  --glass-bg: var(--glass-bg-dark);
+  --glass-bg-secondary: var(--glass-bg-dark-secondary);
+  --glass-card: var(--glass-card-dark);
+  --glass-card-hover: var(--glass-card-dark-hover);
+  --glass-border: var(--glass-border-dark);
+  --glass-text: var(--glass-text-dark);
+  --glass-text-secondary: var(--glass-text-dark-secondary);
+  
+  /* 玻璃效果参数 */
+  --glass-blur: 20px;
+  --glass-radius: 16px;
+  --glass-radius-sm: 12px;
+  --glass-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
+  --glass-shadow-hover: 0 12px 48px rgba(6, 182, 212, 0.15);
+  
+  /* Element Plus 覆盖 */
+  --el-color-primary: #06b6d4;
+  --el-color-primary-light-3: #22d3ee;
+  --el-color-primary-light-5: #67e8f9;
+  --el-color-primary-light-7: #a5f3fc;
+  --el-color-primary-light-8: #cffafe;
+  --el-color-primary-light-9: #ecfeff;
+  --el-color-primary-dark-2: #0891b2;
+  
+  --el-bg-color: var(--glass-card);
+  --el-bg-color-overlay: var(--glass-bg-secondary);
+  --el-text-color-primary: var(--glass-text);
+  --el-text-color-regular: var(--glass-text-secondary);
+  --el-border-color: var(--glass-border);
+  --el-border-color-light: var(--glass-border);
+  --el-border-color-lighter: var(--glass-border);
+  --el-fill-color-blank: transparent;
+  
+  /* 成功/警告/错误/信息 */
+  --el-color-success: #10b981;
+  --el-color-warning: #f59e0b;
+  --el-color-danger: #ef4444;
+  --el-color-error: #ef4444;
+  --el-color-info: #06b6d4;
+}
+
+/* 浅色模式切换 */
+@media (prefers-color-scheme: light) {
+  :root {
+    --glass-bg: var(--glass-bg-light);
+    --glass-bg-secondary: var(--glass-bg-light-secondary);
+    --glass-card: var(--glass-card-light);
+    --glass-card-hover: var(--glass-card-light-hover);
+    --glass-border: var(--glass-border-light);
+    --glass-text: var(--glass-text-light);
+    --glass-text-secondary: var(--glass-text-light-secondary);
+    --glass-shadow: 0 8px 32px rgba(0, 0, 0, 0.08);
+    --glass-shadow-hover: 0 12px 48px rgba(6, 182, 212, 0.2);
+  }
+}
+
+/* 基础重置 */
+* {
+  box-sizing: border-box;
+}
+
+html {
+  font-family: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--glass-bg);
+  color: var(--glass-text);
+  min-height: 100vh;
+  transition: background 0.3s ease;
+}
+
+/* 玻璃卡片基础类 */
+.glass-card {
+  background: var(--glass-card);
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  border: 1px solid var(--glass-border);
+  border-radius: var(--glass-radius);
+  box-shadow: var(--glass-shadow);
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.glass-card:hover {
+  background: var(--glass-card-hover);
+  box-shadow: var(--glass-shadow-hover);
+  transform: translateY(-2px);
+}
+
+.glass-card--static:hover {
+  transform: none;
+}
+
+/* 玻璃导航栏 */
+.glass-navbar {
+  background: var(--glass-card);
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  border-bottom: 1px solid var(--glass-border);
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.1);
+}
+
+/* 玻璃按钮 */
+.glass-btn {
+  background: var(--glass-card);
+  backdrop-filter: blur(var(--glass-blur));
+  border: 1px solid var(--glass-border);
+  border-radius: var(--glass-radius-sm);
+  color: var(--glass-text);
+  padding: 10px 20px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.glass-btn:hover {
+  background: var(--glass-card-hover);
+  border-color: var(--glass-primary);
+  color: var(--glass-primary);
+}
+
+.glass-btn--primary {
+  background: var(--glass-primary-gradient);
+  border: none;
+  color: #fff;
+}
+
+.glass-btn--primary:hover {
+  opacity: 0.9;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 20px rgba(6, 182, 212, 0.4);
+}
+
+/* 玻璃输入框 */
+.glass-input {
+  background: var(--glass-card);
+  backdrop-filter: blur(var(--glass-blur));
+  border: 1px solid var(--glass-border);
+  border-radius: var(--glass-radius-sm);
+  color: var(--glass-text);
+  padding: 12px 16px;
+  transition: all 0.2s ease;
+}
+
+.glass-input:focus {
+  outline: none;
+  border-color: var(--glass-primary);
+  box-shadow: 0 0 0 3px rgba(6, 182, 212, 0.15);
+}
+
+.glass-input::placeholder {
+  color: var(--glass-text-secondary);
+}
+
+/* 渐变文字 */
+.gradient-text {
+  background: var(--glass-primary-gradient);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+/* 发光效果 */
+.glow {
+  box-shadow: 0 0 20px rgba(6, 182, 212, 0.3);
+}
+
+.glow-text {
+  text-shadow: 0 0 20px rgba(6, 182, 212, 0.5);
+}
+
+/* 动画 */
+@keyframes float {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-10px); }
+}
+
+@keyframes pulse-glow {
+  0%, 100% { box-shadow: 0 0 20px rgba(6, 182, 212, 0.3); }
+  50% { box-shadow: 0 0 40px rgba(6, 182, 212, 0.6); }
+}
+
+@keyframes shimmer {
+  0% { background-position: -200% center; }
+  100% { background-position: 200% center; }
+}
+
+.animate-float {
+  animation: float 3s ease-in-out infinite;
+}
+
+.animate-pulse-glow {
+  animation: pulse-glow 2s ease-in-out infinite;
+}
+
+/* 滚动条美化 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--glass-border);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--glass-primary);
+}
+
+/* Element Plus 深度定制 */
+.el-button {
+  border-radius: var(--glass-radius-sm);
+  font-weight: 600;
+  transition: all 0.2s ease;
+}
+
+.el-button--primary {
+  background: var(--glass-primary-gradient);
+  border: none;
+}
+
+.el-button--primary:hover {
+  opacity: 0.9;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 20px rgba(6, 182, 212, 0.4);
+}
+
+.el-card {
+  background: var(--glass-card);
+  backdrop-filter: blur(var(--glass-blur));
+  border: 1px solid var(--glass-border);
+  border-radius: var(--glass-radius);
+  box-shadow: var(--glass-shadow);
+}
+
+.el-card__header {
+  border-bottom: 1px solid var(--glass-border);
+  padding: 16px 20px;
+}
+
+.el-table {
+  background: transparent;
+  --el-table-border-color: var(--glass-border);
+  --el-table-header-bg-color: transparent;
+  --el-table-tr-bg-color: transparent;
+  --el-table-row-hover-bg-color: var(--glass-card-hover);
+}
+
+.el-table th.el-table__cell {
+  background: transparent;
+  border-bottom: 1px solid var(--glass-border);
+  color: var(--glass-text-secondary);
+  font-weight: 600;
+}
+
+.el-table td.el-table__cell {
+  border-bottom: 1px solid var(--glass-border);
+}
+
+.el-dialog {
+  background: var(--glass-bg-secondary);
+  backdrop-filter: blur(var(--glass-blur));
+  border: 1px solid var(--glass-border);
+  border-radius: var(--glass-radius);
+  box-shadow: var(--glass-shadow);
+}
+
+.el-dialog__header {
+  border-bottom: 1px solid var(--glass-border);
+  margin-right: 0;
+  padding: 16px 20px;
+}
+
+.el-dialog__title {
+  color: var(--glass-text);
+  font-weight: 700;
+}
+
+.el-form-item__label {
+  color: var(--glass-text-secondary);
+  font-weight: 600;
+}
+
+.el-input__wrapper {
+  background: var(--glass-card);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--glass-radius-sm);
+  box-shadow: none;
+}
+
+.el-input__wrapper:hover {
+  border-color: var(--glass-primary);
+}
+
+.el-input__wrapper.is-focus {
+  border-color: var(--glass-primary);
+  box-shadow: 0 0 0 3px rgba(6, 182, 212, 0.15);
+}
+
+.el-select__wrapper {
+  background: var(--glass-card);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--glass-radius-sm);
+  box-shadow: none;
+}
+
+.el-select__wrapper:hover {
+  border-color: var(--glass-primary);
+}
+
+.el-select__wrapper.is-focused {
+  border-color: var(--glass-primary);
+  box-shadow: 0 0 0 3px rgba(6, 182, 212, 0.15);
+}
+
+.el-tag {
+  border-radius: 6px;
+  font-weight: 600;
+}
+
+.el-tag--primary {
+  background: rgba(6, 182, 212, 0.15);
+  border-color: rgba(6, 182, 212, 0.3);
+  color: var(--glass-primary);
+}
+
+.el-menu {
+  background: transparent;
+  border-right: none;
+}
+
+.el-menu-item {
+  color: var(--glass-text-secondary);
+  border-radius: var(--glass-radius-sm);
+  margin: 4px 8px;
+  transition: all 0.2s ease;
+}
+
+.el-menu-item:hover {
+  background: var(--glass-card-hover);
+  color: var(--glass-text);
+}
+
+.el-menu-item.is-active {
+  background: var(--glass-primary-gradient);
+  color: #fff;
+  box-shadow: 0 4px 15px rgba(6, 182, 212, 0.3);
+}
+
+/* 数字字体 */
+.tnum {
+  font-family: "SF Mono", "Fira Code", "JetBrains Mono", monospace;
+  font-weight: 700;
+}
+
+/* 响应式 */
+@media (max-width: 768px) {
+  :root {
+    --glass-radius: 12px;
+    --glass-radius-sm: 8px;
+  }
+  
+  .glass-card {
+    border-radius: var(--glass-radius);
+  }
+}
+
+/* 工具类 */
+.flex-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.text-gradient {
+  background: var(--glass-primary-gradient);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.border-glow {
+  border: 1px solid rgba(6, 182, 212, 0.3);
+  box-shadow: 0 0 20px rgba(6, 182, 212, 0.1);
+}
+
+/* 页面过渡 */
+.page-enter-active,
+.page-leave-active {
+  transition: all 0.3s ease;
+}
+
+.page-enter-from {
+  opacity: 0;
+  transform: translateY(20px);
+}
+
+.page-leave-to {
+  opacity: 0;
+  transform: translateY(-20px);
+}

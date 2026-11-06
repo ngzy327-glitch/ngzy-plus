@@ -17,6 +17,7 @@ classify(msg) 返回 RedPacket，含三层信息：
 状态机：detect_state 优先于领取分类。exhausted→None；locked→kind='locked'；
 claimable→走领取分类。编辑事件（解锁/倒计时）会重复触发，靠 grabber 去重。
 """
+import base64
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -41,6 +42,7 @@ KIND_LABELS: dict[str, str] = {
     "dm_captcha": "私信验证",
     "webapp": "网页验证",
     "fulilai": "福利来红包",
+    "vbipay": "VBiPay红包",
     "locked": "未解锁红包",
 }
 
@@ -67,6 +69,7 @@ WALLET_USERNAMES: dict[str, str] = {
     "dlqb": "dlqb",
     "fllqb": "fllqb",
     "tcqb": "tcqb",       # 汤臣钱包
+    "vbipaybot": "vbipay",  # VBiPay（@vbqb 群发的 rpl_ 跳转链接红包）
 }
 
 # callback data 前缀 → 钱包（bot_id 识别失败时的回退；kkpay/dlqb 前缀相同，靠 bot_id 区分）
@@ -86,7 +89,7 @@ CLAIM_DATA_PREFIXES: tuple[str, ...] = ("grab_",)
 WALLET_LABELS: dict[str, str] = {
     "okpay": "OKPay钱包", "kkpay": "KKPay钱包", "wlqb": "未来钱包",
     "dlqb": "达利钱包", "fllqb": "福利来钱包", "tcqb": "汤臣钱包",
-    "kpay": "KPay钱包",
+    "kpay": "KPay钱包", "vbipay": "VBiPay钱包",
     "unknown": "未知钱包",
 }
 
@@ -496,6 +499,85 @@ def extract_start(msg, keywords: list[str] | None = None) -> tuple[str, str] | N
     return None
 
 
+# VBiPay 红包链接：t.me/VbiPayBot?start=rp_RP...（@vbqb 群发，跳转私聊网页领取）
+# 两个按钮：「立即抢红包」start=rp_XXX（领取）、「领取详情」start=rpl_XXX（详情页），
+# 优先取 rp_ 领取链接。
+_VBIPAY_LINK_RE = re.compile(
+    r"t\.me/VbiPayBot\?start=(rpl?_[A-Za-z0-9]+)", re.IGNORECASE)
+
+# 新版小程序卡片：t.me/<bot>(/<app>)?startapp=<base64>
+# 按钮 URL 是 t.me/VbiPayBot/vpay?startapp=...；从按钮「复制链接」贴成纯文本时，
+# 也可能是不带 /vpay 的 t.me/VbiPayBot?startapp=... 或 tg://resolve?domain=...&startapp=...
+# payload 解码后为 /activity/tg-red-packet/(claim|detail)?no=RP...
+_TME_STARTAPP_RE = re.compile(
+    r"t\.me/([A-Za-z0-9_]+)(?:/[A-Za-z0-9_]+)?\?startapp=([A-Za-z0-9_\-]+)",
+    re.IGNORECASE)
+_TG_STARTAPP_RE = re.compile(
+    r"tg://resolve\?[^\s]*startapp=([A-Za-z0-9_\-]+)", re.IGNORECASE)
+
+
+def _vb_startapp_to_param(payload: str) -> str | None:
+    """startapp base64 解码 → 提取红包单号 → 转成旧版 rp_/rpl_ 领取参数（下游不变）。
+
+    只认解码出 VBiPay 红包页（tg-red-packet）的 payload，不会误伤其它 bot 的 startapp；
+    detail 页 → rpl_（详情），claim 页 → rp_（领取）。"""
+    try:
+        pad = payload + "=" * (-len(payload) % 4)
+        path = base64.urlsafe_b64decode(pad).decode("utf-8", "replace")
+    except Exception:
+        return None
+    if "tg-red-packet" not in path:
+        return None
+    m = re.search(r"[?&]no=([A-Za-z0-9]+)", path)
+    if not m:
+        return None
+    prefix = "rpl_" if "/detail" in path else "rp_"
+    return prefix + m.group(1)
+
+
+def _vb_collect(text: str, found: list) -> None:
+    """收集 VBiPay 红包参数：旧版 ?start=、新版 startapp
+    （按钮 URL / 从按钮复制出来的纯文本链接 / tg:// 形式全部覆盖）。"""
+    for p in _VBIPAY_LINK_RE.findall(text):
+        found.append(("VbiPayBot", p))
+    for _bot, pl in _TME_STARTAPP_RE.findall(text):
+        sp = _vb_startapp_to_param(pl)
+        if sp:
+            found.append(("VbiPayBot", sp))
+    for pl in _TG_STARTAPP_RE.findall(text):
+        sp = _vb_startapp_to_param(pl)
+        if sp:
+            found.append(("VbiPayBot", sp))
+
+
+def find_vbipay(msg) -> tuple[str, str] | None:
+    """识别 VBiPay 红包消息 → (bot_username, start_param)。
+
+    @vbqb 发的红包带 t.me/VbiPayBot?start=rp_/rpl_ 跳转链接（按钮或纯文本），
+    不看按钮关键词，按链接特征直接识别（host+start 前缀足够特异，无误伤）。
+    所有来源的匹配汇总后优先返回 rp_ 领取参数。"""
+    found: list[tuple[str, str]] = []
+    # 1) URL 按钮
+    for row in _rows(msg):
+        for btn in row.buttons:
+            url = btn_url(btn)
+            if url:
+                _vb_collect(url, found)
+    # 2) 文本内嵌链接实体（MessageEntityTextUrl）
+    for e in getattr(msg, "entities", None) or []:
+        url = getattr(e, "url", None)
+        if url:
+            _vb_collect(url, found)
+    # 3) 纯文本 URL
+    _vb_collect(_raw(msg), found)
+    if not found:
+        return None
+    for f in found:
+        if not f[1].lower().startswith("rpl_"):
+            return f
+    return found[0]
+
+
 def _label_is_lock(text: str) -> bool:
     """按钮文字是否锁/解锁类。
 
@@ -602,6 +684,55 @@ def detect_bot_username(msg) -> str | None:
     return None
 
 
+def claim_link(msg, rp=None, keywords: list[str] | None = None) -> str | None:
+    """提取红包领取入口的直连链接（可复制，直接点开领取）。
+
+    仅返回真正带 URL 的入口：
+    - webapp 红包：WebView / start 参数拼出的 t.me 链接
+    - 福利来：startapp 链接
+    - 普通按钮红包（callback）没有 URL，返回 None
+    """
+    if rp is not None:
+        wv = getattr(rp, "webview_url", None)
+        if wv:
+            return wv
+        bot = getattr(rp, "webapp_bot", None)
+        start = getattr(rp, "start_param", None)
+        if bot and start:
+            return f"https://t.me/{bot}?start={start}"
+        startapp = getattr(rp, "fulilai_startapp", None)
+        if startapp:
+            if bot:
+                return f"https://t.me/{bot}?startapp={startapp}"
+            if msg is not None:
+                for row in _rows(msg):
+                    for btn in row.buttons:
+                        url = btn_url(btn)
+                        if url and f"startapp={startapp}" in url:
+                            return url
+    if msg is None:
+        return None
+
+    kws = keywords or ["领取"]
+    wv = find_webview_button(msg, kws)
+    if wv:
+        return wv
+    info = extract_start(msg, kws)
+    if info:
+        bot, start = info
+        return f"https://t.me/{bot}?start={start}"
+    # 兜底：按钮链接里带 startapp 且文案含领取关键词（部分网页红包）
+    for row in _rows(msg):
+        for btn in row.buttons:
+            url = btn_url(btn)
+            if not url or "startapp=" not in url:
+                continue
+            label = clean(btn_text(btn))
+            if any(k in label for k in kws):
+                return url
+    return None
+
+
 def _has_quiz_buttons(msg) -> bool:
     """是否有多个非领取 callback 按钮（验证码选项）。"""
     count = 0
@@ -614,6 +745,24 @@ def _has_quiz_buttons(msg) -> bool:
     return count >= 2
 
 
+# 设置类 callback data 关键词：红包卡片上的币种/参数设置按钮，不是验证码选项。
+# 典型：rpg 卡片带 USDT/CNY/JIBA 按钮，data=game--setBetCurrency--usdt，
+# 按钮文字是短字母 → 会被误当验证码答案，点下去只返回「✅ 更改成功」。
+_SETTING_CB_KW = ("setbetcurrency", "setcurrency", "betcurrency", "setbet",
+                  "setamount", "setmoney", "setparam", "setconfig", "settings")
+
+
+def _is_setting_callback(data) -> bool:
+    """callback data 是否为设置类动作（切换币种/改参数），而非领取/答题选项。"""
+    if not data:
+        return False
+    try:
+        s = data.decode("utf-8", "ignore").lower()
+    except Exception:
+        s = str(data).lower()
+    return any(k in s for k in _SETTING_CB_KW)
+
+
 def _collect_quiz_buttons(msg) -> list[tuple[str, bytes]]:
     buttons: list[tuple[str, bytes]] = []
     for row in _rows(msg):
@@ -621,8 +770,12 @@ def _collect_quiz_buttons(msg) -> list[tuple[str, bytes]]:
             if btn_type(btn) != "callback":
                 continue
             label = clean(btn_text(btn)).strip()
-            if label and "领取" not in label:
-                buttons.append((label, cb_data(btn)))
+            if not label or "领取" in label:
+                continue
+            # 设置类回调（币种切换等）不是验证码选项：点下去只会「✅ 更改成功」
+            if _is_setting_callback(cb_data(btn)):
+                continue
+            buttons.append((label, cb_data(btn)))
     return buttons
 
 
@@ -718,6 +871,8 @@ def _has_quiz_button_set(msg) -> bool:
     for row in _rows(msg):
         for btn in row.buttons:
             if btn_type(btn) != "callback":
+                continue
+            if _is_setting_callback(cb_data(btn)):
                 continue
             label = clean(btn_text(btn)).strip()
             if not label or "领取" in label:
@@ -905,7 +1060,9 @@ def classify(msg, direct_keywords: list[str] | None = None,
       按钮文字特殊时看 🔍 未识别日志里的 buttons= 再补充关键词。
     领取分类优先级：direct > captcha > fulilai > webapp(vweb--) > dm_captcha(其余 URL)。"""
     text = decoded_text or getattr(msg, "text", None) or getattr(msg, "raw_text", None) or ""
-    if not getattr(msg, "reply_markup", None):
+    # 纯文本链接没有 reply_markup：把 VBiPay 红包按钮的 link 复制出来发到群里时
+    # 就是这种形态，同样要领取 —— 先用链接识别兜底，不能被「无按钮」门控吃掉
+    if not getattr(msg, "reply_markup", None) and not find_vbipay(msg):
         return None
 
     # 最高规格：陷阱词（测挂/真人勿抢）直接跳过，凌驾所有规则，不领取/不通知/不广播
@@ -921,7 +1078,7 @@ def classify(msg, direct_keywords: list[str] | None = None,
     # 验证码选项特征（≥3 个短字母数字按钮）也放行进识别——识别失败只会打
     # 🔍 日志、不会点击，无广告误点风险；纯验证码文案（正文无红包关键词）靠它进流程。
     if not (is_red_packet(text) or has_direct_keyword_button(msg, direct_keywords)
-            or _has_quiz_button_set(msg)):
+            or _has_quiz_button_set(msg) or find_vbipay(msg)):
         return None
 
     # 识别维度：钱包 / 状态 / 条件 / 元数据（与具体领取方式无关，全 kind 共用）
@@ -985,7 +1142,18 @@ def classify(msg, direct_keywords: list[str] | None = None,
     fll = find_fulilai(msg)
     if fll:
         startapp, packet_id = fll
-        return _wrap(RedPacket("fulilai", fulilai_hash=packet_id, fulilai_startapp=startapp))
+        return _wrap(RedPacket("fulilai", fulilai_hash=packet_id,
+                               fulilai_startapp=startapp,
+                               webapp_bot=detect_bot_username(msg)))
+
+    # 3.5) VBiPay 红包：t.me/VbiPayBot?start=rpl_ 跳转链接（按钮/文本链接均可），
+    #    跳转私聊后 WebView 网页点「领取」，无验证码。放在通用 URL 按钮之前拦截。
+    vb = find_vbipay(msg)
+    if vb:
+        bot, start = vb
+        rp = _wrap(RedPacket("vbipay", start_param=start, webapp_bot=bot))
+        rp.wallet = "vbipay"  # 纯文本链接时 detect_wallet 识别不到，这里固定钱包标识
+        return rp
 
     # 4) WebView（小程序）按钮直连：文字含直接关键词 + 已知钱包才触发，
     #    不经过 /start 省一步往返；广告小程序（未知钱包）一律不开

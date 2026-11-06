@@ -32,7 +32,7 @@ export const router = createRouter({
         {
           path: "modules",
           name: "modules",
-          meta: { title: "红包模块", admin: true },
+          meta: { title: "红包模块", admin: false },
           component: () => import("@/views/ModulesView.vue"),
         },
         {

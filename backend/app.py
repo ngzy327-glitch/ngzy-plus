@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -24,6 +25,7 @@ from .routers import (accounts, blocklist, emoji, groups, join, modules, overvie
                       reclaim, records, settings, webapp_logs, thinkpacket)
 from .runner import runner
 from .settings_store import seed_defaults
+from .subscription import expire_scan, recover_paid_orders, router as sub_router, seed_default_products
 
 logging.basicConfig(
     level=logging.INFO,
@@ -62,6 +64,8 @@ async def _autostart():
                 Account.session_string.isnot(None)))).scalars().all()
     if not rows:
         return
+    # 预登记整批账号：全部就绪后只推一条汇总，避免逐个弹「账号已启动」
+    runner.begin_boot(rows)
     started = 0
     for acc in rows:
         try:
@@ -69,6 +73,7 @@ async def _autostart():
             started += 1
         except Exception as e:
             log.error(f"自动启动账号 {acc.id} 失败: {e}")
+            runner.note_boot_failed(acc.id, str(e))
     log.info(f"🔁 自动恢复 {started} 个账号监听")
 
 
@@ -78,24 +83,97 @@ async def lifespan(app: FastAPI):
     async with SessionLocal() as s:
         await seed_defaults(s)
         await seed_admin_user(s)
+        await seed_default_products(s)
     log.info("✅ 后端就绪（DB 已建表/播种）")
     # 账号自动恢复放到后台执行，不阻塞 uvicorn 端口监听。
-    # 否则 30+ 账号逐个启动（每个间隔 3s）期间端口不监听，nginx 返回 502。
     autostart_task = None
     if config.autostart_accounts:
         autostart_task = asyncio.create_task(_autostart(), name="autostart-accounts")
     else:
         log.info("AUTOSTART_ACCOUNTS=false，跳过自动恢复账号监听")
+
+    # 到期子账号销毁扫描（每分钟一次）
+    async def _expire_loop():
+        while True:
+            try:
+                n = await expire_scan()
+                if n:
+                    log.info(f"⏰ 到期销毁扫描：销毁 {n} 个子账号")
+                r = await recover_paid_orders()
+                if r:
+                    log.info(f"🔄 订单恢复：成功发货 {r} 个卡住的订单")
+            except Exception as e:
+                log.exception(f"到期扫描异常: {e}")
+            await asyncio.sleep(60)
+    expire_task = asyncio.create_task(_expire_loop(), name="expire-sub-accounts")
+
+    # 每日 00:00（北京时间 UTC+8）发送经营报表给管理员
+    async def _daily_report_loop():
+        from .marketing_bot import send_admin_message
+        from .subscription import daily_report
+        from datetime import timezone as tz
+        bj = timezone(timedelta(hours=8))
+        while True:
+            try:
+                now = datetime.now(bj)
+                next_run = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+                wait_s = (next_run - now).total_seconds()
+                await asyncio.sleep(wait_s)
+                msg = await daily_report()
+                ok = await send_admin_message(msg)
+                log.info(f"📊 每日报表已发送: {'成功' if ok else '失败'}")
+            except Exception as e:
+                log.exception(f"每日报表异常: {e}")
+                await asyncio.sleep(60)
+    report_task = asyncio.create_task(_daily_report_loop(), name="daily-report")
+
+    # 营销 bot（独立 token 时启动）
+    marketing_task = None
+    if config.marketing_bot_token and config.aux_bots_enabled:
+        from .marketing_bot import run as run_marketing_bot
+        marketing_task = asyncio.create_task(run_marketing_bot(), name="marketing-bot")
+        log.info("🤖 营销 bot 已启动")
+
+    # Stars 到账监听（后台启动，等待 runner 中收款号 client 就绪后复用）
+    # 只在辅助 bot 开启的那台跑，避免同一收款 session 双 IP 使用
+    if config.stars_listener_enabled:
+        try:
+            from .stars_listener import start_stars_listener
+            asyncio.create_task(start_stars_listener(), name="stars-listener")
+        except Exception as e:
+            log.warning("Stars 监听启动失败: %s", e)
+
+    # 推特监控（轮询 RSSHub，新推文推送到监控频道）
+    twitter_task = None
+    try:
+        from .twitter_watch import start_twitter_watch
+        twitter_task = asyncio.create_task(start_twitter_watch(), name="twitter-watch")
+    except Exception as e:
+        log.warning("推特监控启动失败: %s", e)
+
+    # 领取模块热重载：改 core/claimers/*.py 后自动生效，不重启进程
+    # （监控机器人/通知机器人/Telethon 连接全部保持，不再因更新而断线）
+    from .runner import _watch_claimer_sources
+    hot_task = asyncio.create_task(_watch_claimer_sources(), name="claimer-hot-reload")
+
     try:
         yield
     finally:
-        if autostart_task and not autostart_task.done():
-            autostart_task.cancel()
-            try:
-                await autostart_task
-            except asyncio.CancelledError:
-                pass
+        try:
+            from .stars_listener import stop_stars_listener
+            await stop_stars_listener()
+        except Exception:
+            pass
+        for t in (autostart_task, expire_task, marketing_task, twitter_task, hot_task):
+            if t and not t.done():
+                t.cancel()
+                try:
+                    await t
+                except asyncio.CancelledError:
+                    pass
         await runner.stop_all()
+        from core.browser import shutdown_playwright
+        await shutdown_playwright()
         from core.cache import close as close_redis
         await close_redis()
 
@@ -129,6 +207,7 @@ app.include_router(blocklist.router)
 app.include_router(overview.router)
 app.include_router(thinkpacket.router)
 app.include_router(emoji.router)
+app.include_router(sub_router)
 
 
 _ERR_MAP = {
@@ -165,6 +244,9 @@ class _UserCreate(BaseModel):
     username: str
     password: str
     is_admin: bool = False
+    tier: str | None = None
+    max_accounts: int | None = None  # None 时按 tier 默认；显式 -1/0 表示不限制
+    days: int | None = None          # None/0 表示永久；正数=开通后有效期天数
 
 
 @app.post("/api/auth/login")
@@ -177,14 +259,19 @@ async def auth_login(body: _LoginIn, request: Request, s=Depends(get_session)):
     if not user or not verify_password(body.password, user.password_hash):
         await record_login_failure(key)
         raise HTTPException(401, "用户名或密码错误")
+    # 子账号到期校验（管理员/永久账号放行）
+    from .subscription import check_user_active
+    check_user_active(user)
     await clear_login_failures(key)
     token = make_token(user.id)
-    return {"token": token, "user": {"id": user.id, "username": user.username, "is_admin": user.is_admin}}
+    return {"token": token, "user": {"id": user.id, "username": user.username,
+                                     "is_admin": user.is_admin, "source": user.source or ""}}
 
 
 @app.get("/api/auth/me")
 async def auth_me(user: User = Depends(get_current_user)):
-    return {"id": user.id, "username": user.username, "is_admin": user.is_admin}
+    return {"id": user.id, "username": user.username, "is_admin": user.is_admin,
+            "source": user.source or ""}
 
 
 @app.post("/api/auth/users")
@@ -198,11 +285,29 @@ async def create_user(body: _UserCreate, user: User = Depends(get_current_user),
     exists = (await s.execute(_sel(User).where(User.username == body.username))).scalar_one_or_none()
     if exists:
         raise HTTPException(400, "用户名已存在")
+    from datetime import datetime, timedelta
+    # 管理员手动创建的子账号：默认无账号数限制、永久；tier 仅用于标识（pro/std）
+    # Bot 购买的子账号（source=payment）由 subscription.find_or_create_sub_user 接管限额：
+    #   tier=pro → 5 号；tier=std → 3 号
+    tier = (body.tier or "pro") if not body.is_admin else None
+    if body.max_accounts is None:
+        max_acc = None  # admin 手动创建默认无限
+    elif body.max_accounts <= 0:
+        max_acc = None
+    else:
+        max_acc = body.max_accounts
+    expires_at = None
+    if body.days and body.days > 0:
+        expires_at = datetime.utcnow() + timedelta(days=body.days)
     u = User(username=body.username, password_hash=hash_password(body.password),
-             is_admin=body.is_admin)
+             is_admin=body.is_admin, tier=tier, max_accounts=max_acc,
+             expires_at=expires_at, source="manual")
     s.add(u)
     await s.commit()
-    return {"ok": True, "id": u.id, "username": u.username}
+    await s.refresh(u)
+    return {"ok": True, "id": u.id, "username": u.username,
+            "tier": u.tier, "max_accounts": u.max_accounts,
+            "expires_at": u.expires_at.isoformat() if u.expires_at else None}
 
 
 @app.get("/api/auth/users")
@@ -212,7 +317,10 @@ async def list_users(user: User = Depends(get_current_user), s=Depends(get_sessi
     from sqlalchemy import select as _sel
     rows = (await s.execute(_sel(User).order_by(User.id))).scalars().all()
     return [{"id": r.id, "username": r.username, "is_admin": r.is_admin,
-             "created_at": r.created_at} for r in rows]
+             "tier": r.tier, "max_accounts": r.max_accounts,
+             "expires_at": r.expires_at.isoformat() if r.expires_at else None,
+             "buyer_tg_id": r.buyer_tg_id, "source": r.source,
+             "created_at": r.created_at.isoformat() if r.created_at else None} for r in rows]
 
 
 @app.delete("/api/auth/users/{uid}")

@@ -15,6 +15,7 @@ import {
 import type { InputInstance } from "element-plus"
 
 import { api } from "@/api"
+import { getUser } from "@/lib/auth"
 import type {
   ModuleToggle,
   ModuleConfigField,
@@ -29,6 +30,10 @@ const loading = ref(true)
 const busy = ref<string | null>(null)
 const batching = ref(false)
 const search = ref("")
+const me = getUser()
+const isAdmin = me?.is_admin ?? false
+// VBiPay 仅对「管理员添加的账号」（source=manual）开放，其余账号点击即提示未开放
+const canVbipay = isAdmin || (me?.source ?? "") === "manual"
 
 const ICONS: Record<string, unknown> = {
   direct: Key,
@@ -165,6 +170,12 @@ async function load() {
 }
 
 async function onToggle(m: ModuleToggle, val: boolean) {
+  if (m.key === "vbipay" && !canVbipay) {
+    ElMessage.warning("暂时未开放")
+    // 受控开关不会真的翻转，这里再强制回写一次保证视觉复位（自动关闭）
+    modules.value = modules.value.map((x) => ({ ...x }))
+    return
+  }
   busy.value = m.key
   try {
     const updated = await api.toggleModule(m.key, val)
@@ -257,24 +268,26 @@ usePolling(loadStatus, 5000)
             size="default"
             class="search-input"
           />
-          <el-button
-            type="success"
-            plain
-            :icon="Select"
-            :loading="batching"
-            @click="onBatch(true)"
-          >
-            一键全开
-          </el-button>
-          <el-button
-            type="danger"
-            plain
-            :icon="CloseBold"
-            :loading="batching"
-            @click="onBatch(false)"
-          >
-            一键全关
-          </el-button>
+          <template v-if="isAdmin">
+            <el-button
+              type="success"
+              plain
+              :icon="Select"
+              :loading="batching"
+              @click="onBatch(true)"
+            >
+              一键全开
+            </el-button>
+            <el-button
+              type="danger"
+              plain
+              :icon="CloseBold"
+              :loading="batching"
+              @click="onBatch(false)"
+            >
+              一键全关
+            </el-button>
+          </template>
         </div>
       </div>
     </template>

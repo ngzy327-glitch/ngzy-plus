@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { reactive, ref } from "vue"
 import { useRouter, useRoute } from "vue-router"
-import { Lock, User } from "@element-plus/icons-vue"
+import { Lock, Present, User } from "@element-plus/icons-vue"
 
 import { api } from "@/api"
 import { clearAuth, getUser } from "@/lib/auth"
@@ -30,24 +30,29 @@ async function onSubmit() {
   }
 }
 
-// 如果已经登录，直接跳走
 const existing = getUser()
 if (existing) {
-  // 轻量校验 token 是否还有效
   api.me().then(() => router.replace("/dashboard")).catch(() => clearAuth())
 }
 </script>
 
 <template>
   <div class="login-page">
-    <div class="login-card chunky-shadow">
+    <!-- 背景装饰 -->
+    <div class="login-bg">
+      <div class="login-orb login-orb--1" />
+      <div class="login-orb login-orb--2" />
+      <div class="login-orb login-orb--3" />
+    </div>
+
+    <div class="login-card">
       <div class="brand">
         <div class="brand-logo">
-          <img class="brand-img" src="/logo.png" alt="浅秋科技3.0" />
+          <span style="font-size:24px;line-height:1">🧧</span>
         </div>
         <div class="brand-text">
-          <span class="brand-name">浅秋科技3.0</span>
-          <span class="brand-sub">红包系统</span>
+          <span class="brand-name">wudie</span>
+          <span class="brand-sub">自动抢红包机器人</span>
         </div>
       </div>
 
@@ -61,6 +66,7 @@ if (existing) {
             placeholder="用户名"
             size="large"
             :prefix-icon="User"
+            class="glass-input"
             @keyup.enter="form.password && onSubmit()"
           />
         </el-form-item>
@@ -72,6 +78,7 @@ if (existing) {
             size="large"
             show-password
             :prefix-icon="Lock"
+            class="glass-input"
             @keyup.enter="onSubmit"
           />
         </el-form-item>
@@ -100,44 +107,91 @@ if (existing) {
   align-items: center;
   justify-content: center;
   min-height: 100vh;
-  background: var(--el-bg-color-page);
+  background: #0a0a0f;
   padding: 20px;
+  position: relative;
+  overflow: hidden;
 }
 
+/* 背景装饰 */
+.login-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.login-orb {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(80px);
+  opacity: 0.2;
+}
+
+.login-orb--1 {
+  width: 500px;
+  height: 500px;
+  background: #06b6d4;
+  top: -150px;
+  right: -100px;
+  animation: float 8s ease-in-out infinite;
+}
+
+.login-orb--2 {
+  width: 400px;
+  height: 400px;
+  background: #3b82f6;
+  bottom: -100px;
+  left: -100px;
+  animation: float 10s ease-in-out infinite reverse;
+}
+
+.login-orb--3 {
+  width: 300px;
+  height: 300px;
+  background: #8b5cf6;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  animation: float 12s ease-in-out infinite;
+}
+
+@keyframes float {
+  0%, 100% { transform: translateY(0px) scale(1); }
+  50% { transform: translateY(-20px) scale(1.05); }
+}
+
+/* 登录卡片 */
 .login-card {
   width: 100%;
-  max-width: 400px;
-  background: #fff;
-  border: 3px solid #000;
-  border-radius: 16px;
-  padding: 36px 32px 28px;
+  max-width: 420px;
+  background: rgba(255, 255, 255, 0.03);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 20px;
+  padding: 40px 36px 32px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.4);
+  position: relative;
+  z-index: 1;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 24px;
+  gap: 12px;
+  margin-bottom: 28px;
 }
 
 .brand-logo {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  border: 2px solid #000;
-  background: var(--memphis-red);
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #06b6d4 0%, #3b82f6 100%);
   color: #fff;
-  overflow: hidden;
-}
-
-.brand-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
+  box-shadow: 0 8px 24px rgba(6, 182, 212, 0.4);
 }
 
 .brand-text {
@@ -148,48 +202,100 @@ if (existing) {
 
 .brand-name {
   font-weight: 700;
-  font-size: 16px;
+  font-size: 17px;
+  color: #f1f5f9;
 }
 
 .brand-sub {
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: #64748b;
+  font-weight: 500;
 }
 
 .title {
   margin: 0;
-  font-size: 22px;
+  font-size: 24px;
   font-weight: 800;
+  color: #f1f5f9;
+  letter-spacing: -0.02em;
 }
 
 .subtitle {
-  margin: 6px 0 24px;
+  margin: 8px 0 28px;
   font-size: 13px;
-  color: var(--el-text-color-secondary);
+  color: #94a3b8;
 }
 
 .form {
   margin-top: 8px;
 }
 
+:deep(.glass-input .el-input__wrapper) {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  box-shadow: none;
+  padding: 12px 16px;
+}
+
+:deep(.glass-input .el-input__wrapper:hover) {
+  border-color: rgba(6, 182, 212, 0.4);
+}
+
+:deep(.glass-input .el-input__wrapper.is-focus) {
+  border-color: #06b6d4;
+  box-shadow: 0 0 0 3px rgba(6, 182, 212, 0.15);
+}
+
+:deep(.glass-input .el-input__inner) {
+  color: #f1f5f9;
+  font-size: 14px;
+}
+
+:deep(.glass-input .el-input__inner::placeholder) {
+  color: #475569;
+}
+
+:deep(.glass-input .el-input__prefix) {
+  color: #64748b;
+}
+
 .submit {
   width: 100%;
-  margin-top: 4px;
+  margin-top: 8px;
   font-weight: 700;
+  height: 48px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #06b6d4 0%, #3b82f6 100%);
+  border: none;
+  font-size: 15px;
+  letter-spacing: 2px;
+  transition: all 0.3s ease;
+}
+
+.submit:hover {
+  opacity: 0.9;
+  transform: translateY(-1px);
+  box-shadow: 0 8px 30px rgba(6, 182, 212, 0.4);
+}
+
+.submit:active {
+  transform: translateY(0);
 }
 
 .foot-tip {
-  margin: 20px 0 0;
+  margin: 24px 0 0;
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: #64748b;
   line-height: 1.6;
   text-align: center;
 }
 
 .foot-tip code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  background: var(--el-fill-color-light);
-  padding: 1px 5px;
-  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  padding: 2px 6px;
+  border-radius: 6px;
+  color: #94a3b8;
 }
 </style>

@@ -25,6 +25,16 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255))
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 到期时间（NULL = 永久，管理员手动开通的子账户不受期限制约）
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    # 来源：manual（管理员手动）/ payment（营销 bot 自动开通）
+    source: Mapped[str] = mapped_column(String(16), default="manual")
+    # 套餐版本：pro（加强）/ std（普通），管理员手动开通的为空
+    tier: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # 可登录的 TG 账号数量上限（pro=5, std=3），管理员/NULL=不限
+    max_accounts: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 付款买家的 Telegram user_id（便于 bot 回访）
+    buyer_tg_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -50,6 +60,8 @@ class Account(Base):
     avatar_b64: Mapped[str | None] = mapped_column(Text, nullable=True)
     # new(未登录) / authorized(已登录) / running(监听中) / stopped / error
     status: Mapped[str] = mapped_column(String(16), default="new")
+    last_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -232,3 +244,97 @@ class ThinkpacketTrigger(Base):
     status: Mapped[str] = mapped_column(String(16), default="pending")
     result_msg: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Product(Base):
+    """营销商品：售卖控制台子账号的时长套餐。"""
+    __tablename__ = "products"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(64))           # 如「月卡」
+    price: Mapped[float] = mapped_column(Float, default=0)  # 法币售价（元）
+    stars: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 固定 Stars 数，覆盖汇率换算
+    days: Mapped[int] = mapped_column(Integer, default=30)  # 开通后的有效期天数
+    tier: Mapped[str] = mapped_column(String(16), default="pro")  # pro(加强) / std(普通)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    sort: Mapped[int] = mapped_column(Integer, default=0)
+    note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Order(Base):
+    """支付订单：营销 bot 下单 → 支付回调 → 开通子账号。"""
+    __tablename__ = "orders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_no: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), index=True)
+    product_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    buyer_tg_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    buyer_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    amount: Mapped[float] = mapped_column(Float, default=0)
+    days: Mapped[int] = mapped_column(Integer, default=0)
+    # pending / paid / delivered / expired / failed
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    pay_channel: Mapped[str | None] = mapped_column(String(16), nullable=True)   # okpay / kkpay
+    pay_order_no: Mapped[str | None] = mapped_column(String(128), nullable=True)  # 第三方订单号
+    pay_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    raw_callback: Mapped[str | None] = mapped_column(Text, nullable=True)
+    web_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("web_users.id", ondelete="SET NULL"), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Telegram 内置支付的 charge id（便于对账）
+    telegram_charge_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    provider_charge_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+
+class RedPacket(Base):
+    """时长红包：管理员发放，用户点击领取免费控制台时长。
+
+    - 每个红包有固定的 days / tier / max_claims
+    - 每个买家只能领一次（按 buyer_tg_id 去重，见 RedPacketClaim）
+    - 领完或过期后按钮置灰
+    """
+    __tablename__ = "red_packets"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    creator_tg_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    days: Mapped[int] = mapped_column(Integer, default=1)
+    tier: Mapped[str] = mapped_column(String(16), default="pro")  # pro / std
+    max_claims: Mapped[int] = mapped_column(Integer, default=10)
+    claimed_count: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(16), default="active")  # active / finished
+    chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    message_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class TwitterWatch(Base):
+    """推特账号监控列表：轮询 RSSHub 获取新推文并推送到监控频道。
+
+    - last_tweet_id：已推送的最新推文 ID（数字字符串），用于增量推送
+    - 新加账号首轮只记录基线不推送，避免刷屏历史推文
+    """
+    __tablename__ = "twitter_watches"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    last_tweet_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # 基线是否已建立（False → 首轮只记录 last_tweet_id，不推送）
+    initialized: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class RedPacketClaim(Base):
+    """红包领取记录（用于一人一包去重）。"""
+    __tablename__ = "red_packet_claims"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    packet_id: Mapped[int] = mapped_column(
+        ForeignKey("red_packets.id", ondelete="CASCADE"), index=True)
+    claimant_tg_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    claimant_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    claimed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

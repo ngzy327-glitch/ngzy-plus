@@ -117,18 +117,30 @@ def verify_token(token: str) -> Optional[int]:
         return None
 
 
+# 仅头像端点允许通过 query 参数传递 token（<img src> 无法带请求头），
+# 其余端点一律要求 Authorization 头，避免 token 出现在 URL/日志/Referer 中泄露。
+_QUERY_TOKEN_ALLOWED_PATHS = ("/avatar", "/avatar/")
+
+
+def _query_token_allowed(path: str) -> bool:
+    """仅头像类 GET 端点允许 query token。"""
+    return any(p in path for p in _QUERY_TOKEN_ALLOWED_PATHS)
+
+
 async def get_current_user(
     request: Request,
     authorization: Optional[str] = Header(None),
     token: Optional[str] = None,
     s: AsyncSession = Depends(get_session),
 ) -> User:
-    """从 Authorization: Bearer <token> 或 GET 的 ?token= 查询参数解析当前用户。
+    """从 Authorization: Bearer <token> 解析当前用户。
 
-    仅 GET 允许 query 参数，供 <img src> 等浏览器原生请求使用（头像无法带请求头）；
-    写操作必须走 Authorization，避免 token 出现在 URL/日志后被拿来改数据。
+    仅头像端点允许 GET ?token= 查询参数（<img src> 无法带请求头）；
+    其余端点一律要求 Authorization 头，避免 token 出现在 URL/日志后被泄露。
     """
-    raw = token if request.method == "GET" else None
+    raw = None
+    if request.method == "GET" and token and _query_token_allowed(request.url.path):
+        raw = token
     if authorization and authorization.lower().startswith("bearer "):
         raw = authorization.split(" ", 1)[1].strip()
     if not raw:
@@ -139,6 +151,9 @@ async def get_current_user(
     user = await s.get(User, user_id)
     if not user:
         raise HTTPException(401, "用户不存在")
+    # 子账号到期校验
+    from .subscription import check_user_active
+    check_user_active(user)
     return user
 
 

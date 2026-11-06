@@ -5,7 +5,6 @@ import {
   ArrowDown,
   CircleClose,
   Delete,
-  Plus,
   Search,
   Top,
 } from "@element-plus/icons-vue"
@@ -14,7 +13,6 @@ import { api } from "@/api"
 import { usePolling } from "@/composables/usePolling"
 import { mergeById } from "@/lib/merge"
 import { authUrl } from "@/lib/auth"
-import BatchJoinDialog from "@/components/BatchJoinDialog.vue"
 import type { Account, MonitoredGroup } from "@/types"
 
 const groups = ref<MonitoredGroup[]>([])
@@ -223,12 +221,6 @@ function membersText(g: MonitoredGroup) {
 onMounted(load)
 // 轮询静默刷新：隐藏页/切走时自动暂停（8s）
 usePolling(silentRefresh, 8000, false)
-
-// ── 批量加群 ──
-const joinVisible = ref(false)
-function openJoin() {
-  joinVisible.value = true
-}
 </script>
 
 <template>
@@ -263,7 +255,6 @@ function openJoin() {
               </el-dropdown-menu>
             </template>
           </el-dropdown>
-          <el-button :icon="Plus" @click="openJoin">批量加群</el-button>
           <el-button
             type="primary"
             :icon="Refresh"
@@ -413,8 +404,6 @@ function openJoin() {
       />
     </div>
   </el-card>
-
-  <BatchJoinDialog v-model="joinVisible" :accounts="accounts" @done="load" />
 </template>
 
 <style scoped>

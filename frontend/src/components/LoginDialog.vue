@@ -45,28 +45,6 @@ const fullPhone = () => `+${phone.dial}${phone.local.replace(/\D/g, "")}`
 // 锁定 tab 切换：手机号流程进入到 code/password 后不允许切 tab
 const busy = () => phone.step !== "input"
 
-// 重发冷却：验证码过期后 Telegram 通常会限流 60s，用倒计时避免无效重发
-const resendIn = ref(0)
-let resendTimer: ReturnType<typeof setInterval> | null = null
-
-function stopCooldown() {
-  if (resendTimer) {
-    clearInterval(resendTimer)
-    resendTimer = null
-  }
-  resendIn.value = 0
-}
-
-function startCooldown(seconds: number) {
-  stopCooldown()
-  resendIn.value = Math.max(0, Math.ceil(seconds))
-  if (resendIn.value <= 0) return
-  resendTimer = setInterval(() => {
-    resendIn.value -= 1
-    if (resendIn.value <= 0) stopCooldown()
-  }, 1000)
-}
-
 // 区号下拉选项
 const countryOptions = COUNTRIES.map((c: CountryCode) => ({
   value: c.dial,
@@ -111,7 +89,6 @@ function resetAll() {
   phone.pw = ""
   phone.loading = false
   stopQrPoll()
-  stopCooldown()
   qr.step = "idle"
   qr.dataUrl = ""
   qr.bindId = ""
@@ -171,40 +148,12 @@ async function onCode() {
   phone.loading = true
   try {
     const r = await api.loginCode(fullPhone(), phone.code.trim())
-    if (r.code_expired) {
-      phone.code = ""
-      const wait = r.retry_after ?? 60
-      if (r.resent) {
-        ElMessage.warning("验证码已过期，系统已自动发送新验证码，请用最新一条再试")
-        startCooldown(60)
-      } else {
-        ElMessage.warning(`验证码已过期，请 ${wait} 秒后再重新获取验证码`)
-        startCooldown(wait)
-      }
-      return
-    }
     if (r.needs_password) {
       phone.step = "password"
       ElMessage.info("需要两步验证，请输入二级密码")
     } else if (r.done) {
       finish(r.account)
     }
-  } catch (e) {
-    ElMessage.error((e as Error).message)
-  } finally {
-    phone.loading = false
-  }
-}
-
-async function onResend() {
-  if (resendIn.value > 0) return
-  phone.loading = true
-  try {
-    const r = await api.loginStart(fullPhone())
-    phone.codeType = r.code_type || ""
-    phone.code = ""
-    ElMessage.success("已重新发送验证码，请使用最新收到的一条（旧验证码已失效）")
-    startCooldown(60)
   } catch (e) {
     ElMessage.error((e as Error).message)
   } finally {
@@ -228,7 +177,6 @@ function phoneBack() {
   phone.step = "input"
   phone.code = ""
   phone.pw = ""
-  stopCooldown()
 }
 
 // ════════════════ QR 扫码登录 ════════════════
@@ -333,10 +281,7 @@ function importAgain() {
   importResult.value = null
 }
 
-onUnmounted(() => {
-  stopQrPoll()
-  stopCooldown()
-})
+onUnmounted(stopQrPoll)
 </script>
 
 <template>
@@ -411,10 +356,6 @@ onUnmounted(() => {
               <template v-else>
                 已向 <span class="mono">{{ fullPhone() }}</span> 发送登录验证码。
               </template>
-              <div class="hint-warn">
-                验证码有效期较短，且每次重新获取都会让旧验证码立刻失效；若提示「已过期」，
-                请点「重新发送验证码」，用最新收到的一条再试。
-              </div>
             </div>
           </template>
 
@@ -443,22 +384,15 @@ onUnmounted(() => {
             >
               发送验证码
             </el-button>
-            <template v-else-if="phone.step === 'code'">
-              <el-button
-                :disabled="phone.loading || resendIn > 0"
-                @click="onResend"
-              >
-                {{ resendIn > 0 ? `${resendIn}s 后可重发` : "重新发送验证码" }}
-              </el-button>
-              <el-button
-                type="primary"
-                :loading="phone.loading"
-                :disabled="!phone.code.trim()"
-                @click="onCode"
-              >
-                登录
-              </el-button>
-            </template>
+            <el-button
+              v-else-if="phone.step === 'code'"
+              type="primary"
+              :loading="phone.loading"
+              :disabled="!phone.code.trim()"
+              @click="onCode"
+            >
+              登录
+            </el-button>
             <el-button
               v-else
               type="primary"
@@ -615,11 +549,6 @@ onUnmounted(() => {
 
 .field-hint.center {
   text-align: center;
-}
-
-.hint-warn {
-  margin-top: 6px;
-  color: var(--el-color-warning);
 }
 
 .mono {

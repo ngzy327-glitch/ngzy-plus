@@ -58,7 +58,7 @@ export interface Settings {
   vision_providers_json: string   // 多厂商并发配置（JSON 数组，留空用单厂商）
   max_attempts: string
   notify_bot_token: string
-  notify_primary_id: string      // 首要通知账号（Telegram 数字 ID，留空=通知账号本人）
+  notify_primary_id: string
   direct_keywords: string
   capmonster_key: string
   // —— 领取策略过滤（字符串形态，与后端 settings KV 对齐）——
@@ -86,31 +86,6 @@ export interface MonitoredGroup {
   source_count: number
   source_account_ids: number[]
   updated_at: string | null
-}
-
-// —— 批量加群 ——
-export interface JoinItem {
-  raw: string
-  status: "joined" | "already" | "invalid" | "failed"
-  title: string | null
-  error: string
-}
-
-export interface JoinAccountResult {
-  account_id: number
-  account_name: string
-  status: "running" | "done" | "error"
-  items: JoinItem[]
-  error?: string
-}
-
-export interface JoinJob {
-  id: string
-  state: "running" | "done"
-  total: number
-  done: number
-  created_at: number
-  accounts: JoinAccountResult[]
 }
 
 export interface GrabRecordItem {
@@ -259,7 +234,6 @@ export interface BlockList {
   rules: BlockRule[]
   block_private: boolean
   counts: Record<BlockType, number>
-  scope?: "global" | "own"
 }
 
 export const BLOCK_TYPE_LABEL: Record<BlockType, string> = {

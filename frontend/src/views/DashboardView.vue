@@ -21,14 +21,14 @@ const loading = ref(true)
 
 // ECharts Memphis 亮色调色板（与主题 token 对齐）
 const C = {
-  primary: "#e11d2e",
+  primary: "#06b6d4",
   success: "#16a34a",
   warning: "#f59e0b",
   danger: "#ef4444",
   info: "#64748b",
-  axis: "#1a1a1a",
-  grid: "rgba(0, 0, 0, 0.12)",
-  text: "rgba(0, 0, 0, 0.6)",
+  axis: "#334155",
+  grid: "rgba(255, 255, 255, 0.06)",
+  text: "rgba(255, 255, 255, 0.6)",
 }
 const PIE = [C.success, C.primary, "#fcbb00", C.danger, "#0ea5e9", "#a855f7", "#14b8a6"]
 
@@ -99,7 +99,7 @@ const walletOption = computed(() => {
         radius: ["45%", "70%"],
         center: ["50%", "42%"],
         avoidLabelOverlap: true,
-        itemStyle: { borderColor: "#000", borderWidth: 2 },
+        itemStyle: { borderColor: "rgba(255,255,255,0.1)", borderWidth: 1 },
         label: { color: C.text },
         data: w.map((x) => ({ name: WALLET_LABEL[x.wallet] || x.wallet, value: x.count })),
       },
@@ -275,7 +275,7 @@ usePolling(load, 10000, false)
 
 .recent-item {
   padding: 9px 0;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  border-bottom: 1px solid rgba(255,255,255,0.06);
 }
 
 .recent-item:last-child {
@@ -295,7 +295,7 @@ usePolling(load, 10000, false)
 
 .recent-amount {
   margin-left: auto;
-  color: var(--el-color-success);
+  color: #10b981;
   font-weight: 600;
   font-size: 13px;
 }
@@ -305,7 +305,7 @@ usePolling(load, 10000, false)
   justify-content: space-between;
   margin-top: 3px;
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: #94a3b8;
 }
 
 .recent-chat {

@@ -8,12 +8,14 @@ import type { BlockList, BlockType } from "@/types"
 import { BLOCK_TYPE_LABEL } from "@/types"
 import PageHeader from "@/components/PageHeader.vue"
 
-const isAdmin = getUser()?.is_admin ?? false
-
 const data = ref<BlockList | null>(null)
 const loading = ref(true)
 const activeTab = ref<"all" | BlockType>("all")
 const busy = ref<number | null>(null)
+const me = getUser()
+const isAdmin = me?.is_admin ?? false
+const useAdmin = ref(false)
+const switching = ref(false)
 
 const TYPES: BlockType[] = ["group", "channel", "user", "bot"]
 
@@ -48,7 +50,35 @@ async function togglePrivate(val: boolean) {
   }
 }
 
+async function loadUseAdmin() {
+  if (isAdmin) return
+  try {
+    const res = await api.getUseAdminBlocklist()
+    useAdmin.value = res.use_admin
+  } catch {
+    /* ignore */
+  }
+}
+
+async function toggleUseAdmin(val: boolean) {
+  switching.value = true
+  try {
+    await api.setUseAdminBlocklist(val)
+    useAdmin.value = val
+    ElMessage.success(val ? "已切换为管理员屏蔽策略" : "已切换为自定义屏蔽策略")
+    await load()
+  } catch (e) {
+    ElMessage.error("切换失败：" + (e as Error).message)
+  } finally {
+    switching.value = false
+  }
+}
+
 async function removeRule(id: number) {
+  if (!isAdmin && useAdmin.value) {
+    ElMessage.warning("正在使用管理员屏蔽策略，请先切换到自定义模式")
+    return
+  }
   busy.value = id
   try {
     await api.removeBlockRule(id)
@@ -107,6 +137,10 @@ async function submitAdd() {
   // 数字（含负数）转 number 类型；@用户名 保留字符串交给后端解析
   const finalTargetId = /^-?\d+$/.test(rawId) ? Number(rawId) : rawId
 
+  if (!isAdmin && useAdmin.value) {
+    ElMessage.warning("正在使用管理员屏蔽策略，请先切换到自定义模式")
+    return
+  }
   adding.value = true
   try {
     await api.addBlockRule({
@@ -135,19 +169,20 @@ function fmtTime(iso: string | null) {
   })
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  loadUseAdmin()
+})
 </script>
 
 <template>
   <div>
     <PageHeader
       title="屏蔽管理"
-      :desc="isAdmin
-        ? '全局策略：作用于管理员的账号；子账户首次启用时会复制一份作为初始策略，之后各自独立。命中屏蔽的红包来源会被直接忽略：不检测、不领取、不通知、不广播。'
-        : '我的屏蔽策略：只作用于你自己的账号，可自由增删，与管理员和其他子账户互不影响。命中屏蔽的红包来源会被直接忽略：不检测、不领取、不通知、不广播。'"
+      desc="命中屏蔽的红包来源会被直接忽略：不检测、不领取、不通知、不广播。保存后对运行中账号实时生效。"
     >
       <template #actions>
-        <el-button type="primary" :icon="Plus" @click="openAdd">添加屏蔽</el-button>
+        <el-button type="primary" :icon="Plus" :disabled="!isAdmin && useAdmin" @click="openAdd">添加屏蔽</el-button>
       </template>
     </PageHeader>
 
@@ -165,6 +200,23 @@ onMounted(load)
       </div>
     </el-card>
 
+    <el-card v-if="!isAdmin" shadow="never" class="private-card">
+      <div class="private-row">
+        <div class="private-text">
+          <div class="private-title">使用管理员屏蔽策略</div>
+          <div class="private-desc">
+            开启后使用管理员的屏蔽策略（实时同步管理员更新）。
+            关闭后使用自定义策略（切换不会丢失已添加的规则）。
+          </div>
+        </div>
+        <el-switch
+          :model-value="useAdmin"
+          :loading="switching"
+          @update:model-value="(v: boolean) => toggleUseAdmin(v)"
+        />
+      </div>
+    </el-card>
+
     <el-card shadow="never">
       <el-tabs v-model="activeTab">
         <el-tab-pane name="all">
@@ -175,6 +227,9 @@ onMounted(load)
         </el-tab-pane>
       </el-tabs>
 
+      <div v-if="!isAdmin && useAdmin" class="admin-mode-banner">
+        <el-tag type="warning" effect="dark" size="small">正在使用管理员屏蔽策略（只读）</el-tag>
+      </div>
       <el-table
         v-loading="loading"
         :data="rules"
@@ -210,7 +265,7 @@ onMounted(load)
         </el-table-column>
         <el-table-column label="操作" width="70" align="right">
           <template #default="{ row }">
-            <el-button text :icon="Delete" :disabled="busy === row.id" @click="removeRule(row.id)" />
+            <el-button text :icon="Delete" :disabled="busy === row.id || (!isAdmin && useAdmin)" @click="removeRule(row.id)" />
           </template>
         </el-table-column>
       </el-table>

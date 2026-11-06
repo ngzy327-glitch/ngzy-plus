@@ -20,12 +20,27 @@ from telethon.tl import functions, types
 Message = types.Message
 
 from core.buttons import btn_type, btn_url
-from core.browser import launch_browser
+from core.browser import PAGE_SEMAPHORE, launch_browser
 from core.config import config
 from core.vision.solver import INJECT_LABELS_JS
 from .base import EMPTY_KW, ClaimResult, derive_error_reason, extract_amount
 
 log = logging.getLogger("core.webapp")
+
+# 热重载自愈：playwright transport 断开曾致并发槽被挂起任务永久泄漏、
+# 全链路无声堵死（5 槽全漏后所有网页领取无日志无记录）。重载本模块时
+# 若旧槽已满员且还有排队者，基本可判定泄漏，换新实例让链路立即恢复；
+# 旧挂起任务留在旧对象上无害（永远不会返回，也不影响新槽）。
+try:
+    if PAGE_SEMAPHORE._value == 0 and getattr(PAGE_SEMAPHORE, "_waiters", None):
+        import os as _os
+        import core.browser as _cb
+        _cb.PAGE_SEMAPHORE = asyncio.Semaphore(
+            int(_os.environ.get("BROWSER_PAGE_CONCURRENCY", "5")))
+        PAGE_SEMAPHORE = _cb.PAGE_SEMAPHORE
+        log.warning("♻️ 页面并发槽已重置（旧槽疑似被挂起任务泄漏占满）")
+except Exception:
+    pass
 
 # 单条模型线路失败原因码 → 控制台展示文案
 _LINE_FAIL_LABEL = {
@@ -58,89 +73,118 @@ async def solve_captcha_page(url, solver, browser=None, model=None, tag="",
 
     tg = f"[{tag}] " if tag else ""
     suffix = f"_{tag}" if tag else ""
-    page = await browser.new_page(
-        viewport={"width": 420, "height": 780},
-        device_scale_factor=4,
-    )
+    # 全局并发槽：Chromium 渲染是 CPU 瓶颈，并发过多会让每个页面都变慢
+    # 拿槽带超时：playwright transport 断开会让临界区永久挂起、槽位泄漏，
+    # 曾 5 槽全漏致全链路无声堵死；150s 拿不到宁可报错，不无限等。
     try:
-        # 1) 加载：等关键元素就绪，而非 networkidle（更快）
-        await page.goto(url, wait_until="domcontentloaded", timeout=10000)
-        try:
-            await page.wait_for_selector(".char-box", timeout=6000)
-        except Exception:
-            log.warning(f"{tg}验证页未就绪/已过期")
-            if timings is not None:
-                timings["fail"] = "page_not_ready"
-            return False
-        # 图片就绪（best-effort，不阻塞太久）
-        try:
-            await page.wait_for_function(
-                "() => Array.from(document.images).every(i => i.complete && i.naturalWidth>0)",
-                timeout=2500)
-        except Exception:
-            pass
-
-        # 2) 注入编号标签（绝对定位，不触发重排）
-        await page.evaluate(INJECT_LABELS_JS)
-
-        # 3) 截图验证码区域
-        screenshot = await page.locator(".captcha-containers").screenshot(type="png")
-        if debug:
-            Path("debug").mkdir(exist_ok=True)
-            with open(f"debug/labeled{suffix}.png", "wb") as f:
-                f.write(screenshot)
+        await asyncio.wait_for(PAGE_SEMAPHORE.acquire(), timeout=150)
+    except asyncio.TimeoutError:
+        log.error(f"{tg}页面并发槽 150s 未释放（疑似泄漏），本次放弃")
         if timings is not None:
-            timings["ready"] = time.time()
-
-        # 4) AI 识别
-        clicks = await solver.solve(screenshot, model=model, api_key=api_key, base_url=base_url)
-        if not clicks:
-            log.error(f"{tg}识别失败")
-            if timings is not None:
-                timings["fail"] = "solve_failed"
-            return False
-
-        # 5) 按 data-index 点击（免疫 reflow 重排）
-        for idx in clicks:
-            await page.locator(f'.char-box[data-index="{idx}"]').click()
-
-        # 6) 提交
-        await page.locator("#submitBtn").click()
-        if timings is not None:
-            timings["submit"] = time.time()
-
-        # 7) 等结果：成功→页面跳转(抛异常)；失败→出现"验证失败"
-        try:
-            await page.wait_for_function(
-                "() => document.body && (document.body.innerText.includes('验证失败')"
-                " || document.body.innerText.includes('成功')"
-                " || document.body.innerText.includes('領取'))",
-                timeout=4000)
-            txt = await page.evaluate("() => document.body.innerText")
-            if "验证失败" in txt:
-                log.debug(f"{tg}验证失败（识别有误）")
-                if timings is not None:
-                    timings["fail"] = "verify_failed"
-                return False
-            log.debug(f"{tg}验证通过")
-            return True
-        except Exception:
-            # 页面跳转(成功) 或 超时(已提交，以 okpay 为准)
-            log.debug(f"{tg}已提交")
-            return True
-
-    except Exception as e:
-        log.error(f"{tg}浏览器异常: {e}")
-        if timings is not None and "fail" not in timings:
-            timings["fail"] = "browser_error"
+            timings["fail"] = "semaphore_exhausted"
         return False
-    finally:
+    page = None
+    try:
+        # browser 进程崩过后 transport 调用会永久挂起，开页前先探活
+        if hasattr(browser, "is_connected") and not browser.is_connected():
+            log.warning(f"{tg}浏览器已断开，放弃开页")
+            if timings is not None:
+                timings["fail"] = "browser_disconnected"
+            return False
         try:
-            await page.close()
-        except Exception:
-            pass
+            page = await asyncio.wait_for(browser.new_page(
+                viewport={"width": 420, "height": 780},
+                device_scale_factor=4,
+            ), timeout=15)
+        except Exception as e:
+            log.error(f"{tg}开页失败: {e}")
+            if timings is not None:
+                timings["fail"] = "new_page_failed"
+            return False
+        try:
+            # 1) 加载：等关键元素就绪，而非 networkidle（更快）
+            await page.goto(url, wait_until="domcontentloaded", timeout=10000)
+            try:
+                await page.wait_for_selector(".char-box", timeout=6000)
+            except Exception:
+                log.warning(f"{tg}验证页未就绪/已过期")
+                if timings is not None:
+                    timings["fail"] = "page_not_ready"
+                return False
+            # 图片就绪（best-effort，不阻塞太久）
+            try:
+                await page.wait_for_function(
+                    "() => Array.from(document.images).every(i => i.complete && i.naturalWidth>0)",
+                    timeout=2500)
+            except Exception:
+                pass
+
+            # 2) 注入编号标签（绝对定位，不触发重排）
+            await page.evaluate(INJECT_LABELS_JS)
+
+            # 3) 截图验证码区域
+            screenshot = await page.locator(".captcha-containers").screenshot(type="png")
+            if debug:
+                Path("debug").mkdir(exist_ok=True)
+                with open(f"debug/labeled{suffix}.png", "wb") as f:
+                    f.write(screenshot)
+            if timings is not None:
+                timings["ready"] = time.time()
+
+            # 4) AI 识别
+            clicks = await solver.solve(screenshot, model=model, api_key=api_key, base_url=base_url)
+            if not clicks:
+                log.error(f"{tg}识别失败")
+                if timings is not None:
+                    timings["fail"] = "solve_failed"
+                return False
+
+            # 5) 按 data-index 点击（免疫 reflow 重排）
+            for idx in clicks:
+                await page.locator(f'.char-box[data-index="{idx}"]').click()
+
+            # 6) 提交
+            await page.locator("#submitBtn").click()
+            if timings is not None:
+                timings["submit"] = time.time()
+
+            # 7) 等结果：成功→页面跳转(抛异常)；失败→出现"验证失败"
+            try:
+                await page.wait_for_function(
+                    "() => document.body && (document.body.innerText.includes('验证失败')"
+                    " || document.body.innerText.includes('成功')"
+                    " || document.body.innerText.includes('領取'))",
+                    timeout=4000)
+                txt = await page.evaluate("() => document.body.innerText")
+                if "验证失败" in txt:
+                    log.debug(f"{tg}验证失败（识别有误）")
+                    if timings is not None:
+                        timings["fail"] = "verify_failed"
+                    return False
+                log.debug(f"{tg}验证通过")
+                return True
+            except Exception:
+                # 页面跳转(成功) 或 超时(已提交，以 okpay 为准)
+                log.debug(f"{tg}已提交")
+                return True
+
+        except Exception as e:
+            log.error(f"{tg}浏览器异常: {e}")
+            if timings is not None and "fail" not in timings:
+                timings["fail"] = "browser_error"
+            return False
+    finally:
+        if page is not None:
+            try:
+                await asyncio.wait_for(page.close(), timeout=5)
+            except Exception:
+                pass
         if own_browser and browser_close:
-            await browser_close()
+            try:
+                await asyncio.wait_for(browser_close(), timeout=5)
+            except Exception:
+                pass
+        PAGE_SEMAPHORE.release()
 
 
 class WebappClaimer:
@@ -212,12 +256,15 @@ class WebappClaimer:
         有值时跳过 /start 往返，直接 RequestWebView。"""
         tm["mode"] = "verify"
         if bot_username:
-            bot_entity = await self.client.get_input_entity(bot_username)
+            bot_entity = await asyncio.wait_for(
+                self.client.get_input_entity(bot_username), timeout=15)
         else:
-            bot_entity = await self.client.get_input_entity(next(iter(config.okpay_bot_ids)))
+            bot_entity = await asyncio.wait_for(
+                self.client.get_input_entity(next(iter(config.okpay_bot_ids))), timeout=15)
 
         # 获取 bot 的 full entity 用于事件过滤
-        bot_full = await self.client.get_entity(bot_entity)
+        bot_full = await asyncio.wait_for(
+            self.client.get_entity(bot_entity), timeout=15)
         bot_id = bot_full.id
 
         loop = asyncio.get_running_loop()
@@ -324,9 +371,10 @@ class WebappClaimer:
         base_url = provider.get("base_url") or None
         sub_tm: dict = {}
         try:
-            res = await self.client(functions.messages.RequestWebViewRequest(
-                peer=bot, bot=bot, url=webview_url, platform="android",
-            ))
+            res = await asyncio.wait_for(self.client(
+                functions.messages.RequestWebViewRequest(
+                    peer=bot, bot=bot, url=webview_url, platform="android",
+                )), timeout=20)
         except Exception as e:
             log.error(f"[{tag}] RequestWebView失败: {e}")
             return {"tag": tag, "ok": False, "submit": None, "reason": "request_failed"}

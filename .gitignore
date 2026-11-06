@@ -9,3 +9,19 @@ __pycache__/
 node_modules/
 miniapp-src/dist/
 .keys/
+
+# 数据库（含账号 session_string/手机号，绝不入库）
+hongbao.db
+hongbao.db.bak_*
+*.db-journal
+
+# 备份与调试产物
+*.bak*
+.bak_mem/
+
+debug/
+*.png
+!frontend/**/*.png
+
+# 日志
+*.log

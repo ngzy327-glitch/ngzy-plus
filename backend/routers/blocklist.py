@@ -43,6 +43,15 @@ async def list_rules(user: User = Depends(get_current_user),
                      s: AsyncSession = Depends(get_session)):
     await ensure_block_seed(s, user)
     owner = _owner(user)
+
+    # 子账户开启「使用管理员策略」时，读取管理员规则（只读）
+    use_admin = False
+    if owner is not None:
+        gs_own = await get_settings(s, owner)
+        use_admin = (gs_own.get("use_admin_blocklist") or "0") == "1"
+        if use_admin:
+            owner = None  # 切换到管理员策略
+
     q = select(BlockRule).order_by(desc(BlockRule.created_at))
     q = q.where(BlockRule.owner_id.is_(None)) if owner is None \
         else q.where(BlockRule.owner_id == owner)
@@ -58,6 +67,7 @@ async def list_rules(user: User = Depends(get_current_user),
         "block_private": (gs.get("block_private") or "0") == "1",
         "counts": counts,
         "scope": "global" if owner is None else "own",
+        "use_admin": use_admin,
     }
 
 
@@ -66,6 +76,12 @@ async def add_rule(body: BlockRuleIn, user: User = Depends(get_current_user),
                    s: AsyncSession = Depends(get_session)):
     await ensure_block_seed(s, user)
     owner = _owner(user)
+
+    # 子账户使用管理员策略时禁止添加
+    if owner is not None:
+        gs = await get_settings(s, owner)
+        if (gs.get("use_admin_blocklist") or "0") == "1":
+            raise HTTPException(400, "正在使用管理员屏蔽策略，请先切换到自定义模式再添加")
     if body.target_type not in _VALID_TYPES:
         raise HTTPException(400, "屏蔽类型不合法（应为 群组/频道/用户/机器人）")
     if body.target_id is None or (isinstance(body.target_id, str) and not body.target_id.strip()):
@@ -120,6 +136,12 @@ async def add_rule(body: BlockRuleIn, user: User = Depends(get_current_user),
 async def remove_rule(rule_id: int, user: User = Depends(get_current_user),
                       s: AsyncSession = Depends(get_session)):
     owner = _owner(user)
+
+    # 子账户使用管理员策略时禁止删除
+    if owner is not None:
+        gs = await get_settings(s, owner)
+        if (gs.get("use_admin_blocklist") or "0") == "1":
+            raise HTTPException(400, "正在使用管理员屏蔽策略，请先切换到自定义模式再删除")
     row = await s.get(BlockRule, rule_id)
     if not row or row.owner_id != owner:
         raise HTTPException(404, "屏蔽规则不存在")
@@ -137,3 +159,28 @@ async def set_private(body: BlockPrivateUpdate, user: User = Depends(get_current
     await update_settings(s, {block_private_key(owner): "1" if body.enabled else "0"})
     await _hot_reload()
     return {"ok": True, "block_private": body.enabled}
+
+
+@router.get("/use-admin")
+async def get_use_admin(user: User = Depends(get_current_user),
+                        s: AsyncSession = Depends(get_session)):
+    """子账户查询是否使用管理员屏蔽策略。"""
+    if user.is_admin:
+        return {"use_admin": False, "is_admin": True}
+    gs = await get_settings(s, user.id)
+    return {"use_admin": (gs.get("use_admin_blocklist") or "0") == "1", "is_admin": False}
+
+
+@router.put("/use-admin")
+async def set_use_admin(body: dict, user: User = Depends(get_current_user),
+                        s: AsyncSession = Depends(get_session)):
+    """子账户切换是否使用管理员屏蔽策略。"""
+    if user.is_admin:
+        raise HTTPException(400, "管理员无需切换")
+    enabled = body.get("enabled", False)
+    # 走 u{uid}: 前缀命名空间：get_settings 只映射该形式；
+    # 冒号后缀键会被 update_settings 的 SETTING_KEYS 白名单静默丢弃
+    await update_settings(s, {"use_admin_blocklist": "1" if enabled else "0"},
+                          owner_id=user.id)
+    await _hot_reload()
+    return {"ok": True, "use_admin": enabled}

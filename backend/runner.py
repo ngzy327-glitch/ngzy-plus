@@ -3,8 +3,12 @@
 直接信任 DB 中的 session 启动 grabber，运行中出异常再标记状态。
 """
 import asyncio
+import importlib
 import logging
+import pathlib
+import sys
 import time
+from datetime import datetime
 
 from telethon.errors import (
     AuthKeyDuplicatedError,
@@ -41,6 +45,96 @@ class Runner:
         self._start_lock = asyncio.Lock()  # 启动节流器
         self._registry_lock = asyncio.Lock()  # 注册/去重启动：避免并发 start 同一账号
         self._last_start_ts = 0.0  # 上一个账号启动时间戳
+        # 启动汇总：一批账号全部就绪后只推一条，失败账号单独推
+        self._boot: dict | None = None
+        self._boot_seq = 0
+
+    _BOOT_TIMEOUT = 300.0
+
+    def begin_boot(self, accounts) -> None:
+        """批量启动前预登记，避免先就绪的账号提前触发汇总。"""
+        for acc in accounts:
+            if not self.is_running(acc.id):
+                aid = acc.id
+                name = getattr(acc, "name", None) or getattr(acc, "phone", None) or f"账号 {aid}"
+                self._boot_add(aid, name)
+
+    def _boot_add(self, aid: int, name: str) -> None:
+        b = self._boot
+        if b is None:
+            b = {"pending": {}, "ready": {}, "failed": {}, "names": {},
+                 "notifier": None, "target": None, "finalized": False}
+            self._boot = b
+            self._boot_seq += 1
+            b["seq"] = self._boot_seq
+            asyncio.create_task(self._boot_timeout(b["seq"]))
+        b["names"][aid] = name
+        b["failed"].pop(aid, None)
+        if aid in b["ready"]:
+            return
+        b["pending"].setdefault(aid, name)
+
+    def _boot_ready(self, aid: int, g) -> None:
+        b = self._boot
+        if not b or b["finalized"] or aid not in b["pending"]:
+            return
+        name = b["pending"].pop(aid)
+        b["ready"][aid] = name
+        n = getattr(g, "notifier", None)
+        if b["notifier"] is None and n is not None and getattr(n, "enabled", False):
+            b["notifier"] = n
+            b["target"] = getattr(g.run, "notify_primary_id", None)
+        asyncio.create_task(self._boot_maybe_finalize())
+
+    def note_boot_failed(self, aid: int, reason: str) -> None:
+        b = self._boot
+        if not b or b["finalized"] or aid not in b["pending"]:
+            return
+        b["pending"].pop(aid, None)
+        b["failed"][aid] = reason or "启动失败"
+        asyncio.create_task(self._boot_maybe_finalize())
+
+    async def _boot_timeout(self, seq: int) -> None:
+        await asyncio.sleep(self._BOOT_TIMEOUT)
+        b = self._boot
+        if not b or b.get("seq") != seq or b["finalized"]:
+            return
+        await self._boot_maybe_finalize()
+
+    async def _boot_maybe_finalize(self) -> None:
+        b = self._boot
+        if not b or b["finalized"] or b["pending"]:
+            return
+        await self._boot_finalize()
+
+    async def _boot_finalize(self) -> None:
+        b = self._boot
+        if not b or b["finalized"]:
+            return
+        b["finalized"] = True
+        # 超时仍未就绪的账号按启动失败上报
+        for aid in list(b["pending"]):
+            b["failed"][aid] = "启动超时"
+        b["pending"].clear()
+        ready_n = len(b["ready"])
+        failed = b["failed"]
+        text = ""
+        if failed:
+            text = f"⚠️ 账号启动失败（{len(failed)}/{ready_n + len(failed)}）"
+            for aid, reason in failed.items():
+                name = b["names"].get(aid) or f"账号 {aid}"
+                text += f"\n• {name}：{reason}"
+        elif ready_n:
+            text = f"✅ 所有账号已启动（{ready_n} 个）"
+        notifier = b["notifier"]
+        target = b["target"]
+        self._boot = None
+        if text and notifier is not None and target:
+            try:
+                await notifier.send(text, user_id=target)
+                log.info(text.replace("\n", " ｜ "))
+            except Exception as e:
+                log.debug(f"启动汇总通知失败: {e}")
 
     def is_running(self, account_id: int) -> bool:
         r = self._runs.get(account_id)
@@ -268,8 +362,13 @@ class Runner:
         loaded: dict[int | None, tuple[set[int], set[int], bool]] = {}
         for owner in owners:
             async with SessionLocal() as s:
-                chats, senders = await load_blocklist(s, owner)
                 gs = await get_settings(s, owner)
+                eff = owner
+                # 子账户开启「使用管理员屏蔽策略」→ 跟随管理员全局规则与私信开关
+                if owner is not None and (gs.get("use_admin_blocklist") or "0") == "1":
+                    eff = None
+                    gs = await get_settings(s, None)
+                chats, senders = await load_blocklist(s, eff)
                 private = (gs.get("block_private") or "0") == "1"
             loaded[owner] = (chats, senders, private)
         count = 0
@@ -291,8 +390,13 @@ class Runner:
     async def start(self, account: Account):
         if self.is_running(account.id):
             return
-        async with SessionLocal() as s:
-            run = await build_runconfig(s, account)
+        self._boot_add(account.id, account.name or account.phone or f"账号 {account.id}")
+        try:
+            async with SessionLocal() as s:
+                run = await build_runconfig(s, account)
+        except Exception as e:
+            self.note_boot_failed(account.id, str(e))
+            raise
         aid = account.id
 
         # 启动节流：确保多个账号不会同时 connect() 触发 FloodWait
@@ -344,13 +448,18 @@ class Runner:
 
         async def on_ready(g: OKPayGrabber):
             await self._sync_name(aid, g)
+            self._boot_ready(aid, g)
 
         async def on_redpacket(chat_id, msg_id, rp, chat_title, msg):
             await self._on_redpacket(aid, chat_id, msg_id, rp, chat_title, msg)
 
-        grabber = OKPayGrabber(
-            run=run, on_record=on_record, on_ready=on_ready,
-            on_redpacket=on_redpacket, on_webapp_log=on_webapp_log)
+        try:
+            grabber = OKPayGrabber(
+                run=run, on_record=on_record, on_ready=on_ready,
+                on_redpacket=on_redpacket, on_webapp_log=on_webapp_log)
+        except Exception as e:
+            self.note_boot_failed(account.id, str(e))
+            raise
         # 检查与注册放在同一把锁内：并发点“启动”不会创建两个任务
         async with self._registry_lock:
             if self.is_running(aid):
@@ -418,9 +527,11 @@ class Runner:
 
         # 阶段1：检测广播（结构化：钱包/金额/条件/算式/分发数）
         # 人工重领只回填结果，不向通知频道重复播报「检测到红包」
-        if not force:
+        # 播报目标独立配置（REDPACKET_BROADCAST_CHANNEL），默认关闭
+        if not force and config.redpacket_broadcast_channel:
             asyncio.create_task(
-                broadcast_channel(config.notify_bot_token, config.broadcast_channel,
+                broadcast_channel(config.monitor_bot_token or config.notify_bot_token,
+                                  config.redpacket_broadcast_channel,
                                   build_detect_report(rp, chat_title, len(grabbers)),
                                   bc_buttons))
 
@@ -450,9 +561,10 @@ class Runner:
                 continue
             name = (g.me.first_name if getattr(g, "me", None) else None) or f"账号{aid}"
             summary.append((name, res))
-        if summary:
+        if summary and config.redpacket_broadcast_channel:
             asyncio.create_task(
-                broadcast_channel(config.notify_bot_token, config.broadcast_channel,
+                broadcast_channel(config.monitor_bot_token or config.notify_bot_token,
+                                  config.redpacket_broadcast_channel,
                                   build_summary_report(rp, summary, chat_title),
                                   bc_buttons))
         return summary
@@ -597,12 +709,15 @@ class Runner:
             pass
         except (UserDeactivatedError, UserDeactivatedBanError):
             log.error(f"账号 {aid} 已被封禁")
+            self.note_boot_failed(aid, "账号已被封禁")
             final_status, final_enabled = "banned", False
         except (AuthKeyUnregisteredError, AuthKeyDuplicatedError):
             log.error(f"账号 {aid} Session 已失效")
+            self.note_boot_failed(aid, "Session 已失效")
             final_status, final_enabled = "expired", False
         except Exception as e:
             log.error(f"账号 {aid} 运行异常: {e}")
+            self.note_boot_failed(aid, f"运行异常: {e}")
             final_status, final_enabled = "error", False
         finally:
             # 仅当当前任务仍是注册表中的那个任务时才写状态：
@@ -637,6 +752,8 @@ class Runner:
                 acc = await s.get(Account, aid)
                 if acc:
                     acc.status = status
+                    if status == "running":
+                        acc.last_started_at = datetime.utcnow()
                     if enabled is not None:
                         acc.enabled = enabled
                     await s.commit()
@@ -645,3 +762,54 @@ class Runner:
 
 
 runner = Runner()
+
+
+async def _watch_claimer_sources():
+    """监视 core/claimers/*.py：文件一变就地热重载类，不重启进程。
+
+    - 直接改现有类对象的属性（实例持有的旧类引用因此自动用上新代码）
+    - Telethon 连接 / 监控机器人 / 通知机器人全部不受影响，不会断线重连
+    """
+    d = pathlib.Path(__file__).resolve().parent.parent / "core" / "claimers"
+    seen = {}
+    for f in sorted(d.glob("*.py")):
+        try:
+            seen[f] = f.stat().st_mtime
+        except Exception:
+            pass
+    log.info(f"♻️ 领取模块热重载已启用（监视 {len(seen)} 个文件，更新无需重启）")
+
+    while True:
+        await asyncio.sleep(2)
+        for f, m in list(seen.items()):
+            try:
+                cur = f.stat().st_mtime
+            except Exception:
+                continue
+            if abs(cur - m) < 1e-6:
+                continue
+            seen[f] = cur
+            modname = f"core.claimers.{f.stem}"
+            mod = sys.modules.get(modname)
+            if mod is None:
+                continue
+            # 记录模块内定义的类对象，reload 后用新实现覆盖旧类（保持实例引用有效）
+            olds = {n: v for n, v in vars(mod).items()
+                    if isinstance(v, type) and getattr(v, "__module__", "") == modname}
+            try:
+                importlib.reload(mod)
+            except Exception as e:
+                log.exception(f"♻️ 热重载 {modname} 失败: {e}")
+                continue
+            patched = []
+            for n, old_cls in olds.items():
+                new_cls = getattr(mod, n, None)
+                if not isinstance(new_cls, type) or new_cls is old_cls:
+                    continue
+                for k, v in list(new_cls.__dict__.items()):
+                    if k in ("__dict__", "__weakref__"):
+                        continue
+                    setattr(old_cls, k, v)
+                setattr(mod, n, old_cls)  # 后续 import 也拿到打过补丁的类
+                patched.append(n)
+            log.info(f"♻️ 热重载 {modname}: {', '.join(patched) or '模块级函数'}")
