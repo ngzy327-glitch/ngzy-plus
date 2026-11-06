@@ -461,11 +461,16 @@ class VbipayClaimer:
             # 提速 + 反检测拦截，一个路由全做：
             # - disable-devtool 反调试库：拦死，防误判跳官网
             # - 图片/媒体/字体：红包页大图和动画是加载大头，按钮是 DOM 文本不受影响
+            # - 无关业务 API：IM 登录/联系人/banner/提现列表等钱包 App 初始化请求，
+            #   与领取无关，拦掉省 1-2s 页面就绪时间
+            _BLOCK_API = ("/api/im/", "/api/basic/v2/bannerList",
+                          "/api/asset/v2/withdrawal/", "/api/basic/v2/h5Link")
             async def _intercept(route):
                 req = route.request
                 u = req.url
                 # 图片不拦：回点「点击开启」后第二题的资源一旦被截，SDK 初始化直接崩
                 if ("disable-devtool" in u
+                        or any(k in u for k in _BLOCK_API)
                         or req.resource_type in ("media", "font")):
                     await route.abort()
                 else:
@@ -497,9 +502,17 @@ class VbipayClaimer:
                 if now - last_popup_chk > 0.3:
                     last_popup_chk = now
                     try:
-                        if await page.evaluate(
-                                "() => { const t = document.body ? document.body.innerText : '';"
-                                " return t.includes('最新版本') || t.includes('新版本'); }"):
+                        txt = await page.evaluate(
+                            "() => document.body ? document.body.innerText : ''")
+                        # 结果页早退：已抢光/已领完时按钮永不出现，
+                        # 命中即判失败，不再白等满 _CLAIM_BTN_TIMEOUT(12s)
+                        if (any(k in txt for k in EMPTY_KW)
+                                or "手气最佳" in txt or "被抢光" in txt):
+                            log.info(
+                                f"VBiPay 结果页提前判定(免等按钮超时): {txt[:80]!r}")
+                            tm["fail_reason"] = "红包已抢光(结果页提前判定)"
+                            return False, txt
+                        if "最新版本" in txt or "新版本" in txt:
                             await self._close_version_popup(page)
                     except Exception:
                         pass
