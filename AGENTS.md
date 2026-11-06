@@ -67,6 +67,7 @@ Telegram 多账号红包自动领取系统。监听数十个账号加入的群�
 | 坑 | 根因 | 修复 |
 |---|---|---|
 | 领取无声卡死、无日志无记录（2026-11-06，8 小时） | 无超时 RPC 挂起 + 页面并发槽泄漏 | §4.3 全部加超时 + 自愈重置 |
+| "检测到红包"后再次无声（2026-11-07） | `_ensure_browser` 里 `_browser_close()` 裸 await：Chromium 崩溃后 transport 断开，close 永久挂起（`launch_browser` 的 30s 超时没包住它） | close 全部包 `wait_for(5s)`（grabber `_ensure_browser`/`stop`、vbipay `ctx.close()`） |
 | 滑块过了却报"未抢到" | 旧滑块 DOM 残影被误判为新滑块，跳过「点击开启」 | `_SLIDER_VISIBLE_JS` 加图片完整性检查，先点开启再判滑块 |
 | 启动时通知 bot 刷 `/start` | 绑定前未检查已有会话 | `getChat` 预判 |
 | 内存爆到 4.9GB | 每账号独立 Playwright driver | 全局共享 driver（§4.4） |

@@ -430,7 +430,9 @@ class OKPayGrabber:
         try:
             if getattr(self, "_browser_close", None):
                 try:
-                    await self._browser_close()
+                    # close 挂起（transport 已死）5s 后放弃，直接重建，
+                    # 否则 _ensure_browser 永久挂起 → 领取无声卡死
+                    await asyncio.wait_for(self._browser_close(), timeout=5)
                 except Exception:
                     pass
             self._browser, self._browser_close = await asyncio.wait_for(
@@ -450,7 +452,9 @@ class OKPayGrabber:
             await self.notifier.close()
             await self.monitor_notifier.close()
             if self._browser_close:
-                await self._browser_close()
+                await asyncio.wait_for(self._browser_close(), timeout=5)
+        except Exception:
+            pass
         finally:
             if self.client.is_connected():
                 await self.client.disconnect()

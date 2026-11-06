@@ -617,7 +617,8 @@ class VbipayClaimer:
             return False, ""
         finally:
             try:
-                await ctx.close()
+                # transport 断开时 close 会挂起，5s 超时防占满临界区
+                await asyncio.wait_for(ctx.close(), timeout=5)
             except Exception:
                 pass
 
