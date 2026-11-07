@@ -470,7 +470,10 @@ class VbipayClaimer:
         # 极速路径：复用调度方预启动的账号浏览器（webapp 同款模式），
         # 省掉每次领取 ~2s 的 Chromium 冷启动；掉线则回退独立启动一次。
         browser = getattr(self, "browser", None)
-        own_browser = (self._shared_browser_bad or browser is None
+        # getattr 兜底：热重载是就地补丁旧类、不重建实例，
+        # 旧实例没有 __init__ 新增的属性（runner.py 热重载机制）
+        own_browser = (getattr(self, "_shared_browser_bad", False)
+                       or browser is None
                        or not getattr(browser, "is_connected", lambda: False)())
         if own_browser:
             browser = await asyncio.wait_for(self._launch_claim_browser(), 12)
