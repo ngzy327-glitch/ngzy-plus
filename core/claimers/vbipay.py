@@ -36,6 +36,23 @@ _SLIDER_VISIBLE_JS = ("() => [...document.querySelectorAll('#aliyunCaptcha-img')
                       " return e.complete && e.naturalWidth > 0; })")
 
 
+# VBiPay 专用 Playwright driver（与 core.browser._shared_pw 隔离：
+# 主 driver 挂 70+ 常驻浏览器，指令 stall 时独立启动的浏览器会被拖死）
+_vb_pw = None
+_vb_pw_lock: asyncio.Lock | None = None
+
+
+async def _vbipay_pw():
+    global _vb_pw, _vb_pw_lock
+    if _vb_pw_lock is None:
+        _vb_pw_lock = asyncio.Lock()
+    async with _vb_pw_lock:
+        if _vb_pw is None:
+            from playwright.async_api import async_playwright
+            _vb_pw = await async_playwright().start()
+        return _vb_pw
+
+
 def _find_slider_gap(bg, piece):
     """阿里云拼图缺口检测（bg/piece 为已解码的 cv2 图像数组）。
     主：轮廓形状匹配 matchShapes（缺口外形=拼图块剪影，不受背景亮度影响，
@@ -455,8 +472,11 @@ class VbipayClaimer:
         return response.url
 
     async def _launch_claim_browser(self):
-        from core.browser import _shared_pw, config
-        driver = await asyncio.wait_for(_shared_pw(), 5)
+        # 专用 driver：主共享 driver 挂着全部账号的常驻浏览器，
+        # 其 transport stall 会传染 launch/new_context（实测建页面卡死），
+        # VBiPay 独立启动走自己的 Playwright 实例，物理隔离。
+        from core.browser import config
+        driver = await asyncio.wait_for(_vbipay_pw(), 5)
         # Single-process Chromium cannot reliably destroy/recreate isolated
         # contexts. Keep driver sharing, but bound this browser to one claim.
         kwargs = {"headless": config.headless, "args": [
