@@ -169,6 +169,143 @@ def _fetch_img_bytes(src: str):
     return None
 
 
+# —— 千问视觉兜底（复用 webapp 的 VISION_* 配置）——
+# 只在 OpenCV/文本规则连败后触发，正常路径零开销；任何失败都降级回原有逻辑。
+_ai_client = None
+_ai_client_tried = False
+
+
+def _ai_vision_client():
+    global _ai_client, _ai_client_tried
+    if _ai_client is not None or _ai_client_tried:
+        return _ai_client
+    _ai_client_tried = True
+    from core.config import config
+    if not getattr(config, "vision_api_key", ""):
+        return None
+    try:
+        from openai import AsyncOpenAI
+    except ImportError:
+        return None
+    _ai_client = AsyncOpenAI(api_key=config.vision_api_key,
+                             base_url=config.vision_base_url, timeout=12.0)
+    return _ai_client
+
+
+async def _ai_ask(image_png: bytes, prompt: str) -> dict | None:
+    """调千问视觉模型，返回解析出的 JSON dict；任何失败返回 None（调用方降级）。"""
+    client = _ai_vision_client()
+    if client is None:
+        return None
+    from core.config import config
+    b64 = base64.b64encode(image_png).decode()
+    try:
+        resp = await client.chat.completions.create(
+            model=config.vision_model,
+            messages=[{"role": "user", "content": [
+                {"type": "image_url",
+                 "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                {"type": "text", "text": prompt}]}],
+            max_tokens=120, temperature=0.0,
+            extra_body={"enable_thinking": False})
+        text = resp.choices[0].message.content or ""
+        text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+        m = re.search(r"\{.*\}", text, re.DOTALL)
+        return json.loads(m.group()) if m else None
+    except Exception as e:
+        log.info(f"🤖 千问调用失败: {type(e).__name__}: {e}")
+        return None
+
+
+_AI_GAP_PROMPT = (
+    "这是滑块验证码的背景图（宽{w}px 高{h}px），图上叠加了红色竖直标尺线，"
+    "每20像素一条，顶部有红色大号数字标注该线x坐标。\n"
+    "左侧那个清晰的拼图块是待拖动的图块本体，不是缺口，请忽略。\n"
+    "请找到背景中另一个拼图形状的空白凹口（白色半透明、边缘有阴影），"
+    "读出该凹口**左边缘**最接近的标尺线x坐标。\n"
+    "只输出JSON：{{\"x\": 数字}}；无法确定输出{{\"x\": -1}}。")
+
+
+def _piece_origin(piece):
+    """拼图块 alpha 包围盒 (px0, py0, pw, ph)；无效返回 None。"""
+    import numpy as np
+    import cv2
+    if piece is None or piece.ndim != 3 or piece.shape[2] != 4:
+        return None
+    amask = (piece[:, :, 3] > 30).astype(np.uint8) * 255
+    cnts, _ = cv2.findContours(amask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return None
+    return cv2.boundingRect(max(cnts, key=cv2.contourArea))
+
+
+async def _ai_find_gap(bg, px0: int, pw: int):
+    """OpenCV 连败后的千问兜底：背景图叠加标尺线后问缺口左边缘 x。
+    返回自然像素位移（gx - px0）或 None。闭环校正可容忍 ±60px 初值误差，
+    所以 AI 只需大致定位（实测误差 4~14px，一条闭环即收敛）。"""
+    import cv2
+    h, w = bg.shape[:2]
+    ann = bg[:, :, :3].copy()
+    for x in range(20, w, 20):
+        cv2.line(ann, (x, 0), (x, h), (0, 0, 255), 1)
+        # 大号数字：实测小字（0.28）模型读不准会反复输出同一坐标
+        cv2.putText(ann, str(x), (max(0, x - 11), 16),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 255), 1)
+    ok, buf = cv2.imencode(".png", ann)
+    if not ok:
+        return None
+    t0 = time.time()
+    data = await _ai_ask(buf.tobytes(), _AI_GAP_PROMPT.format(w=w, h=h))
+    if not data:
+        return None
+    try:
+        gx = int(float(data.get("x", -1)))
+    except (TypeError, ValueError):
+        return None
+    if not (30 < gx <= w - pw):
+        log.info(f"🤖 千问缺口坐标不可信: x={gx}（图宽{w}，拼图宽{pw}）")
+        return None
+    log.info(f"🤖 千问兜底: 缺口左缘 x={gx}（耗时 {time.time() - t0:.1f}s）")
+    return float(gx - px0)
+
+
+_AI_PAGE_PROMPT = (
+    "这是 VBiPay 钱包红包领取页的手机截图（宽{w} 高{h}像素，坐标与图像像素一致）。\n"
+    "判断页面状态，只输出 JSON（四选一）：\n"
+    "{{\"action\":\"claim\",\"x\":数字,\"y\":数字}} — 有可点击的领取红包按钮"
+    "（如「点击开启/開/领取红包」），给按钮中心坐标\n"
+    "{{\"action\":\"dismiss\",\"x\":数字,\"y\":数字}} — 有版本更新/公告/弹窗遮挡，"
+    "给关闭控件（×/稍后再说/我知道了）中心坐标\n"
+    "{{\"action\":\"terminal\",\"note\":\"一句话原因\"}} — 红包已抢完/已过期/已领取过\n"
+    "{{\"action\":\"unknown\"}} — 无法判断或页面仍在加载")
+
+
+async def _ai_page_judge(page):
+    """观测静默期的千问页面裁判：识别规则未覆盖的按钮/更新弹窗/终态。
+    返回 (action, x, y, note) 或 None。"""
+    try:
+        shot = await asyncio.wait_for(page.screenshot(), 3)
+    except Exception:
+        return None
+    vp = page.viewport_size or {"width": 420, "height": 780}
+    data = await _ai_ask(shot, _AI_PAGE_PROMPT.format(w=vp["width"], h=vp["height"]))
+    if not data:
+        return None
+    action = str(data.get("action", ""))
+    note = str(data.get("note", ""))[:80]
+    try:
+        x = int(float(data.get("x", 0)))
+        y = int(float(data.get("y", 0)))
+    except (TypeError, ValueError):
+        x = y = 0
+    if action in ("claim", "dismiss"):
+        if not (0 < x < vp["width"] and 0 < y < vp["height"]):
+            return None
+    elif action != "terminal":
+        return None
+    return action, x, y, note
+
+
 # 领取按钮渲染瞬间自动点击（MutationObserver，<50ms），不等 Python 轮询。
 # 点击后置 window.__vbAutoClicked，驱动循环读取并计入 tm["clicked"]，
 # 保证详情页防误报等基于 clicked 的判定语义不变。
@@ -766,6 +903,32 @@ class VbipayClaimer:
                 # 静默观测心跳：页面白屏/未渲染/被风控页拦截时日志完全无迹可查
                 log.info("VBiPay 观测 %.0fs: slider=%s clicked=%s 正文=%r",
                          idle * 0.1, slider, bool(tm.get("clicked")), text[:80])
+            # 规则无法识别的页面（改版/更新通知/意外弹窗）：10s 起每 15s 请千问裁判。
+            # 仅在未点击领取前启用——点击后等回执走原有逻辑，避免 AI 误点
+            if not tm.get("clicked") and idle >= 100 and (idle - 100) % 150 == 0:
+                judged = await asyncio.wait_for(_ai_page_judge(page), 16)
+                if judged:
+                    action, jx, jy, note = judged
+                    log.info(f"🤖 千问页面裁判: {action} ({jx},{jy}) {note}")
+                    if action == "claim":
+                        try:
+                            await asyncio.wait_for(page.mouse.click(jx, jy), 2)
+                            tm["clicked"] = time.time()
+                            tm["submit"] = tm["clicked"]
+                            self._mark(tm, "submit")
+                            tm["claim_clicks"] = tm.setdefault("claim_clicks", 0) + 1
+                        except Exception:
+                            pass
+                    elif action == "dismiss":
+                        # 关更新/公告弹窗，不计入 clicked（不影响防误报语义）
+                        try:
+                            await asyncio.wait_for(page.mouse.click(jx, jy), 2)
+                        except Exception:
+                            pass
+                    elif action == "terminal":
+                        tm["fail_reason"] = note or "页面终态（千问判定）"
+                        self._mark(tm, "packet_terminal")
+                        return False, text
             await asyncio.sleep(0.1)
 
     async def _dismiss_notice(self, page) -> bool:
@@ -887,6 +1050,7 @@ class VbipayClaimer:
 
         need_refresh = False
         det_retried = False
+        ai_tried = False  # 每题只兜底一次（OpenCV 连败后），避免每题都付 AI 延迟
         attempt = 0        # 只统计「换题重来」次数；等半帧/同题重拍不计入
         slider_no = 0
         blank_waits = 0
@@ -908,6 +1072,7 @@ class VbipayClaimer:
                 except Exception:
                     pass
                 det_retried = False  # 新题允许先同题重拍一次再判死
+                ai_tried = False     # 新题恢复一次千问兜底机会
 
             geom = None
             for _ in range(20):  # 最多等 1.6s（80ms 密轮询）：SDK 正常 <1s 渲染
@@ -1004,9 +1169,25 @@ class VbipayClaimer:
                     log.info("🧩 同题重拍一次再判（排除过渡渲染半帧）")
                     await asyncio.sleep(0.6)
                     continue
-                need_refresh = True
-                attempt += 1
-                continue
+                if not ai_tried:
+                    # OpenCV 连败：千问视觉兜底一次再决定换题（闭环校正兜底精度）
+                    ai_tried = True
+                    box = _piece_origin(piece)
+                    if box:
+                        try:
+                            mv = await asyncio.wait_for(
+                                _ai_find_gap(bg, box[0], box[2]), 15)
+                        except Exception:
+                            mv = None
+                        if mv is not None:
+                            move_natural = mv
+                            log.info(f"🧩 采用千问兜底位移 {mv:.0f}px")
+                        else:
+                            log.info("🧩 千问兜底未识别，换题")
+                if move_natural is None:
+                    need_refresh = True
+                    attempt += 1
+                    continue
             target_piece = move_natural * geom["bgRect"]["w"] / geom["naturalW"]
             hx = geom["slRect"]["x"] + geom["slRect"]["w"] / 2
             hy = geom["slRect"]["y"] + geom["slRect"]["h"] / 2
