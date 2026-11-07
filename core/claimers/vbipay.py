@@ -589,6 +589,23 @@ class VbipayClaimer:
                                 "Telegram-Android/11.4.2")), 8)
             page = await asyncio.wait_for(ctx.new_page(), 8)
             page.set_default_timeout(1200)
+            # 拦截字体/媒体/统计请求：2 核机器上省下载与排版时间，
+            # 领取页与阿里盾 SDK 必需的图/脚本/XHR 全部放行
+            async def _block_noise(route):
+                try:
+                    if route.request.resource_type in ("font", "media"):
+                        return await route.abort()
+                    u = route.request.url
+                    if any(k in u for k in ("umeng", "cnzz", "google-analytics",
+                                            "googletagmanager", "/log.gif", "beacon")):
+                        return await route.abort()
+                except Exception:
+                    pass
+                return await route.continue_()
+            try:
+                await asyncio.wait_for(page.route("**/*", _block_noise), 3)
+            except Exception:
+                pass
             # add_init_script expects executable code, not an uncalled arrow function.
             await asyncio.wait_for(page.add_init_script(
                 "(" + _TG_WEBAPP_EMULATE_JS + ")();\n(" + _AUTO_CLICK_JS + ")();"), 5)
@@ -891,7 +908,7 @@ class VbipayClaimer:
                 det_retried = False  # 新题允许先同题重拍一次再判死
 
             geom = None
-            for _ in range(12):  # 最多等 2.4s：SDK 正常 <1s 渲染，慢等只会白耗
+            for _ in range(20):  # 最多等 1.6s（80ms 密轮询）：SDK 正常 <1s 渲染
                 try:
                     geom = await asyncio.wait_for(page.evaluate("""() => {
                       const pick = sel => [...document.querySelectorAll(sel)]
@@ -915,7 +932,7 @@ class VbipayClaimer:
                     geom = None
                 if geom:
                     break
-                await asyncio.sleep(0.2)
+                await asyncio.sleep(0.08)
             if not geom:
                 if not await asyncio.wait_for(page.evaluate(_SLIDER_VISIBLE_JS), 3):
                     return None
@@ -940,22 +957,26 @@ class VbipayClaimer:
             # 背景用截图（合成器输出，含缺口覆盖层，免疫跨域 canvas 污染）；
             # 拼图用 src 直取（保留 alpha，data:/URL 均可）
             clip = geom["bgRect"]
-            try:
-                shot = await asyncio.wait_for(page.screenshot(
+            # 截图与拼图网络取图并行，省一次串行往返（各带独立超时）
+            shot_r, piece_bytes = await asyncio.gather(
+                asyncio.wait_for(page.screenshot(
                     clip={"x": clip["x"], "y": clip["y"],
-                          "width": clip["w"], "height": clip["h"]}), 3)
-            except Exception as e:
-                log.info(f"🧩 滑块背景截图失败: {e}")
+                          "width": clip["w"], "height": clip["h"]}), 3),
+                asyncio.wait_for(asyncio.to_thread(_fetch_img_bytes, geom["pzSrc"]), 9),
+                return_exceptions=True)
+            if isinstance(shot_r, Exception):
+                log.info(f"🧩 滑块背景截图失败: {shot_r}")
                 shot_fails += 1
                 if shot_fails >= 3:
                     attempt += 1
                     shot_fails = 0
                 continue
+            shot = shot_r
+            if isinstance(piece_bytes, Exception):
+                piece_bytes = None
             bg = cv2.imdecode(np.frombuffer(shot, np.uint8), cv2.IMREAD_UNCHANGED)
             bg = cv2.resize(bg, (geom["naturalW"], geom["naturalH"]),
                             interpolation=cv2.INTER_AREA)
-            piece_bytes = await asyncio.wait_for(
-                asyncio.to_thread(_fetch_img_bytes, geom["pzSrc"]), 9)
             piece = (cv2.imdecode(np.frombuffer(piece_bytes, np.uint8),
                                   cv2.IMREAD_UNCHANGED) if piece_bytes else None)
 
@@ -1072,8 +1093,9 @@ class VbipayClaimer:
             await asyncio.wait_for(page.mouse.up(), 3)
 
             verdict = None
-            for _ in range(24):
-                await asyncio.sleep(0.22)
+            for _vi in range(24):
+                # 前 0.6s 密轮询（多数判定在释放后 0.3s 内返回），之后降频
+                await asyncio.sleep(0.1 if _vi < 6 else 0.22)
                 try:
                     if not await asyncio.wait_for(page.evaluate(_SLIDER_VISIBLE_JS), 3):
                         verdict = "pass"  # 滑块 UI 消失或隐藏（通过后 SDK 只隐藏不移除）
