@@ -8,6 +8,7 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import random
 import re
 import time
@@ -80,7 +81,9 @@ def _find_slider_gap(bg, piece):
         template = piece_edges[py0:py0 + ph, px0:px0 + pw]
         res = cv2.matchTemplate(edges, template, cv2.TM_CCOEFF_NORMED)
         _, max_val, _, max_loc = cv2.minMaxLoc(res)
-        if max_val > 0.25:
+        # 与形状匹配一致的 x>30 过滤：缺口必在左起 30px 之后，
+        # 否则会把拼图块的「初始位置」误当缺口（实测 x=2 原地空拖被判 fail）
+        if max_val > 0.25 and max_loc[0] > 30:
             return float(max_loc[0] - px0), f"模板匹配 val={max_val:.3f} x={max_loc[0]}"
     except Exception as _e:
         pass
@@ -207,6 +210,9 @@ class VbipayClaimer:
         self._claim_lock = asyncio.Lock()
         # 关注状态缓存：已确认关注后不再每次领取都查一遍（省一次 API 往返）
         self._follow_ok = False
+        # 共享浏览器半死（is_connected 报活但调用挂起）时置位：
+        # 进程内不再尝试复用，直接独立启动（实测挂起 40s 耗尽全部预算）
+        self._shared_browser_bad = False
 
     @staticmethod
     def _mark(tm: dict, stage: str):
@@ -464,24 +470,29 @@ class VbipayClaimer:
         # 极速路径：复用调度方预启动的账号浏览器（webapp 同款模式），
         # 省掉每次领取 ~2s 的 Chromium 冷启动；掉线则回退独立启动一次。
         browser = getattr(self, "browser", None)
-        own_browser = not (browser is not None
-                           and getattr(browser, "is_connected", lambda: False)())
+        own_browser = (self._shared_browser_bad or browser is None
+                       or not getattr(browser, "is_connected", lambda: False)())
         if own_browser:
-            browser = await asyncio.wait_for(self._launch_claim_browser(), 15)
+            browser = await asyncio.wait_for(self._launch_claim_browser(), 12)
         ctx = None
         try:
             try:
+                # 共享浏览器挂起不会抛异常只会干等：4s 快速失败换兜底，
+                # 8s 慢失败会把 40s 总预算耗光（实测 create_page 卡死两次）
                 ctx = await asyncio.wait_for(browser.new_context(
                     viewport={"width": 420, "height": 780}, is_mobile=True,
                     has_touch=True, locale="zh-CN",
                     user_agent=("Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
                                 "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 "
-                                "Telegram-Android/11.4.2")), 8)
+                                "Telegram-Android/11.4.2")),
+                    8 if own_browser else 4)
             except Exception:
                 if own_browser:
                     raise
-                # 共享浏览器 context 创建失败（单进程内核偶发）：回退独立启动
-                browser = await asyncio.wait_for(self._launch_claim_browser(), 15)
+                # 共享浏览器 context 创建失败/挂起：进程内永久回退独立启动
+                self._shared_browser_bad = True
+                log.warning("VBiPay 共享浏览器不可用，本次起改用独立 Chromium")
+                browser = await asyncio.wait_for(self._launch_claim_browser(), 12)
                 own_browser = True
                 ctx = await asyncio.wait_for(browser.new_context(
                     viewport={"width": 420, "height": 780}, is_mobile=True,
@@ -684,14 +695,44 @@ class VbipayClaimer:
 
     @staticmethod
     async def _slider_move(page, hx, hy, from_x, to_x):
-        """分段平滑移动（ease-out + 纵向微抖），拟人手。"""
+        """拟人拖拽轨迹（对抗行为检测，实测标准 ease-out 被阿里云盾识别）：
+        前快后慢的非对称变速 + 低频正弦手颤 + 偶发 1-2px 回退 +
+        长距离先过冲 4-12px 再回调（真人最显著特征）。比匀速快约 0.3-0.6s。"""
         dist = to_x - from_x
-        steps = max(3, min(18, int(abs(dist) / 6)))
+        if abs(dist) < 1:
+            return
+        steps = max(6, min(22, int(abs(dist) / 8)))
+        overshoot = random.uniform(4, 12) if dist > 60 else 0.0
+        pts = []
         for i in range(1, steps + 1):
             t = i / steps
-            cur = from_x + dist * (1 - (1 - t) ** 2)
-            await asyncio.wait_for(page.mouse.move(hx + cur, hy + random.uniform(-1.2, 1.2)), 3)
-            await asyncio.sleep(random.uniform(0.003, 0.009))
+            # 前 70% 走完约 90% 路程，末端明显减速（指数 2.2 比 2.0 更前倾）
+            pts.append(from_x + (dist + overshoot) * (1 - (1 - t) ** 2.2))
+        if overshoot:
+            back = max(2, steps // 4)
+            for i in range(1, back + 1):
+                pts.append(from_x + dist + overshoot * (1 - i / back))
+        n = len(pts)
+        for i, cur in enumerate(pts):
+            jx = math.sin(i * 0.9) * 0.8
+            jy = math.sin(i * 1.3) * random.uniform(0.6, 1.6)
+            if 2 < i < n - 2 and random.random() < 0.08:
+                cur -= random.uniform(1, 2)  # 偶发微回退
+            await asyncio.wait_for(page.mouse.move(hx + cur + jx, hy + jy), 3)
+            # 末端步进间隔拉长，模拟到位前的减速确认
+            await asyncio.sleep(random.uniform(0.008, 0.026)
+                                * (1.6 if i > n * 0.7 else 1.0))
+
+    @staticmethod
+    async def _approach_handle(page, hx, hy):
+        """拖拽前从手柄左上方随机位置曲线滑入：真人不会瞬移到滑块中心。"""
+        sx, sy = hx - random.uniform(80, 200), hy + random.uniform(-60, 30)
+        for i in range(1, 7):
+            t = i / 6
+            await asyncio.wait_for(page.mouse.move(
+                sx + (hx - sx) * (1 - (1 - t) ** 2),
+                sy + (hy - sy) * t + math.sin(t * 3) * 2), 3)
+            await asyncio.sleep(random.uniform(0.01, 0.03))
 
     async def _solve_slider(self, page, tm: dict):
         """滑块出现则求解。True=通过 / False=出现但失败 / None=未出现（直接出结果）。"""
@@ -806,6 +847,7 @@ class VbipayClaimer:
 
             # 直接按下开拖：加速曲线下起步 12px 拼图只动 ~1px，任何"跟手自检"都会误报，
             # 而松手会触发 SDK 验证失败并刷新题目——绝不在中途松手。
+            await asyncio.wait_for(self._approach_handle(page, hx, hy), 3)
             await asyncio.wait_for(page.mouse.move(hx + random.uniform(-1, 1),
                                   hy + random.uniform(-1, 1)), 3)
             await asyncio.wait_for(page.mouse.down(), 3)
