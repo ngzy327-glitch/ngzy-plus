@@ -44,6 +44,11 @@ _vb_pw_lock: asyncio.Lock | None = None
 # 指纹实现版本：改 core/fingerprint.py 的算法后 +1，旧实例缓存自动作废
 _FP_BUILD = 3
 
+# 单次领取的总预算（含排队等锁）：任何阶段卡死都必须在此时间内自愈复位，
+# 绝不影响下一个红包。常量化以便回归测试用打小值验证卡死恢复。
+_CLAIM_TOTAL_S = 75
+_CLAIM_INNER_S = 70
+
 
 async def _vbipay_pw():
     global _vb_pw, _vb_pw_lock
@@ -480,16 +485,22 @@ class VbipayClaimer:
             tm.pop(key, None)
         # Includes lock acquisition: queued packets must not wait indefinitely.
         try:
-            async with asyncio.timeout(75):
+            async with asyncio.timeout(_CLAIM_TOTAL_S):
                 async with self._claim_lock:
                     return await asyncio.wait_for(
-                        self._claim_locked(start_param, tm, bot_username), 70)
+                        self._claim_locked(start_param, tm, bot_username),
+                        _CLAIM_INNER_S)
         except TimeoutError:
             last = tm.get("step", "unknown")
             self._mark(tm, "timeout")
             tm["fail_reason"] = f"领取超时（最后阶段: {last}，未确认到账）"
             return ClaimResult(False, winner="vbipay", retryable=True,
                                error_reason=tm["fail_reason"])
+        finally:
+            # 无论成功/失败/卡死超时，锁都已随上下文释放、页面资源已在
+            # _do_claim_page 的 finally 清理——账号回到可领状态等下一个红包
+            log.info("VBiPay 本次领取结束已复位，等待下一个红包（step=%s）",
+                     tm.get("step", "unknown"))
 
     async def _claim_locked(self, start_param: str, tm: dict,
                             bot_username: str) -> ClaimResult:

@@ -434,3 +434,33 @@ class FingerprintTests(unittest.TestCase):
         self.assertGreaterEqual(len(uas), 8)
         # 同账号指纹种子不含可逆账号信息（标签无会话串）
         self.assertNotIn('acc-0', profile_for_key('acc-0')['label'])
+
+
+class RecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stuck_claim_self_recovers(self):
+        """领取卡死在任意阶段：必须在总预算内超时返回、锁释放、
+        账号立即可以处理下一个红包（不得把卡死传染给后续领取）。"""
+        import time as _time
+        import core.claimers.vbipay as vb
+        claimer = VbipayClaimer(None, None)
+
+        async def hang(*a, **k):
+            await asyncio.sleep(60)  # 模拟页面/SDK 永久挂起
+        claimer._claim_locked = hang
+        old_total, old_inner = vb._CLAIM_TOTAL_S, vb._CLAIM_INNER_S
+        vb._CLAIM_TOTAL_S, vb._CLAIM_INNER_S = 0.3, 0.25
+        try:
+            t0 = _time.monotonic()
+            r = await claimer.claim('rp_STUCK', {})
+            self.assertLess(_time.monotonic() - t0, 2)
+            self.assertFalse(r.ok)
+            self.assertIn('超时', r.error_reason)
+            # 账号锁必须已释放（泄漏则下一个红包永远排队）
+            self.assertFalse(claimer._claim_lock.locked())
+            # 紧接着的下一个红包能立即进入处理（同样快速超时而非死等）
+            t1 = _time.monotonic()
+            r2 = await claimer.claim('rp_NEXT', {})
+            self.assertLess(_time.monotonic() - t1, 2)
+            self.assertFalse(r2.ok)
+        finally:
+            vb._CLAIM_TOTAL_S, vb._CLAIM_INNER_S = old_total, old_inner
