@@ -430,10 +430,13 @@ class VbipayClaimer:
                 self._do_claim_page(bot_entity, url, tm), timeout=40)
         except asyncio.TimeoutError:
             last = tm.get("step", "unknown")
+            last_page = tm.get("last_page") or ""
             tm["fail_reason"] = f"页面操作超时（最后阶段: {last}）"
             self._mark(tm, "timeout")
-            log.error("VBiPay 页面操作总超时，已释放并发槽")
-            return False, "页面操作总超时"
+            log.error("VBiPay 页面操作总超时（阶段=%s 页面=%r），已释放并发槽",
+                      last, last_page[:80])
+            # 带上最后观测到的页面内容：超时不再只留一句「总超时」无法归因
+            return False, last_page or "页面操作总超时"
         finally:
             PAGE_SEMAPHORE.release()
 
@@ -559,13 +562,21 @@ class VbipayClaimer:
         last_click = 0.0
         last_label = None
         verification_grace_until = 0.0
+        eval_fails = 0
+        idle = 0
         while True:
             try:
                 obs = json.loads(await asyncio.wait_for(
                     page.evaluate(_OBSERVE_JS), 3))
                 text, slider = obs.get("t", ""), bool(obs.get("s"))
+                eval_fails = 0
             except Exception:
                 obs, text, slider = {}, "", False
+                eval_fails += 1
+                if eval_fails in (5, 30):
+                    log.warning("VBiPay 页面观测 evaluate 连续失败 x%d", eval_fails)
+            # 留存最后观测：超时/静默时供日志与 DB 归因（09:40 实测 32s 全静默）
+            tm["last_page"] = text[:300]
             # JS 自动点击与驱动循环点击同权：计入 clicked，保持防重复提交语义
             if obs.get("c") and not tm.get("clicked"):
                 tm["clicked"] = time.time()
@@ -658,6 +669,11 @@ class VbipayClaimer:
                     tm["claim_clicks"] = clicks + 1
                     last_label, last_click = label, now
                     self._mark(tm, "confirm")
+            idle += 1
+            if idle % 50 == 0:
+                # 静默观测心跳：页面白屏/未渲染/被风控页拦截时日志完全无迹可查
+                log.info("VBiPay 观测 %.0fs: slider=%s clicked=%s 正文=%r",
+                         idle * 0.1, slider, bool(tm.get("clicked")), text[:80])
             await asyncio.sleep(0.1)
 
     async def _dismiss_notice(self, page) -> bool:
