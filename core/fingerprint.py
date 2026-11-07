@@ -40,10 +40,8 @@ _SEC_CH_UA_TPL = '"Android WebView";v="{v}", "Not?A_Brand";v="24", "Chromium";v=
 
 # JS 注入模板：%(...)s 占位由 profile_for_key 填充（字符串一律走 json.dumps 转义）
 _INIT_JS = """(() => {
-  // 逐账号确定性伪随机：同账号每次注入的噪声位置一致（Canvas 哈希跨会话稳定）
+  // 逐账号种子：Canvas 噪声等派生量由它确定，保证同账号跨会话指纹一致
   const SEED = %(seed)d;
-  const srand = i => { let x = (SEED ^ Math.imul(i + 1, 2654435761)) >>> 0;
-    x ^= x << 13; x ^= x >>> 17; x ^= x << 5; return (x >>> 0) / 4294967296; };
   const nav = Object.getPrototypeOf(navigator);
   const def = (o, k, v) => { try {
     Object.defineProperty(o, k, {get: () => v, configurable: true}); } catch (e) {} };
@@ -80,20 +78,44 @@ _INIT_JS = """(() => {
   };
   patchGL(window.WebGLRenderingContext && window.WebGLRenderingContext.prototype);
   patchGL(window.WebGL2RenderingContext && window.WebGL2RenderingContext.prototype);
-  // Canvas 指纹噪声：只扰动测量出口（getImageData/toDataURL），不影响绘制；
-  // LSB 翻转 24 个像素，视觉不可见但 toDataURL 哈希逐账号互异
-  const noise = data => { for (let i = 0; i < 24; i++) {
-    data[Math.floor(srand(i) * data.length / 4) * 4] ^= 1; } };
+  // Canvas 指纹噪声：只扰动测量出口（getImageData/toDataURL），不影响绘制。
+  // 关键：噪声按「种子+读取区域」确定性生成——同一 canvas 同区域重复读取
+  // 结果完全一致（真机指纹是会话内稳定的，随机漂移反而更可疑）；
+  // 不同账号种子不同 → toDataURL 哈希逐账号互异。
+  // 手法：对区域内约 1/4 像素的红色通道翻转 LSB（±1/255 视觉不可见，
+  // 但足以改变 PNG 字节与哈希；对验证码 SDK 的像素读取无影响）。
+  const noiseRegion = (data, sx, sy) => {
+    const n = data.length >> 2;
+    // xorshift32 而非 LCG：LCG 低 2 位周期只有 4，图案会退化成 1100 循环，
+    // 不同种子产生相同噪声（实测撞哈希）；xorshift 取高位散度足够。
+    let s = (SEED ^ Math.imul(sx | 0, 73856093)
+             ^ Math.imul(sy | 0, 19349663) ^ n) >>> 0;
+    if (s === 0) s = 0x9E3779B9;
+    for (let i = 0; i < n; i++) {
+      s ^= s << 13; s >>>= 0;
+      s ^= s >>> 17;
+      s ^= s << 5; s >>>= 0;
+      if (((s >>> 8) & 3) === 0) data[i * 4] ^= 1;
+    }
+  };
   const origGI = CanvasRenderingContext2D.prototype.getImageData;
   CanvasRenderingContext2D.prototype.getImageData = function (...a) {
-    const r = origGI.apply(this, a); noise(r.data); return r; };
+    const r = origGI.apply(this, a);
+    noiseRegion(r.data, a[0], a[1]); return r; };
+  // toDataURL：每个 canvas 只在首次导出前扰动一次并记住，之后输出恒定。
+  // 区域取整幅（上限 1024x1024）：扰动像素数足够大，跨账号图案空间才够散，
+  // 否则小画布（如 8x10）只有几百种图案，不同账号会撞哈希。
+  const noised = new WeakSet();
   const origTD = HTMLCanvasElement.prototype.toDataURL;
   HTMLCanvasElement.prototype.toDataURL = function (...a) {
     try {
       const ctx = this.getContext('2d');
-      if (ctx && this.width > 8 && this.height > 1) {
-        const d = origGI.call(ctx, 0, 0, 8, 1);
-        noise(d.data); ctx.putImageData(d, 0, 0);
+      const w = Math.min(this.width, 1024), h = Math.min(this.height, 1024);
+      if (ctx && !noised.has(this) && w > 0 && h > 0) {
+        const d = origGI.call(ctx, 0, 0, w, h);
+        noiseRegion(d.data, 0, 0);
+        ctx.putImageData(d, 0, 0);
+        noised.add(this);
       }
     } catch (e) {}
     return origTD.apply(this, a);

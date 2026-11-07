@@ -20,7 +20,6 @@ from telethon.tl import functions, types
 
 from core.browser import PAGE_SEMAPHORE
 from core.buttons import btn_type, btn_url
-from core.fingerprint import profile_for_key
 from .base import ClaimResult, derive_error_reason
 
 log = logging.getLogger("core.vbipay")
@@ -41,6 +40,9 @@ _SLIDER_VISIBLE_JS = ("() => [...document.querySelectorAll('#aliyunCaptcha-img')
 # 主 driver 挂 70+ 常驻浏览器，指令 stall 时独立启动的浏览器会被拖死）
 _vb_pw = None
 _vb_pw_lock: asyncio.Lock | None = None
+
+# 指纹实现版本：改 core/fingerprint.py 的算法后 +1，旧实例缓存自动作废
+_FP_BUILD = 3
 
 
 async def _vbipay_pw():
@@ -398,6 +400,26 @@ _TG_WEBAPP_EMULATE_JS = """() => {
 }"""
 
 
+def _load_fingerprint(key: str):
+    """取账号指纹档案。core.fingerprint 单独改过时按 mtime 自刷新：
+    claimers 热重载只重执行本文件，sys.modules 里旧的 fingerprint 模块
+    不会自动失效，不加这层就得重启进程才能生效。"""
+    try:
+        import importlib
+        import pathlib
+
+        import core.fingerprint as fpm
+
+        mtime = pathlib.Path(fpm.__file__).stat().st_mtime
+        if getattr(fpm, "_FP_MTIME", None) != mtime:
+            fpm = importlib.reload(fpm)
+            fpm._FP_MTIME = mtime
+        return fpm.profile_for_key(key)
+    except Exception:
+        from core.fingerprint import profile_for_key
+        return profile_for_key(key)
+
+
 class VbipayClaimer:
     """VBiPay 网页领取器。极速路径复用调度方预启动的账号浏览器
     （webapp 同款模式，省 ~2s 冷启动）；共享浏览器掉线或建 context
@@ -421,7 +443,8 @@ class VbipayClaimer:
         同账号跨重启不变、不同账号互异（指纹隔离，拆散设备集群特征）。
         热重载是就地补丁旧类，旧实例没有 _fp 属性，走 getattr 兜底重建。"""
         fp = getattr(self, "_fp", None)
-        if fp is None:
+        # 指纹实现版本：升级后旧实例的缓存自动作废并重算（热重载不改实例属性）
+        if fp is None or getattr(self, "_fp_build", None) != _FP_BUILD:
             key = ""
             try:
                 saved = self.client.session.save()
@@ -432,9 +455,10 @@ class VbipayClaimer:
             if not key:
                 # 测试/异常场景：退化为对象标识（同进程内稳定即可）
                 key = f"anon:{id(self.client)}"
-            fp = profile_for_key(key)
+            fp = _load_fingerprint(key)
             log.info("VBiPay 指纹档案: %s", fp["label"])
             self._fp = fp
+            self._fp_build = _FP_BUILD
         return fp
 
     @staticmethod
