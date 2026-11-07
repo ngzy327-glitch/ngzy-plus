@@ -920,7 +920,7 @@ class VbipayClaimer:
                     tm["fail_reason"] = "滑块验证未通过"
                     return False, await asyncio.wait_for(self._body_text(page), 3)
                 last_label = None
-                verification_grace_until = time.monotonic() + 1.0
+                verification_grace_until = time.monotonic() + 0.6
                 self._mark(tm, "verified")
                 # Do not click through an actually visible challenge; reobserve first.
                 await asyncio.sleep(0.1)
@@ -1036,11 +1036,13 @@ class VbipayClaimer:
     async def _slider_move(page, hx, hy, from_x, to_x):
         """拟人拖拽轨迹（对抗行为检测，实测标准 ease-out 被阿里云盾识别）：
         前快后慢的非对称变速 + 低频正弦手颤 + 偶发 1-2px 回退 +
-        长距离先过冲 4-12px 再回调（真人最显著特征）。比匀速快约 0.3-0.6s。"""
+        长距离先过冲 4-12px 再回调（真人最显著特征）。
+        轨迹形状不变、节奏压缩：CDP mouse.move 本身有 ~10ms 往返，
+        实际事件间隔仍落在真人快滑区间（15-30ms/step，全程 0.3-0.5s）。"""
         dist = to_x - from_x
         if abs(dist) < 1:
             return
-        steps = max(6, min(22, int(abs(dist) / 8)))
+        steps = max(5, min(18, int(abs(dist) / 10)))
         overshoot = random.uniform(4, 12) if dist > 60 else 0.0
         pts = []
         for i in range(1, steps + 1):
@@ -1059,19 +1061,19 @@ class VbipayClaimer:
                 cur -= random.uniform(1, 2)  # 偶发微回退
             await asyncio.wait_for(page.mouse.move(hx + cur + jx, hy + jy), 3)
             # 末端步进间隔拉长，模拟到位前的减速确认
-            await asyncio.sleep(random.uniform(0.008, 0.026)
-                                * (1.6 if i > n * 0.7 else 1.0))
+            await asyncio.sleep(random.uniform(0.005, 0.016)
+                                * (1.5 if i > n * 0.7 else 1.0))
 
     @staticmethod
     async def _approach_handle(page, hx, hy):
         """拖拽前从手柄左上方随机位置曲线滑入：真人不会瞬移到滑块中心。"""
         sx, sy = hx - random.uniform(80, 200), hy + random.uniform(-60, 30)
-        for i in range(1, 7):
-            t = i / 6
+        for i in range(1, 5):
+            t = i / 4
             await asyncio.wait_for(page.mouse.move(
                 sx + (hx - sx) * (1 - (1 - t) ** 2),
                 sy + (hy - sy) * t + math.sin(t * 3) * 2), 3)
-            await asyncio.sleep(random.uniform(0.01, 0.03))
+            await asyncio.sleep(random.uniform(0.006, 0.018))
 
     async def _solve_slider(self, page, tm: dict):
         """滑块出现则求解。True=通过 / False=出现但失败 / None=未出现（直接出结果）。"""
@@ -1108,8 +1110,8 @@ class VbipayClaimer:
                     old_src = await asyncio.wait_for(page.evaluate(
                         "() => (document.querySelector('#aliyunCaptcha-img')||{}).src || ''"), 3)
                     await asyncio.wait_for(page.click("#aliyunCaptcha-btn-refresh", timeout=2000), 3)
-                    for _ in range(16):
-                        await asyncio.sleep(0.2)
+                    for _ in range(24):
+                        await asyncio.sleep(0.1)
                         cur = await asyncio.wait_for(page.evaluate(
                             "() => (document.querySelector('#aliyunCaptcha-img')||{}).src || ''"), 3)
                         if cur and cur != old_src:
@@ -1245,14 +1247,14 @@ class VbipayClaimer:
             await asyncio.wait_for(page.mouse.move(hx + random.uniform(-1, 1),
                                   hy + random.uniform(-1, 1)), 3)
             await asyncio.wait_for(page.mouse.down(), 3)
-            await asyncio.sleep(random.uniform(0.18, 0.35))  # 握住停顿
+            await asyncio.sleep(random.uniform(0.09, 0.16))  # 握住停顿
             # 等 SDK 拖拽监听器就绪：挂载晚于图片渲染，按早了拼图是死的。
-            # 按住不放试动 +10px，手柄实际位置跟上才算活；最多等 ~2.4s。
+            # 按住不放试动 +10px，手柄实际位置跟上才算活；最多等 ~1.4s。
             sl_x0 = geom["slRect"]["x"]
             alive = False
             for _w in range(8):
                 await asyncio.wait_for(page.mouse.move(hx + 10, hy + random.uniform(-1, 1), steps=2), 3)
-                await asyncio.sleep(0.18)
+                await asyncio.sleep(0.09)
                 try:
                     sl_x = await asyncio.wait_for(page.evaluate(
                         "() => { const vis = e => { if (!e || e.offsetWidth <= 0"
@@ -1319,13 +1321,13 @@ class VbipayClaimer:
             else:
                 log.info(f"🧩 闭环未收敛: 拼图={p:.1f} 目标={target_piece:.1f}")
             log.info(f"🧩 释放: 手柄x={cur:.1f} 拼图={p:.1f} 目标={target_piece:.1f} 步数={_step + 1}")
-            await asyncio.sleep(random.uniform(0.12, 0.25))
+            await asyncio.sleep(random.uniform(0.05, 0.11))
             await asyncio.wait_for(page.mouse.up(), 3)
 
             verdict = None
             for _vi in range(24):
-                # 前 0.6s 密轮询（多数判定在释放后 0.3s 内返回），之后降频
-                await asyncio.sleep(0.1 if _vi < 6 else 0.22)
+                # 前 0.5s 密轮询（多数判定在释放后 0.3s 内返回），之后降频
+                await asyncio.sleep(0.08 if _vi < 6 else 0.22)
                 try:
                     if not await asyncio.wait_for(page.evaluate(_SLIDER_VISIBLE_JS), 3):
                         verdict = "pass"  # 滑块 UI 消失或隐藏（通过后 SDK 只隐藏不移除）
