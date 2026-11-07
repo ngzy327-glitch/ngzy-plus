@@ -478,15 +478,32 @@ class VbipayClaimer:
         # 专用 driver：主共享 driver 挂着全部账号的常驻浏览器，
         # 其 transport stall 会传染 launch/new_context（实测建页面卡死），
         # VBiPay 独立启动走自己的 Playwright 实例，物理隔离。
+        global _vb_pw
         from core.browser import config
-        driver = await asyncio.wait_for(_vbipay_pw(), 5)
-        # Single-process Chromium cannot reliably destroy/recreate isolated
-        # contexts. Keep driver sharing, but bound this browser to one claim.
         kwargs = {"headless": config.headless, "args": [
             "--disable-dev-shm-usage", "--disable-gpu", "--enable-unsafe-swiftshader"]}
         if config.chrome_path:
             kwargs["executable_path"] = config.chrome_path
-        return await asyncio.wait_for(driver.chromium.launch(**kwargs), 12)
+        last = None
+        for _attempt in range(2):
+            try:
+                driver = await asyncio.wait_for(_vbipay_pw(), 5)
+                # Single-process Chromium cannot reliably destroy/recreate isolated
+                # contexts. Keep driver sharing, but bound this browser to one claim.
+                return await asyncio.wait_for(driver.chromium.launch(**kwargs), 12)
+            except Exception as e:
+                # driver 进程可能已死（TargetClosedError）：缓存的 _vb_pw 不做死活检查，
+                # 销毁重建一次再试（实测共享浏览器掉线后回退路径 0.08s 秒崩）
+                last = e
+                log.warning("VBiPay 独立浏览器启动失败(%s: %s)，重建 driver 重试",
+                            type(e).__name__, str(e)[:60])
+                try:
+                    if _vb_pw is not None:
+                        await asyncio.wait_for(_vb_pw.stop(), 3)
+                except Exception:
+                    pass
+                _vb_pw = None
+        raise last
 
     async def _do_claim_page(self, bot_entity, webview_url: str, tm: dict) -> tuple[bool, str]:
         self._mark(tm, "create_page")
@@ -564,6 +581,7 @@ class VbipayClaimer:
         verification_grace_until = 0.0
         eval_fails = 0
         idle = 0
+        detail_hits = 0
         while True:
             try:
                 obs = json.loads(await asyncio.wait_for(
@@ -621,6 +639,17 @@ class VbipayClaimer:
             if self._terminal(text):
                 self._mark(tm, "packet_terminal")
                 return False, text
+            # 已领过/已抢完的页面只剩「查看领取详情」：本次未点击过即终态，
+            # 快速退出（连续 3 轮确认，避开 SPA 渲染中间态）；
+            # 点击过则可能是本人领取后的页面跳转，继续等成功回执
+            if not tm.get("clicked") and re.search(r"查看[领領]取详情|查看[领領]取詳情", text):
+                detail_hits += 1
+                if detail_hits >= 3:
+                    tm["fail_reason"] = "红包已领取过或已抢完"
+                    self._mark(tm, "packet_terminal")
+                    return False, text
+            else:
+                detail_hits = 0
             # New challenge types are an explicit unsupported state, never a success.
             if re.search(r"依次[点點]|按[顺順]序|图标验证|圖標驗證|点选验证|點選驗證", text):
                 tm["challenge_failed"] = True
