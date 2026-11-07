@@ -110,6 +110,31 @@ def _find_slider_gap(bg, piece):
     return None, (f"形状分不足(best d={bestc[0]:.3f})" if bestc else "无轮廓候选")
 
 
+def _dump_gap_debug(bg, piece, dbg):
+    """缺口检测失败时留存现场图到 /tmp/vbipay_gap_debug（保留最近 40 张），
+    便于事后归因区分「过渡渲染半帧 / 图片加载错误 / 算法不适配」。"""
+    try:
+        import cv2
+        import os
+        import time as _t
+        d = "/tmp/vbipay_gap_debug"
+        os.makedirs(d, exist_ok=True)
+        ts = _t.strftime("%m%d_%H%M%S")
+        if bg is not None:
+            cv2.imwrite(f"{d}/{ts}_bg.png", bg)
+        if piece is not None:
+            cv2.imwrite(f"{d}/{ts}_piece.png", piece)
+        with open(f"{d}/{ts}_reason.txt", "w", encoding="utf-8") as f:
+            f.write(dbg)
+        for old in sorted(os.listdir(d))[:-45]:
+            try:
+                os.remove(os.path.join(d, old))
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+
 def _fetch_img_bytes(src: str):
     """从 img.src 取图字节：data: 直接解码；http(s) 由服务端直连 CDN 拉取。
     （验证失败刷新后图片会变成跨域 URL，canvas 回读会被污染，须走网络取。）"""
@@ -823,6 +848,7 @@ class VbipayClaimer:
             await asyncio.sleep(0.1)
 
         need_refresh = False
+        det_retried = False
         for attempt in range(3):
             if need_refresh:
                 # 仅在题目渲染完整但检测/验证失败时才刷新换题；
@@ -839,6 +865,7 @@ class VbipayClaimer:
                             break
                 except Exception:
                     pass
+                det_retried = False  # 新题允许先同题重拍一次再判死
 
             geom = None
             for _ in range(12):  # 最多等 2.4s：SDK 正常 <1s 渲染，慢等只会白耗
@@ -907,6 +934,14 @@ class VbipayClaimer:
             move_natural, dbg = _find_slider_gap(bg, piece)
             log.info(f"🧩 缺口检测: {dbg}")
             if move_natural is None:
+                _dump_gap_debug(bg, piece, dbg)
+                if not det_retried:
+                    # 重考/刷新后的新题可能仍在过渡渲染（截图抓到半帧），
+                    # 同题稍候重拍一次再判死，避免误刷掉本可解的题
+                    det_retried = True
+                    log.info("🧩 同题重拍一次再判（排除过渡渲染半帧）")
+                    await asyncio.sleep(0.6)
+                    continue
                 need_refresh = True
                 continue
             target_piece = move_natural * geom["bgRect"]["w"] / geom["naturalW"]
@@ -959,7 +994,9 @@ class VbipayClaimer:
             popup_retried = False
             for _step in range(8):
                 d = target_piece - p
-                tol = 2.5 if cur < 250 else 5.0  # 近轨道末端映射陡，放宽
+                # 实测 SDK 判定严苛：历史通过样本误差全部 ≤2px，差 -4.8px 判负。
+                # 远端不再放宽（曾 tol=5.0 在 差=-4.8px 处直接释放，被判 fail）。
+                tol = 2.0
                 log.info(f"🧩 闭环 step{_step}: 手柄={cur:.1f} 拼图={p:.1f} 差={d:.1f}")
                 if abs(d) <= tol:
                     break
