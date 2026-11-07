@@ -401,3 +401,36 @@ class ReceiptReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.amount,'0.500 USDT')
         self.assertNotIn('fail_reason',tm)
         claimer._bot_webview.assert_not_awaited()
+
+
+class FingerprintTests(unittest.TestCase):
+    def test_stable_and_distinct(self):
+        from core.fingerprint import profile_for_key
+        a1 = profile_for_key('account-a')
+        a2 = profile_for_key('account-a')
+        b = profile_for_key('account-b')
+        # 同账号跨调用完全一致（稳定设备画像）
+        self.assertEqual(a1, a2)
+        # 不同账号 UA 互异
+        self.assertNotEqual(a1['context']['user_agent'],
+                            b['context']['user_agent'])
+        # context 参数必须是 playwright 接受的完整结构
+        ctx = a1['context']
+        for key in ('viewport', 'device_scale_factor', 'screen', 'is_mobile',
+                    'has_touch', 'locale', 'timezone_id', 'user_agent',
+                    'extra_http_headers'):
+            self.assertIn(key, ctx)
+        self.assertTrue(ctx['is_mobile'] and ctx['has_touch'])
+        # init_js 含 WebGL/Canvas/UA-CH 伪装锚点
+        for anchor in ('37445', '37446', 'getImageData', 'toDataURL',
+                       'userAgentData', 'hardwareConcurrency'):
+            self.assertIn(anchor, a1['init_js'])
+
+    def test_pool_coverage(self):
+        from core.fingerprint import profile_for_key
+        # 76 个账号应覆盖设备池大部分型号（集群特征被拆散）
+        uas = {profile_for_key(f'acc-{i}')['context']['user_agent']
+               for i in range(76)}
+        self.assertGreaterEqual(len(uas), 8)
+        # 同账号指纹种子不含可逆账号信息（标签无会话串）
+        self.assertNotIn('acc-0', profile_for_key('acc-0')['label'])

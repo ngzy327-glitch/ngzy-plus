@@ -20,6 +20,7 @@ from telethon.tl import functions, types
 
 from core.browser import PAGE_SEMAPHORE
 from core.buttons import btn_type, btn_url
+from core.fingerprint import profile_for_key
 from .base import ClaimResult, derive_error_reason
 
 log = logging.getLogger("core.vbipay")
@@ -154,15 +155,16 @@ def _dump_gap_debug(bg, piece, dbg):
         pass
 
 
-def _fetch_img_bytes(src: str):
+def _fetch_img_bytes(src: str, ua: str = "Mozilla/5.0"):
     """从 img.src 取图字节：data: 直接解码；http(s) 由服务端直连 CDN 拉取。
-    （验证失败刷新后图片会变成跨域 URL，canvas 回读会被污染，须走网络取。）"""
+    （验证失败刷新后图片会变成跨域 URL，canvas 回读会被污染，须走网络取。）
+    ua 传本账号指纹 UA：与页内请求特征一致，避免 CDN 侧 UA 分裂。"""
     try:
         if src.startswith("data:"):
             return base64.b64decode(src.split(",", 1)[1])
         if src.startswith("http"):
             import urllib.request
-            req = urllib.request.Request(src, headers={"User-Agent": "Mozilla/5.0"})
+            req = urllib.request.Request(src, headers={"User-Agent": ua})
             return urllib.request.urlopen(req, timeout=8).read()
     except Exception:
         return None
@@ -411,6 +413,29 @@ class VbipayClaimer:
         # 共享浏览器半死（is_connected 报活但调用挂起）时置位：
         # 进程内不再尝试复用，直接独立启动（实测挂起 40s 耗尽全部预算）
         self._shared_browser_bad = False
+        # 本账号的稳定浏览器指纹（惰性派生，见 _fingerprint）
+        self._fp = None
+
+    def _fingerprint(self) -> dict:
+        """本账号的稳定指纹档案：以 Telethon 会话串为种子确定性派生，
+        同账号跨重启不变、不同账号互异（指纹隔离，拆散设备集群特征）。
+        热重载是就地补丁旧类，旧实例没有 _fp 属性，走 getattr 兜底重建。"""
+        fp = getattr(self, "_fp", None)
+        if fp is None:
+            key = ""
+            try:
+                saved = self.client.session.save()
+                if isinstance(saved, str):
+                    key = saved
+            except Exception:
+                pass
+            if not key:
+                # 测试/异常场景：退化为对象标识（同进程内稳定即可）
+                key = f"anon:{id(self.client)}"
+            fp = profile_for_key(key)
+            log.info("VBiPay 指纹档案: %s", fp["label"])
+            self._fp = fp
+        return fp
 
     @staticmethod
     def _mark(tm: dict, stage: str):
@@ -698,17 +723,15 @@ class VbipayClaimer:
                        or not getattr(browser, "is_connected", lambda: False)())
         if own_browser:
             browser = await asyncio.wait_for(self._launch_claim_browser(), 12)
+        # 指纹隔离：每账号一套稳定互异的 UA/视口/屏幕/时区/UA-CH 请求头
+        fp = self._fingerprint()
         ctx = None
         try:
             try:
                 # 共享浏览器挂起不会抛异常只会干等：4s 快速失败换兜底，
                 # 8s 慢失败会把 40s 总预算耗光（实测 create_page 卡死两次）
-                ctx = await asyncio.wait_for(browser.new_context(
-                    viewport={"width": 420, "height": 780}, is_mobile=True,
-                    has_touch=True, locale="zh-CN",
-                    user_agent=("Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
-                                "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 "
-                                "Telegram-Android/11.4.2")),
+                ctx = await asyncio.wait_for(
+                    browser.new_context(**fp["context"]),
                     8 if own_browser else 4)
             except Exception:
                 if own_browser:
@@ -718,12 +741,8 @@ class VbipayClaimer:
                 log.warning("VBiPay 共享浏览器不可用，本次起改用独立 Chromium")
                 browser = await asyncio.wait_for(self._launch_claim_browser(), 12)
                 own_browser = True
-                ctx = await asyncio.wait_for(browser.new_context(
-                    viewport={"width": 420, "height": 780}, is_mobile=True,
-                    has_touch=True, locale="zh-CN",
-                    user_agent=("Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
-                                "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 "
-                                "Telegram-Android/11.4.2")), 8)
+                ctx = await asyncio.wait_for(
+                    browser.new_context(**fp["context"]), 8)
             page = await asyncio.wait_for(ctx.new_page(), 8)
             page.set_default_timeout(1200)
             # 拦截字体/媒体/统计请求：2 核机器上省下载与排版时间，
@@ -746,8 +765,10 @@ class VbipayClaimer:
             except Exception:
                 pass
             # add_init_script expects executable code, not an uncalled arrow function.
+            # 指纹伪装（WebGL/Canvas/UA-CH/navigator）必须在页面任何脚本之前注入
             await asyncio.wait_for(page.add_init_script(
-                "(" + _TG_WEBAPP_EMULATE_JS + ")();\n(" + _AUTO_CLICK_JS + ")();"), 5)
+                fp["init_js"] + "\n(" + _TG_WEBAPP_EMULATE_JS + ")();\n("
+                + _AUTO_CLICK_JS + ")();"), 5)
             # Keep images, scripts and wallet APIs intact; SDK challenges need them.
             self._mark(tm, "navigate")
             await asyncio.wait_for(page.goto(webview_url, wait_until="commit", timeout=10000), 11)
@@ -1129,7 +1150,9 @@ class VbipayClaimer:
                 asyncio.wait_for(page.screenshot(
                     clip={"x": clip["x"], "y": clip["y"],
                           "width": clip["w"], "height": clip["h"]}), 3),
-                asyncio.wait_for(asyncio.to_thread(_fetch_img_bytes, geom["pzSrc"]), 9),
+                asyncio.wait_for(asyncio.to_thread(
+                    _fetch_img_bytes, geom["pzSrc"],
+                    self._fingerprint()["context"]["user_agent"]), 9),
                 return_exceptions=True)
             if isinstance(shot_r, Exception):
                 log.info(f"🧩 滑块背景截图失败: {shot_r}")
