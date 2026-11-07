@@ -6,6 +6,7 @@ and unknown challenge types fail explicitly instead of clicking blindly.
 """
 import asyncio
 import base64
+import json
 import logging
 import random
 import re
@@ -104,6 +105,46 @@ def _fetch_img_bytes(src: str):
     return None
 
 
+# 领取按钮渲染瞬间自动点击（MutationObserver，<50ms），不等 Python 轮询。
+# 点击后置 window.__vbAutoClicked，驱动循环读取并计入 tm["clicked"]，
+# 保证详情页防误报等基于 clicked 的判定语义不变。
+_AUTO_CLICK_JS = """() => {
+  if (window.__vbAutoClickArmed) return;
+  window.__vbAutoClickArmed = true;
+  const RE = /^(点击开启|點擊開啟|開|开|抢红包|搶紅包|领取红包|領取紅包|领取|領取)$/;
+  const scan = () => {
+    if (window.__vbAutoClicked) return;
+    for (const e of document.querySelectorAll('button,[role="button"],a,div,span')) {
+      if (!e.offsetWidth || !e.offsetHeight) continue;
+      const t = (e.textContent || '').trim();
+      if (t.length > 4 || !RE.test(t)) continue;
+      const cs = getComputedStyle(e);
+      if (cs.visibility === 'hidden' || cs.display === 'none'
+          || cs.pointerEvents === 'none') continue;
+      window.__vbAutoClicked = Date.now();
+      e.click();
+      return;
+    }
+  };
+  new MutationObserver(scan).observe(document.documentElement,
+    {childList: true, subtree: true});
+  scan();
+}"""
+
+# 单轮观测合并为一次 evaluate：正文 + 滑块可见性 + 自动点击标记，
+# 省掉每轮 2-3 次独立 RPC 往返（极速路径每 100ms 一轮，开销可观）。
+_OBSERVE_JS = """() => {
+  const t = document.body ? document.body.innerText : '';
+  const vis = e => { if (!e || e.offsetWidth <= 0 || e.offsetHeight <= 0) return false;
+    const cs = getComputedStyle(e);
+    if (cs.visibility === 'hidden' || cs.display === 'none') return false;
+    return e.complete && e.naturalWidth > 0; };
+  const sl = [...document.querySelectorAll('#aliyunCaptcha-img')].some(vis);
+  return JSON.stringify({t: t.slice(0, 3000), s: sl,
+                         c: window.__vbAutoClicked || 0});
+}"""
+
+
 # 页面加载前注入 Telegram WebApp 桥接模拟：SPA 会检测 window.Telegram.WebApp，
 # 裸浏览器没有该对象会降级渲染成官网首页。initData 从 URL hash 的 tgWebAppData 解析。
 _TG_WEBAPP_EMULATE_JS = """() => {
@@ -155,11 +196,9 @@ _TG_WEBAPP_EMULATE_JS = """() => {
 
 
 class VbipayClaimer:
-    """VBiPay 网页领取器。
-
-    browser 参数仅为兼容调度方签名而保留：单进程 Chromium 无法可靠重建
-    隔离 context，实际每次领取单独启动浏览器进程（见 _do_claim_page），
-    全局共享的是 Playwright driver（core.browser._shared_pw）。"""
+    """VBiPay 网页领取器。极速路径复用调度方预启动的账号浏览器
+    （webapp 同款模式，省 ~2s 冷启动）；共享浏览器掉线或建 context
+    失败时回退独立启动 Chromium（见 _do_claim_page）。"""
 
     def __init__(self, client, browser):
         self.client = client
@@ -422,20 +461,39 @@ class VbipayClaimer:
 
     async def _do_claim_page(self, bot_entity, webview_url: str, tm: dict) -> tuple[bool, str]:
         self._mark(tm, "create_page")
-        browser = await asyncio.wait_for(self._launch_claim_browser(), 15)
+        # 极速路径：复用调度方预启动的账号浏览器（webapp 同款模式），
+        # 省掉每次领取 ~2s 的 Chromium 冷启动；掉线则回退独立启动一次。
+        browser = getattr(self, "browser", None)
+        own_browser = not (browser is not None
+                           and getattr(browser, "is_connected", lambda: False)())
+        if own_browser:
+            browser = await asyncio.wait_for(self._launch_claim_browser(), 15)
         ctx = None
         try:
-            ctx = await asyncio.wait_for(browser.new_context(
-                viewport={"width": 420, "height": 780}, is_mobile=True,
-                has_touch=True, locale="zh-CN",
-                user_agent=("Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
-                            "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 "
-                            "Telegram-Android/11.4.2")), 8)
+            try:
+                ctx = await asyncio.wait_for(browser.new_context(
+                    viewport={"width": 420, "height": 780}, is_mobile=True,
+                    has_touch=True, locale="zh-CN",
+                    user_agent=("Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
+                                "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 "
+                                "Telegram-Android/11.4.2")), 8)
+            except Exception:
+                if own_browser:
+                    raise
+                # 共享浏览器 context 创建失败（单进程内核偶发）：回退独立启动
+                browser = await asyncio.wait_for(self._launch_claim_browser(), 15)
+                own_browser = True
+                ctx = await asyncio.wait_for(browser.new_context(
+                    viewport={"width": 420, "height": 780}, is_mobile=True,
+                    has_touch=True, locale="zh-CN",
+                    user_agent=("Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
+                                "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 "
+                                "Telegram-Android/11.4.2")), 8)
             page = await asyncio.wait_for(ctx.new_page(), 8)
             page.set_default_timeout(1200)
             # add_init_script expects executable code, not an uncalled arrow function.
             await asyncio.wait_for(page.add_init_script(
-                "(" + _TG_WEBAPP_EMULATE_JS + ")();"), 5)
+                "(" + _TG_WEBAPP_EMULATE_JS + ")();\n(" + _AUTO_CLICK_JS + ")();"), 5)
             # Keep images, scripts and wallet APIs intact; SDK challenges need them.
             self._mark(tm, "navigate")
             await asyncio.wait_for(page.goto(webview_url, wait_until="commit", timeout=10000), 11)
@@ -446,10 +504,11 @@ class VbipayClaimer:
                     await asyncio.wait_for(ctx.close(), 5)
                 except Exception:
                     pass
-            try:
-                await asyncio.wait_for(browser.close(), 5)
-            except Exception:
-                pass
+            if own_browser:
+                try:
+                    await asyncio.wait_for(browser.close(), 5)
+                except Exception:
+                    pass
 
     async def _drive_page(self, page, bot, signed_url: str, tm: dict) -> tuple[bool, str]:
         """Observe → dismiss warning / reauthenticate / verify / claim → confirm.
@@ -467,7 +526,17 @@ class VbipayClaimer:
         last_label = None
         verification_grace_until = 0.0
         while True:
-            text = await asyncio.wait_for(self._body_text(page), 3)
+            try:
+                obs = json.loads(await asyncio.wait_for(
+                    page.evaluate(_OBSERVE_JS), 3))
+                text, slider = obs.get("t", ""), bool(obs.get("s"))
+            except Exception:
+                obs, text, slider = {}, "", False
+            # JS 自动点击与驱动循环点击同权：计入 clicked，保持防重复提交语义
+            if obs.get("c") and not tm.get("clicked"):
+                tm["clicked"] = time.time()
+                tm["submit"] = tm["clicked"]
+                self._mark(tm, "submit")
             if re.search(r"登录.{0,8}(失效|过期)|登入.{0,8}(失效|過期)|登录状态已失效", text):
                 if refreshes >= 2:
                     tm["fail_reason"] = "登录状态刷新后仍失效"
@@ -513,7 +582,6 @@ class VbipayClaimer:
                 self._mark(tm, "unsupported_challenge")
                 tm["fail_reason"] = "出现图标顺序验证，当前无已验证的处理器"
                 return False, text
-            slider = await asyncio.wait_for(page.evaluate(_SLIDER_VISIBLE_JS), 3)
             if slider and time.monotonic() < verification_grace_until:
                 await asyncio.sleep(0.1)
                 continue
@@ -623,7 +691,7 @@ class VbipayClaimer:
             t = i / steps
             cur = from_x + dist * (1 - (1 - t) ** 2)
             await asyncio.wait_for(page.mouse.move(hx + cur, hy + random.uniform(-1.2, 1.2)), 3)
-            await asyncio.sleep(random.uniform(0.006, 0.02))
+            await asyncio.sleep(random.uniform(0.003, 0.009))
 
     async def _solve_slider(self, page, tm: dict):
         """滑块出现则求解。True=通过 / False=出现但失败 / None=未出现（直接出结果）。"""
@@ -796,7 +864,7 @@ class VbipayClaimer:
                                        cur + max(-60.0, min(60.0, d / slope))))
                 await asyncio.wait_for(self._slider_move(page, hx, hy, cur, nxt), 3)
                 cur = nxt
-                await asyncio.sleep(random.uniform(0.07, 0.12))
+                await asyncio.sleep(random.uniform(0.03, 0.06))
                 p = await asyncio.wait_for(self._read_piece_left(page), 3)
                 # 手柄动了拼图纹丝不动 → 多半被版本弹窗遮罩吃了事件，补关一次
                 if cur > 60 and p < 1 and not popup_retried:
@@ -813,12 +881,12 @@ class VbipayClaimer:
             else:
                 log.info(f"🧩 闭环未收敛: 拼图={p:.1f} 目标={target_piece:.1f}")
             log.info(f"🧩 释放: 手柄x={cur:.1f} 拼图={p:.1f} 目标={target_piece:.1f} 步数={_step + 1}")
-            await asyncio.sleep(random.uniform(0.25, 0.5))
+            await asyncio.sleep(random.uniform(0.12, 0.25))
             await asyncio.wait_for(page.mouse.up(), 3)
 
             verdict = None
-            for _ in range(15):
-                await asyncio.sleep(0.4)
+            for _ in range(24):
+                await asyncio.sleep(0.22)
                 try:
                     if not await asyncio.wait_for(page.evaluate(_SLIDER_VISIBLE_JS), 3):
                         verdict = "pass"  # 滑块 UI 消失或隐藏（通过后 SDK 只隐藏不移除）
