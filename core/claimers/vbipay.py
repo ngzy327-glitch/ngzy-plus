@@ -506,7 +506,13 @@ class VbipayClaimer:
                             bot_username: str) -> ClaimResult:
         try:
             self._mark(tm, "resolve_bot")
-            bot = await asyncio.wait_for(self.client.get_input_entity(bot_username), 10)
+            # bot 实体（InputPeer+access_hash）长期有效：按用户名缓存，
+            # 省掉每次领取一次 TG API 往返（实测 ~0.2-0.4s）
+            bot = getattr(self, "_bot_ent", None)
+            if bot is None or getattr(self, "_bot_ent_name", None) != bot_username:
+                bot = await asyncio.wait_for(
+                    self.client.get_input_entity(bot_username), 10)
+                self._bot_ent, self._bot_ent_name = bot, bot_username
             # Direct signed link is the fast path for both normalized startapp forms.
             packet = re.fullmatch(r"(rp_|rpl_)([A-Za-z0-9]+)", start_param)
             if packet:
@@ -640,23 +646,9 @@ class VbipayClaimer:
         self._mark(tm, "ensure_follow")
         await asyncio.wait_for(self._ensure_follow(), 20)
         self._mark(tm, "sign_webview")
-        try:
-            url = await asyncio.wait_for(self._signed_url(bot_entity, webview_url), 20)
-            tm["webview"] = time.time()
-            tm.setdefault("start_sent", tm["webview"])
-            # @telegram-apps/sdk 环境检测要求 hash 里有完整启动参数
-            if "#tgWebAppData=" in url:
-                if "tgWebAppVersion=" not in url:
-                    url += "&tgWebAppVersion=8.0&tgWebAppPlatform=android"
-                if "tgWebAppThemeParams=" not in url:
-                    url += ("&tgWebAppThemeParams=%7B%22bg_color%22%3A%22%23ffffff%22"
-                            "%2C%22text_color%22%3A%22%23000000%22%7D")
-
-        except Exception as e:
-            log.warning("VBiPay RequestWebView 失败: %s", type(e).__name__)
-            tm["fail_reason"] = "打开领取页失败"
-            return False, ""
-
+        # 签名（TG API 往返 ~0.4s）与页面准备（建 ctx/page ~0.3-1s）并行：
+        # 签名任务先起飞，_do_claim_page 在 goto 前才等它
+        sign_task = asyncio.create_task(self._signed_url(bot_entity, webview_url))
         # 全局并发槽：多个账号同时抢时排队，避免 Chromium 并发过多 CPU 排队变慢
         # 拿槽带超时 + 临界区总超时：playwright transport 断开会让调用永久挂起，
         # 槽位泄漏后全链路无声堵死；超时 cancel 确保槽位释放、有日志可查。
@@ -664,11 +656,12 @@ class VbipayClaimer:
         try:
             await asyncio.wait_for(PAGE_SEMAPHORE.acquire(), timeout=8)
         except asyncio.TimeoutError:
+            sign_task.cancel()
             log.error("VBiPay 页面并发槽 8s 未释放（疑似泄漏），本次放弃")
             return False, "页面并发槽耗尽"
         try:
             return await asyncio.wait_for(
-                self._do_claim_page(bot_entity, url, tm), timeout=40)
+                self._do_claim_page(bot_entity, sign_task, tm), timeout=40)
         except asyncio.TimeoutError:
             last = tm.get("step", "unknown")
             last_page = tm.get("last_page") or ""
@@ -680,6 +673,11 @@ class VbipayClaimer:
             return False, last_page or "页面操作总超时"
         finally:
             PAGE_SEMAPHORE.release()
+            # 页面准备失败导致签名任务没人等：取回异常避免「never retrieved」告警
+            if not sign_task.done():
+                sign_task.cancel()
+            elif not sign_task.cancelled():
+                sign_task.exception()
 
     async def _signed_url(self, bot, url: str) -> str:
         parsed = urlsplit(url)
@@ -746,7 +744,7 @@ class VbipayClaimer:
                 _vb_pw = None
         raise last
 
-    async def _do_claim_page(self, bot_entity, webview_url: str, tm: dict) -> tuple[bool, str]:
+    async def _do_claim_page(self, bot_entity, sign_task, tm: dict) -> tuple[bool, str]:
         self._mark(tm, "create_page")
         # 极速路径：复用调度方预启动的账号浏览器（webapp 同款模式），
         # 省掉每次领取 ~2s 的 Chromium 冷启动；掉线则回退独立启动一次。
@@ -760,8 +758,20 @@ class VbipayClaimer:
             browser = await asyncio.wait_for(self._launch_claim_browser(), 12)
         # 指纹隔离：每账号一套稳定互异的 UA/视口/屏幕/时区/UA-CH 请求头
         fp = self._fingerprint()
-        ctx = None
-        try:
+        # context 保温复用：上一单的 ctx 留着（HTTP 缓存/TLS 会话/cookie 全热），
+        # 本次只需 new_page（~0.1s），页面加载直接命中缓存——这是
+        # 「页面加载→点击」从 ~4s 压到 ~2s 的关键。ctx 失效则重建。
+        ctx = getattr(self, "_warm_ctx", None)
+        page = None
+        if ctx is not None:
+            try:
+                page = await asyncio.wait_for(ctx.new_page(), 3)
+            except Exception:
+                log.warning("VBiPay 保温 context 已失效，重建")
+                self._warm_ctx = None
+                self._warm_browser = None
+                ctx = None
+        if ctx is None:
             try:
                 # 共享浏览器挂起不会抛异常只会干等：4s 快速失败换兜底，
                 # 8s 慢失败会把 40s 总预算耗光（实测 create_page 卡死两次）
@@ -778,7 +788,11 @@ class VbipayClaimer:
                 own_browser = True
                 ctx = await asyncio.wait_for(
                     browser.new_context(**fp["context"]), 8)
-            page = await asyncio.wait_for(ctx.new_page(), 8)
+            self._warm_ctx = ctx
+            self._warm_browser = browser if own_browser else None
+        try:
+            if page is None:
+                page = await asyncio.wait_for(ctx.new_page(), 8)
             page.set_default_timeout(1200)
             # 拦截字体/媒体/统计请求：2 核机器上省下载与排版时间，
             # 领取页与阿里盾 SDK 必需的图/脚本/XHR 全部放行
@@ -805,20 +819,64 @@ class VbipayClaimer:
                 fp["init_js"] + "\n(" + _TG_WEBAPP_EMULATE_JS + ")();\n("
                 + _AUTO_CLICK_JS + ")();"), 5)
             # Keep images, scripts and wallet APIs intact; SDK challenges need them.
+            # 签名任务与本页准备并行起跑，到导航前才等它（省串行 ~0.4s）
+            try:
+                url = await asyncio.wait_for(asyncio.shield(sign_task), 20)
+            except Exception as e:
+                log.warning("VBiPay RequestWebView 失败: %s", type(e).__name__)
+                tm["fail_reason"] = "打开领取页失败"
+                return False, ""
+            tm["webview"] = time.time()
+            tm.setdefault("start_sent", tm["webview"])
+            # @telegram-apps/sdk 环境检测要求 hash 里有完整启动参数
+            if "#tgWebAppData=" in url:
+                if "tgWebAppVersion=" not in url:
+                    url += "&tgWebAppVersion=8.0&tgWebAppPlatform=android"
+                if "tgWebAppThemeParams=" not in url:
+                    url += ("&tgWebAppThemeParams=%7B%22bg_color%22%3A%22%23ffffff%22"
+                            "%2C%22text_color%22%3A%22%23000000%22%7D")
             self._mark(tm, "navigate")
-            await asyncio.wait_for(page.goto(webview_url, wait_until="commit", timeout=10000), 11)
-            return await asyncio.wait_for(self._drive_page(page, bot_entity, webview_url, tm), 32)
+            await asyncio.wait_for(page.goto(url, wait_until="commit", timeout=10000), 11)
+            return await asyncio.wait_for(self._drive_page(page, bot_entity, url, tm), 32)
         finally:
-            if ctx is not None:
+            # 页面必关；context/浏览器保温留给下一单（缓存/TLS/cookie 复用）
+            try:
+                await asyncio.wait_for(page.close(), 3)
+            except Exception:
+                pass
+            # 后台预热：立刻用保温 ctx 加载一次领取站静态资源，
+            # 下一单的页面 boot 直接命中热缓存。失败静默，不占领取预算。
+            warm = getattr(self, "_warm_ctx", None)
+            if warm is not None and tm.get("entry_url"):
                 try:
-                    await asyncio.wait_for(ctx.close(), 5)
+                    asyncio.get_running_loop().create_task(
+                        self._prewarm(warm, tm["entry_url"]))
                 except Exception:
                     pass
-            if own_browser:
+
+    async def _prewarm(self, ctx, entry_url):
+        """领取结束后后台预热保温 context：重开领取站页面，
+        让 JS/CSS chunk、TLS 会话、HTTP 缓存保持热态——下一单页面 boot
+        直接命中缓存（冷启动 ~4s → 热缓存 ~1.5-2s）。失败静默。"""
+        try:
+            base = "https://mobile.vbipay.com/activity/tg-red-packet/claim"
+            no = parse_qs(urlsplit((entry_url or "").split("#")[0]).query).get(
+                "no", [""])[0]
+            url = base + ("?no=" + no if no else "")
+            async with asyncio.timeout(15):
+                p = await asyncio.wait_for(ctx.new_page(), 5)
                 try:
-                    await asyncio.wait_for(browser.close(), 5)
-                except Exception:
-                    pass
+                    await asyncio.wait_for(
+                        p.goto(url, wait_until="domcontentloaded",
+                               timeout=10000), 12)
+                    await asyncio.sleep(2.5)  # 等懒加载 chunk 也落地
+                finally:
+                    try:
+                        await asyncio.wait_for(p.close(), 3)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
 
     async def _drive_page(self, page, bot, signed_url: str, tm: dict) -> tuple[bool, str]:
         """Observe → dismiss warning / reauthenticate / verify / claim → confirm.
@@ -1079,12 +1137,12 @@ class VbipayClaimer:
     async def _approach_handle(page, hx, hy):
         """拖拽前从手柄左上方随机位置曲线滑入：真人不会瞬移到滑块中心。"""
         sx, sy = hx - random.uniform(80, 200), hy + random.uniform(-60, 30)
-        for i in range(1, 5):
-            t = i / 4
+        for i in range(1, 4):
+            t = i / 3
             await asyncio.wait_for(page.mouse.move(
                 sx + (hx - sx) * (1 - (1 - t) ** 2),
                 sy + (hy - sy) * t + math.sin(t * 3) * 2), 3)
-            await asyncio.sleep(random.uniform(0.006, 0.018))
+            await asyncio.sleep(random.uniform(0.005, 0.012))
 
     async def _solve_slider(self, page, tm: dict):
         """滑块出现则求解。True=通过 / False=出现但失败 / None=未出现（直接出结果）。"""
@@ -1258,14 +1316,14 @@ class VbipayClaimer:
             await asyncio.wait_for(page.mouse.move(hx + random.uniform(-1, 1),
                                   hy + random.uniform(-1, 1)), 3)
             await asyncio.wait_for(page.mouse.down(), 3)
-            await asyncio.sleep(random.uniform(0.09, 0.16))  # 握住停顿
+            await asyncio.sleep(random.uniform(0.06, 0.12))  # 握住停顿
             # 等 SDK 拖拽监听器就绪：挂载晚于图片渲染，按早了拼图是死的。
             # 按住不放试动 +10px，手柄实际位置跟上才算活；最多等 ~1.4s。
             sl_x0 = geom["slRect"]["x"]
             alive = False
-            for _w in range(8):
+            for _w in range(10):
                 await asyncio.wait_for(page.mouse.move(hx + 10, hy + random.uniform(-1, 1), steps=2), 3)
-                await asyncio.sleep(0.09)
+                await asyncio.sleep(0.06)
                 try:
                     sl_x = await asyncio.wait_for(page.evaluate(
                         "() => { const vis = e => { if (!e || e.offsetWidth <= 0"
@@ -1315,7 +1373,7 @@ class VbipayClaimer:
                                        cur + max(-60.0, min(60.0, d / slope))))
                 await asyncio.wait_for(self._slider_move(page, hx, hy, cur, nxt), 3)
                 cur = nxt
-                await asyncio.sleep(random.uniform(0.03, 0.06))
+                await asyncio.sleep(random.uniform(0.02, 0.04))
                 p = await asyncio.wait_for(self._read_piece_left(page), 3)
                 # 手柄动了拼图纹丝不动 → 多半被版本弹窗遮罩吃了事件，补关一次
                 if cur > 60 and p < 1 and not popup_retried:
@@ -1332,13 +1390,13 @@ class VbipayClaimer:
             else:
                 log.info(f"🧩 闭环未收敛: 拼图={p:.1f} 目标={target_piece:.1f}")
             log.info(f"🧩 释放: 手柄x={cur:.1f} 拼图={p:.1f} 目标={target_piece:.1f} 步数={_step + 1}")
-            await asyncio.sleep(random.uniform(0.05, 0.11))
+            await asyncio.sleep(random.uniform(0.03, 0.07))
             await asyncio.wait_for(page.mouse.up(), 3)
 
             verdict = None
             for _vi in range(24):
                 # 前 0.5s 密轮询（多数判定在释放后 0.3s 内返回），之后降频
-                await asyncio.sleep(0.08 if _vi < 6 else 0.22)
+                await asyncio.sleep(0.06 if _vi < 6 else 0.2)
                 try:
                     if not await asyncio.wait_for(page.evaluate(_SLIDER_VISIBLE_JS), 3):
                         verdict = "pass"  # 滑块 UI 消失或隐藏（通过后 SDK 只隐藏不移除）

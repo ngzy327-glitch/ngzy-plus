@@ -117,9 +117,32 @@ class PageFlowTests(unittest.IsolatedAsyncioTestCase):
             return ctx
         self.claimer._launch_claim_browser=AsyncMock(return_value=self.browser)
         self.browser.new_context=context
-        ok, _=await self.claimer._do_claim_page(None,'https://mobile.vbipay.com/packet',self.tm)
+        url_fut=asyncio.get_running_loop().create_future()
+        url_fut.set_result('https://mobile.vbipay.com/packet')
+        ok, _=await self.claimer._do_claim_page(None,url_fut,self.tm)
         self.assertTrue(ok)
         self.assertEqual(contexts[0].pages,[])
+
+    async def test_warm_context_reused(self):
+        # 保温 context：第二次领取不再 new_context（省 ~0.5-1s），页面仍关净
+        original=self.browser.new_context
+        calls=[]
+        async def context(**kwargs):
+            ctx=await original(**kwargs)
+            calls.append(ctx)
+            await ctx.route('**/packet',lambda r:r.fulfill(content_type='text/html; charset=utf-8',body='<script>document.write(Telegram.WebApp ? "领取成功" : "FAIL")</script>'))
+            return ctx
+        self.claimer._launch_claim_browser=AsyncMock(return_value=self.browser)
+        self.browser.new_context=context
+        for _ in range(2):
+            tm={}  # 无 entry_url：不触发后台预热
+            fut=asyncio.get_running_loop().create_future()
+            fut.set_result('https://mobile.vbipay.com/packet')
+            ok,_=await self.claimer._do_claim_page(None,fut,tm)
+            self.assertTrue(ok)
+        self.assertEqual(len(calls),1)
+        self.assertEqual(calls[0].pages,[])
+        self.claimer._warm_ctx=None
 
 
 class LogicTests(unittest.TestCase):
