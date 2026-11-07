@@ -93,8 +93,8 @@ cp .env.example .env
 
 ### 页面并发槽 PAGE_SEMAPHORE
 `BROWSER_PAGE_CONCURRENCY`（默认 5）限制全局同时打开的 Chromium 页面数。防护层（2026-11 槽位泄漏事故后加固）：
-- 获取槽位 150s 超时（超时报错，不再无声等待）
-- 临界区总超时（vbipay 120s / webapp 开页 15s），超时 cancel 强制释放
+- 获取槽位超时（webapp 150s 排队等槽；vbipay 8s 未释放即判疑似泄漏放弃本次，超时报错，不再无声等待）
+- 临界区总超时（vbipay 页面操作 40s / webapp 开页 15s），超时 cancel 强制释放
 - 热重载自愈：重载 claimer 模块时检测到满员泄漏则自动重置信号量
 
 ### Telegram RPC 超时

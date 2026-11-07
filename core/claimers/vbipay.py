@@ -155,7 +155,11 @@ _TG_WEBAPP_EMULATE_JS = """() => {
 
 
 class VbipayClaimer:
-    """VBiPay 网页领取器。browser 由调度方预启动并复用（与 webapp 共享实例）。"""
+    """VBiPay 网页领取器。
+
+    browser 参数仅为兼容调度方签名而保留：单进程 Chromium 无法可靠重建
+    隔离 context，实际每次领取单独启动浏览器进程（见 _do_claim_page），
+    全局共享的是 Playwright driver（core.browser._shared_pw）。"""
 
     def __init__(self, client, browser):
         self.client = client
@@ -212,7 +216,12 @@ class VbipayClaimer:
             ok, text = await asyncio.wait_for(self._open_and_claim(bot, web_url, tm), 50)
             # A receipt captured after verification wins over a stale SDK failure.
             # Do not submit a second request when the page already confirms funds.
-            if not ok and self._success(text) and not self._terminal(text):
+            if (not ok and self._success(text) and not self._terminal(text)
+                    and (tm.get("clicked")
+                         or not (packet and packet[1] == "rpl_")
+                         or self._first_person_receipt(text))):
+                # rpl_ 详情页：名单中的他人成功记录不算本人到账，
+                # 须本人点击过或第一人称回执才可追认
                 ok = True
                 tm.pop("challenge_failed", None)
                 tm.pop("slider_debug", None)
@@ -230,6 +239,10 @@ class VbipayClaimer:
                 return ClaimResult(True, self._extract_amount(text), "vbipay", retryable=False)
             reason = tm.get("fail_reason") or derive_error_reason(text) or "未确认领取结果"
             tm["fail_reason"] = reason
+            if not self._terminal(text) and not tm.get("challenge_failed"):
+                # 结果不明：下次领取重新核实关注状态，避免被踢/退订后
+                # _follow_ok 缓存过期导致页面静默拒发且无法归因
+                self._follow_ok = False
             # A click, a detail page or another recipient's amount is never proof of success.
             return ClaimResult(False, winner="vbipay",
                                retryable=not (self._terminal(text) or tm.get("challenge_failed")),
@@ -285,6 +298,13 @@ class VbipayClaimer:
     @staticmethod
     def _success(text: str) -> bool:
         return bool(re.search(r"领取成功|領取成功|已存入|成功领取|成功領取", text))
+
+    @staticmethod
+    def _first_person_receipt(text: str) -> bool:
+        """第一人称回执（「恭喜您」「您已领取」等）：名单里的他人记录不带主语，
+        可用来区分详情页名单与本人的到账确认。"""
+        return bool(re.search(
+            r"恭喜|您.{0,8}(领取|領取|存入)|你.{0,8}(领取|領取|存入)", text))
 
     async def _ensure_follow(self) -> None:
         """确保账号已关注 @vbqb_hub：未关注则加入（页面明确要求关注后才发放）。"""
@@ -362,21 +382,29 @@ class VbipayClaimer:
                                        "/activity/tg-red-packet/detail"):
             # Telegram resolves the app's CURRENT origin. Signing a guessed
             # mobile.vbipay.com URL succeeds even when that hostname is stale.
-            app = getattr(self, "_bot_app", None)
-            if app is None:
-                response = await asyncio.wait_for(self.client(
-                    functions.messages.GetBotAppRequest(
-                        app=types.InputBotAppShortName(bot_id=bot, short_name="vpay"),
-                        hash=0)), 8)
-                app = response.app
-                self._bot_app = app
             payload = base64.urlsafe_b64encode(
                 (parsed.path + "?no=" + numbers[0]).encode()).decode().rstrip("=")
-            response = await asyncio.wait_for(self.client(
-                functions.messages.RequestAppWebViewRequest(
-                    peer=bot, app=types.InputBotAppID(id=app.id, access_hash=app.access_hash),
-                    platform="android", start_param=payload, write_allowed=False)), 10)
-            return response.url
+            for attempt in range(2):
+                app = getattr(self, "_bot_app", None)
+                if app is None:
+                    response = await asyncio.wait_for(self.client(
+                        functions.messages.GetBotAppRequest(
+                            app=types.InputBotAppShortName(bot_id=bot, short_name="vpay"),
+                            hash=0)), 8)
+                    app = response.app
+                    self._bot_app = app
+                try:
+                    response = await asyncio.wait_for(self.client(
+                        functions.messages.RequestAppWebViewRequest(
+                            peer=bot, app=types.InputBotAppID(id=app.id, access_hash=app.access_hash),
+                            platform="android", start_param=payload, write_allowed=False)), 10)
+                    return response.url
+                except Exception:
+                    # 缓存的 BotApp access_hash 可能已失效（小程序更新）：
+                    # 清缓存重取一次再签，避免持续「打开领取页失败」直到进程重启
+                    self._bot_app = None
+                    if attempt == 1:
+                        raise
         response = await asyncio.wait_for(self.client(functions.messages.RequestWebViewRequest(
             peer=bot, bot=bot, url=url, platform="android")), 10)
         return response.url
@@ -430,6 +458,9 @@ class VbipayClaimer:
         Clicks are edge-triggered: do not spam a button while submission is pending.
         """
         self._mark(tm, "observe_page")
+        # 详情页（rpl_）含领取名单：未点击且非第一人称的「成功领取」字样
+        # 只是他人记录，不能当本次到账回执
+        is_detail = urlsplit(signed_url.split("#")[0]).path.endswith("/detail")
         refreshes = 0
         rounds = 0
         last_click = 0.0
@@ -457,6 +488,11 @@ class VbipayClaimer:
                 await asyncio.sleep(0.1)
                 continue
             if self._success(text):
+                if (is_detail and not tm.get("clicked")
+                        and not self._first_person_receipt(text)):
+                    # 详情页名单上的他人成功记录：继续观察，等按钮或终态
+                    await asyncio.sleep(0.1)
+                    continue
                 # The SPA may render the receipt before the amount. Briefly wait
                 # for its amount without weakening the success criterion.
                 for _ in range(4):
