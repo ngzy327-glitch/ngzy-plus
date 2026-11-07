@@ -601,7 +601,9 @@ class VbipayClaimer:
                         return await route.abort()
                 except Exception:
                     pass
-                return await route.continue_()
+                # fallback 而非 continue_：测试环境在更底层注册了 mock 路由，
+                # continue_ 会绕过它直连真实网络导致离线测试拿不到页面
+                return await route.fallback()
             try:
                 await asyncio.wait_for(page.route("**/*", _block_noise), 3)
             except Exception:
