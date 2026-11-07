@@ -72,21 +72,38 @@ def _find_slider_gap(bg, piece):
     pc = max(cnts, key=cv2.contourArea)
     px0, py0, pw, ph = cv2.boundingRect(pc)
 
-    # 主：背景 Canny 边缘 → 找尺寸相近轮廓 → matchShapes 比形状
+    # 主：背景 Canny 边缘 → 找尺寸相近轮廓 → matchShapes 比形状。
+    # 雪山/湖面等低对比亮背景 Canny 会漏边，加 CLAHE 增强后再多跑两档阈值。
     gray = cv2.cvtColor(bg[:, :, :3], cv2.COLOR_BGR2GRAY)
-    edges = cv2.Canny(gray, 40, 120)
-    edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-    cnts2, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    try:
+        clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8)).apply(gray)
+    except Exception:
+        clahe = gray
     bestc = None
-    for c2 in cnts2:
-        x, y, w, h = cv2.boundingRect(c2)
-        if abs(w - pw) <= 14 and abs(h - ph) <= 14 and x > 30:
-            d = cv2.matchShapes(pc, c2, cv2.CONTOURS_MATCH_I1, 0)
-            if bestc is None or d < bestc[0]:
-                bestc = (d, x, y, w, h)
+    band_best = None  # 缺口纵向必与拼图块一致（SDK 只做水平位移），带内候选放宽形状分
+    for src, t1, t2 in ((gray, 40, 120), (clahe, 20, 60), (clahe, 10, 35)):
+        edges = cv2.Canny(src, t1, t2)
+        edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+        cnts2, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        for c2 in cnts2:
+            x, y, w, h = cv2.boundingRect(c2)
+            if abs(w - pw) <= 18 and abs(h - ph) <= 18 and x > 30:
+                d = cv2.matchShapes(pc, c2, cv2.CONTOURS_MATCH_I1, 0)
+                if bestc is None or d < bestc[0]:
+                    bestc = (d, x, y, w, h)
+                if (abs(y - py0) <= 8 and abs(w - pw) <= 14 and abs(h - ph) <= 14
+                        and (band_best is None or d < band_best[0])):
+                    band_best = (d, x, y, w, h)
+        if bestc and bestc[0] < 0.12:
+            break
     if bestc and bestc[0] < 0.2:
         d, gx, gy, gw, gh = bestc
         return float(gx - px0), f"形状匹配 d={d:.3f} gap=({gx},{gy},{gw},{gh})"
+    # 断边导致形状分偏高：带内（y 与拼图块对齐）候选放宽到 0.65 仍可采信
+    # （实测 122524 真缺口 d=0.449 位置精准，被 0.2 阈值误杀）
+    if band_best and band_best[0] < 0.65:
+        d, gx, gy, gw, gh = band_best
+        return float(gx - px0), f"形状匹配(带内宽松) d={d:.3f} gap=({gx},{gy},{gw},{gh})"
 
     # 兜底2：模板匹配——拼图块边缘在背景边缘图上滑动，找最相似位置。
     # 比 matchShapes 更鲁棒（不依赖完整轮廓提取），适合 Canny 把凹槽
@@ -96,7 +113,9 @@ def _find_slider_gap(bg, piece):
         piece_edges = cv2.Canny(piece_gray, 40, 120)
         piece_edges[amask == 0] = 0  # 只保留拼图块区域边缘
         template = piece_edges[py0:py0 + ph, px0:px0 + pw]
-        res = cv2.matchTemplate(edges, template, cv2.TM_CCOEFF_NORMED)
+        edges_g = cv2.morphologyEx(cv2.Canny(clahe, 20, 60), cv2.MORPH_CLOSE,
+                                   np.ones((3, 3), np.uint8))
+        res = cv2.matchTemplate(edges_g, template, cv2.TM_CCOEFF_NORMED)
         _, max_val, _, max_loc = cv2.minMaxLoc(res)
         # 与形状匹配一致的 x>30 过滤：缺口必在左起 30px 之后，
         # 否则会把拼图块的「初始位置」误当缺口（实测 x=2 原地空拖被判 fail）
@@ -849,7 +868,11 @@ class VbipayClaimer:
 
         need_refresh = False
         det_retried = False
-        for attempt in range(3):
+        attempt = 0        # 只统计「换题重来」次数；等半帧/同题重拍不计入
+        slider_no = 0
+        blank_waits = 0
+        shot_fails = 0
+        while attempt < 4:
             if need_refresh:
                 # 仅在题目渲染完整但检测/验证失败时才刷新换题；
                 # 元素未就绪时不点（点击会重置图片加载，越点越慢，越刷越不就绪）
@@ -909,6 +932,7 @@ class VbipayClaimer:
                     diag = "eval失败"
                 log.info(f"🧩 滑块元素未就绪: {diag}")
 
+                attempt += 1
                 continue
 
             import numpy as np
@@ -922,6 +946,10 @@ class VbipayClaimer:
                           "width": clip["w"], "height": clip["h"]}), 3)
             except Exception as e:
                 log.info(f"🧩 滑块背景截图失败: {e}")
+                shot_fails += 1
+                if shot_fails >= 3:
+                    attempt += 1
+                    shot_fails = 0
                 continue
             bg = cv2.imdecode(np.frombuffer(shot, np.uint8), cv2.IMREAD_UNCHANGED)
             bg = cv2.resize(bg, (geom["naturalW"], geom["naturalH"]),
@@ -930,6 +958,17 @@ class VbipayClaimer:
                 asyncio.to_thread(_fetch_img_bytes, geom["pzSrc"]), 9)
             piece = (cv2.imdecode(np.frombuffer(piece_bytes, np.uint8),
                                   cv2.IMREAD_UNCHANGED) if piece_bytes else None)
+
+            # 题目淡入动画的半渲染帧：整图发白、几乎没有边缘，
+            # 此时检测必然失败，等一拍重拍即可（实测半帧 p5-p95≤37，真帧 ≥149）
+            if bg is not None and bg.ndim == 3:
+                _g = cv2.cvtColor(bg[:, :, :3], cv2.COLOR_BGR2GRAY)
+                if float(np.percentile(_g, 95) - np.percentile(_g, 5)) < 60 \
+                        and blank_waits < 3:
+                    blank_waits += 1
+                    log.info("🧩 画面仍在淡入（近白半帧），等一拍重拍")
+                    await asyncio.sleep(0.35)
+                    continue
 
             move_natural, dbg = _find_slider_gap(bg, piece)
             log.info(f"🧩 缺口检测: {dbg}")
@@ -943,6 +982,7 @@ class VbipayClaimer:
                     await asyncio.sleep(0.6)
                     continue
                 need_refresh = True
+                attempt += 1
                 continue
             target_piece = move_natural * geom["bgRect"]["w"] / geom["naturalW"]
             hx = geom["slRect"]["x"] + geom["slRect"]["w"] / 2
@@ -1047,10 +1087,12 @@ class VbipayClaimer:
                 if "验证通过" in txt or "验证成功" in txt:
                     verdict = "pass"
                     break
-            log.info(f"🧩 第 {attempt + 1} 次滑块结果: {verdict}")
+            slider_no += 1
+            log.info(f"🧩 第 {slider_no} 次滑块结果: {verdict}")
             if verdict == "pass":
                 return True
             need_refresh = True
+            attempt += 1
         tm["slider_debug"] = True
         return False
 
