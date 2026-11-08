@@ -16,6 +16,8 @@ class ApiOutcome:
     currency: str | None = None
     code: int | None = None
     reason: str | None = None
+    claim_ms: float | None = None
+    receipt_ms: float | None = None
 
 
 # The module was imported and executed by the normal wallet detail page first.
@@ -40,6 +42,7 @@ CALL_JS = r"""async ({operation, packetNo}) => {
   const safe=d=>({state:'detail', amount:String(d?.myClaimedAmount ?? ''),
     currency:typeof d?.currencyCode==='string'?d.currencyCode:(typeof d?.currency==='string'?d.currency:''),
     known:!!d && Object.prototype.hasOwnProperty.call(d,'myClaimedAmount')});
+  let claimMs=null, receiptStart=null;
   try {
     if (operation==='detail') return safe(await detail({redPacketNo:packetNo}));
     // Match the official claim page: info is valid before any receipt exists.
@@ -57,15 +60,18 @@ CALL_JS = r"""async ({operation, packetNo}) => {
     // This is the ordinary client call. Its interceptor supplies mandatory
     // authentication, signing, encryption and verification, including retries
     // only as implemented by the wallet itself. No validation header is forged.
-    await claim({redPacketNo:packetNo});
+    const claimStart=performance.now();
+    try { await claim({redPacketNo:packetNo}); }
+    finally { claimMs=performance.now()-claimStart; }
+    receiptStart=performance.now();
     const after=safe(await detail({redPacketNo:packetNo}));
-    if (after.known && Number(after.amount)>0) return {...after,state:'claimed'};
-    return {state:'unconfirmed'};
+    if (after.known && Number(after.amount)>0) return {...after,state:'claimed',claim_ms:claimMs,receipt_ms:performance.now()-receiptStart};
+    return {state:'unconfirmed',claim_ms:claimMs,receipt_ms:performance.now()-receiptStart};
   } catch (error) {
     // Do not return headers, response bodies, tokens or initData to Python.
     const code=Number.isInteger(error?.code)?error.code:null;
     const status=Number.isInteger(error?.status)?error.status:null;
-    return {state:status===401?'login_required':'rejected',code,reason:
+    return {claim_ms:claimMs,receipt_ms:receiptStart===null?null:performance.now()-receiptStart,state:status===401?'login_required':'rejected',code,reason:
       status===401?'login_expired':(error?.data?.chatUsername?'membership_required':'official_client_rejected')};
   }
 }"""
@@ -132,4 +138,65 @@ class VbipayApiBridge:
             except (InvalidOperation, TypeError):
                 return ApiOutcome('unconfirmed')
         return ApiOutcome(data.get('state', 'unconfirmed'), amount,
-                          data.get('currency'), data.get('code'), data.get('reason'))
+                          data.get('currency'), data.get('code'), data.get('reason'),
+                          data.get('claim_ms'), data.get('receipt_ms'))
+
+
+async def run_api_strategy(claimer, page, tm, number, detail_only=False):
+    """Default API path; never hands an ambiguous submission to UI or bot."""
+    import time
+    bridge = VbipayApiBridge(page)
+    tm['challenge_failed'] = True  # automatic retries must not double-submit
+    tm['strategy'] = 'vbipay_api'
+    grace = 0.0
+    async def verify(p):
+        nonlocal grace
+        if time.monotonic() < grace:
+            return
+        from core.claimers.vbipay import _SLIDER_VISIBLE_JS
+        if await asyncio.wait_for(p.evaluate(_SLIDER_VISIBLE_JS), 2):
+            claimer._mark(tm, 'api_verification')
+            verdict = await asyncio.wait_for(claimer._solve_slider(p, tm), 20)
+            if verdict is True:
+                grace = time.monotonic() + 1
+    try:
+        async with asyncio.timeout(30):
+            claimer._mark(tm, 'api_preflight')
+            info = await bridge.preflight(number, timeout=10)
+            if info.get('state') != 'ready':
+                tm['fail_reason'] = '接口前置检查: ' + str(info.get('state')) + '/' + str(info.get('reason'))
+                return False, tm['fail_reason']
+            if detail_only:
+                tm['fail_reason'] = '详情链接不提交领取'
+                return False, tm['fail_reason']
+            tm['clicked'] = time.time()  # prohibit bot/UI fallback
+            claimer._mark(tm, 'api_submit')
+            outcome = await bridge.claim(number, verify)
+            # claim_ms ends at the official claim response, before receipt query.
+            if outcome.claim_ms is not None:
+                tm['api_claim_ms'] = outcome.claim_ms
+                tm['api_receipt_ms'] = outcome.receipt_ms
+                # The bridge also performs a read-only info request first. Use
+                # the receipt boundary to include that setup in total duration.
+                tm['api_end'] = time.time() - (outcome.receipt_ms or 0) / 1000
+                tm['amount'] = tm['api_end']  # existing web log timing endpoint
+            if outcome.state == 'claimed':
+                claimer._mark(tm, 'api_success')
+                return True, f'成功领取 {outcome.amount} {outcome.currency or ""}，已存入余额'
+            tm['fail_reason'] = '接口领取: ' + outcome.state + '/' + str(outcome.reason) + '/code=' + str(outcome.code)
+            return False, tm['fail_reason']
+    except TimeoutError:
+        tm['fail_reason'] = '接口超时，结果未确认，禁止重复提交'
+        return False, tm['fail_reason']
+    except Exception as error:
+        tm['fail_reason'] = '接口异常: ' + type(error).__name__ + '，禁止重复提交'
+        return False, tm['fail_reason']
+    finally:
+        tm.setdefault('amount', time.time())
+        tm.setdefault('api_end', tm['amount'])
+        tm['api_total_ms'] = round((tm['api_end'] - tm.get('detect', tm['api_end'])) * 1000)
+        import logging
+        logging.getLogger('core.vbipay').info(
+            'VBiPay API 领取耗时=%sms 接口处理=%sms 到账核对=%sms 结果=%s',
+            tm['api_total_ms'], tm.get('api_claim_ms'), tm.get('api_receipt_ms'),
+            tm.get('fail_reason') or 'confirmed')

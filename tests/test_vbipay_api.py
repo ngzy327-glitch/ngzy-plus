@@ -144,3 +144,45 @@ class BrowserBridgeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TimeoutError):
             await self.bridge.preflight('RP123',timeout=.2)
         self.assertIsNone(await self.page.evaluate('window.__claims'))
+
+
+class StrategyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_receipt_time_excluded_and_no_ui_fallback(self):
+        import time
+        from unittest.mock import patch
+        from core.claimers.vbipay_api import run_api_strategy, ApiOutcome
+        bridge=SimpleNamespace(preflight=AsyncMock(return_value={'state':'ready'}),
+            claim=AsyncMock(return_value=ApiOutcome('claimed','0.5','USDT',claim_ms=100,receipt_ms=500)))
+        tm={'detect':time.time()-1}
+        claimer=SimpleNamespace(_mark=lambda tm,stage:tm.update(step=stage))
+        with patch('core.claimers.vbipay_api.VbipayApiBridge',return_value=bridge):
+            ok,text=await run_api_strategy(claimer,object(),tm,'RP123')
+        self.assertTrue(ok)
+        self.assertLess(tm['api_total_ms'],750)
+        self.assertEqual(tm['api_receipt_ms'],500)
+        self.assertTrue(tm['clicked'])
+        self.assertTrue(tm['challenge_failed'])
+        bridge.claim.assert_awaited_once()
+
+    async def test_preflight_failure_never_submits(self):
+        from unittest.mock import patch
+        from core.claimers.vbipay_api import run_api_strategy
+        bridge=SimpleNamespace(preflight=AsyncMock(return_value={'state':'closed','reason':'expired'}),claim=AsyncMock())
+        tm={};claimer=SimpleNamespace(_mark=lambda tm,stage:None)
+        with patch('core.claimers.vbipay_api.VbipayApiBridge',return_value=bridge):
+            ok,text=await run_api_strategy(claimer,object(),tm,'RP123')
+        self.assertFalse(ok);bridge.claim.assert_not_awaited()
+        self.assertIn('expired',text)
+        self.assertTrue(tm['challenge_failed'])
+
+    async def test_rejection_has_timing_and_no_repeat(self):
+        import time
+        from unittest.mock import patch
+        from core.claimers.vbipay_api import run_api_strategy, ApiOutcome
+        bridge=SimpleNamespace(preflight=AsyncMock(return_value={'state':'ready'}),
+            claim=AsyncMock(return_value=ApiOutcome('rejected',code=60012,claim_ms=100)))
+        tm={'detect':time.time()};claimer=SimpleNamespace(_mark=lambda tm,stage:None)
+        with patch('core.claimers.vbipay_api.VbipayApiBridge',return_value=bridge):
+            ok,text=await run_api_strategy(claimer,object(),tm,'RP123')
+        self.assertFalse(ok);self.assertIn('60012',text)
+        self.assertIn('api_total_ms',tm);bridge.claim.assert_awaited_once()
