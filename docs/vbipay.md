@@ -74,6 +74,14 @@ DNS 已在服务器 NetworkManager 默认网络连接中配置阿里公共 DNS�
 
 确认的服务路径为 `/member/v2/auth/tgMiniApp/login`、`/asset/v2/redPacket/tg/info`、`/asset/v2/redPacket/tg/claim`、`/asset/v2/redPacket/tg/detail`；红包请求参数为 `redPacketNo`。这些路径由正常页面请求和公开前端模块核对，不是猜测。直接发送未封装的 JSON 不等价于官方调用。
 
-该原型要求已有相同账号的已登录页面，先读取本人 `myClaimedAmount`。已领取、不明确的前置状态、过期登录不会再提交；调用后必须查询本人正数金额确认。未知提交结果或超时返回 `unconfirmed`，不能换一个入口再次提交。验证仍由官方客户端和既有浏览器验证处理器完成。
+该原型要求已有相同账号的已登录页面，使用 `info` 的 `activeStatus` / `myClaimedStatus` 检查是否可领。`detail.myClaimedAmount` 只用于读取已领取回执和提交后的确认，不作为未领取红包的前置条件；币种读取 `currencyCode`。已领取、不明确的前置状态、过期登录不会再提交；调用后必须查询本人正数金额确认。未知提交结果或超时返回 `unconfirmed`，不能换一个入口再次提交。验证仍由官方客户端和既有浏览器验证处理器完成。
 
-这是“接口调用优先、浏览器保留鉴权与验证”的实现，不是完全脱离浏览器的 HTTP 客户端。当前仅通过离线浏览器与单元测试，尚未获得生产试运行批准，也未接入默认领取器；上线时应仅对指定账号、指定未领红包单次试运行，再决定是否启用。不要宣称已经验证接口领取耗时。
+这是“接口调用优先、浏览器保留鉴权与验证”的实现，不是完全脱离浏览器的 HTTP 客户端。当前仅通过离线浏览器与单元测试，一次获准的生产试运行停在旧版前置检查（未调用领取），修复后仍未完成真实领取验收，也未接入默认领取器；上线时应仅对指定账号、指定未领红包单次试运行，再决定是否启用。不要宣称已经验证接口领取耗时。
+
+
+前置检查错误现在区分 `wrong_origin`、`module_not_ready`、`module_load_failed`、
+`exports_changed`、`info_schema_changed`、`login_expired`、`membership_required`、
+`official_client_rejected`；已关闭红包区分 `expired` 和 `finished`。
+`preflight()` 最多等待 10 秒，仅重试资源未就绪，不重复提交领取。
+调用 `claim()` 仍在同一页面中重新检查 info 状态，最多发起一次领取流程；
+官方客户端可能按其验证规则续发请求。未知结果禁止切回页面再次领取。

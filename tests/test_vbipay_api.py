@@ -49,7 +49,14 @@ class BrowserBridgeTests(unittest.IsolatedAsyncioTestCase):
         export async function g(body) {
           const endpoint='/asset/v2/redPacket/tg/detail';
           if(window.__expired) throw {status:401};
-          return {myClaimedAmount:String(window.__amount||0), currency:'USDT', token:'must-not-return'};
+          return {myClaimedAmount:String(window.__amount||0), currencyCode:'USDT', token:'must-not-return'};
+        }
+        export async function i(body) {
+          const endpoint='/asset/v2/redPacket/tg/info';
+          if(window.__expired) throw {status:401};
+          if(window.__badSchema) return {};
+          return {activeStatus:window.__status||'0',
+            myClaimedStatus:window.__amount && Number(window.__amount)>0?'1':'0'};
         }
         export async function f(body) {
           const endpoint='/asset/v2/redPacket/tg/claim';
@@ -100,8 +107,40 @@ class BrowserBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome.state,'login_required')
         self.assertIsNone(await self.page.evaluate('window.__claims'))
 
-    async def test_invalid_preflight_amount_never_submits(self):
-        await self.page.evaluate("window.__amount='NaN'")
+    async def test_unknown_info_schema_never_submits(self):
+        await self.page.evaluate("window.__badSchema=true")
         outcome=await self.bridge.claim('RP123',AsyncMock())
         self.assertEqual(outcome.state,'unavailable')
+        self.assertIsNone(await self.page.evaluate('window.__claims'))
+
+    async def test_preflight_without_receipt_is_ready(self):
+        result=await self.bridge.preflight('RP123')
+        self.assertEqual(result,{'state':'ready'})
+        self.assertIsNone(await self.page.evaluate('window.__claims'))
+
+    async def test_closed_packet_never_submits(self):
+        for status,reason in [('1','finished'),('2','expired')]:
+            await self.page.evaluate('(s)=>window.__status=s',status)
+            result=await self.bridge.claim('RP123',AsyncMock())
+            self.assertEqual((result.state,result.reason),('closed',reason))
+        self.assertIsNone(await self.page.evaluate('window.__claims'))
+
+    async def test_wrong_origin_never_submits(self):
+        await self.page.goto('about:blank')
+        result=await self.bridge.preflight('RP123')
+        self.assertEqual(result['reason'],'wrong_origin')
+
+    async def test_preflight_waits_for_resource_loading(self):
+        await self.page.evaluate("""() => {
+          performance.clearResourceTimings();
+          setTimeout(()=>fetch('/assets/js/tgRedPacket-Fixture.js'),250);
+        }""")
+        result=await self.bridge.preflight('RP123',timeout=2)
+        self.assertEqual(result['state'],'ready')
+        self.assertIsNone(await self.page.evaluate('window.__claims'))
+
+    async def test_preflight_timeout_never_submits(self):
+        await self.page.evaluate('performance.clearResourceTimings()')
+        with self.assertRaises(TimeoutError):
+            await self.bridge.preflight('RP123',timeout=.2)
         self.assertIsNone(await self.page.evaluate('window.__claims'))
