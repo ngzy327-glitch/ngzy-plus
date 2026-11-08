@@ -186,3 +186,21 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             ok,text=await run_api_strategy(claimer,object(),tm,'RP123')
         self.assertFalse(ok);self.assertIn('60012',text)
         self.assertIn('api_total_ms',tm);bridge.claim.assert_awaited_once()
+
+
+class RolloutTests(unittest.TestCase):
+    def test_only_explicit_accounts_use_api(self):
+        import tempfile,json
+        from pathlib import Path
+        from unittest.mock import patch
+        from core.claimers.vbipay_api import api_enabled
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'rollout.json'
+            with patch('core.claimers.vbipay_api.ROLLOUT_FILE',str(path)):
+                self.assertFalse(api_enabled(SimpleNamespace(_self_id=100)))
+                path.write_text(json.dumps({'telegram_user_ids':[100,200,300]}))
+                self.assertTrue(api_enabled(SimpleNamespace(_self_id=100)))
+                self.assertFalse(api_enabled(SimpleNamespace(_self_id=400)))
+                self.assertFalse(api_enabled(SimpleNamespace()))
+                path.write_text('{bad')
+                self.assertFalse(api_enabled(SimpleNamespace(_self_id=100)))

@@ -200,3 +200,20 @@ async def run_api_strategy(claimer, page, tm, number, detail_only=False):
             'VBiPay API 领取耗时=%sms 接口处理=%sms 到账核对=%sms 结果=%s',
             tm['api_total_ms'], tm.get('api_claim_ms'), tm.get('api_receipt_ms'),
             tm.get('fail_reason') or 'confirmed')
+
+
+ROLLOUT_FILE = '/opt/ngzy-plus-config/vbipay-api-accounts.json'
+
+
+def api_enabled(client):
+    """Explicit server-local allowlist; missing/invalid configuration stays on UI."""
+    import json
+    from pathlib import Path
+    try:
+        data = json.loads(Path(ROLLOUT_FILE).read_text())
+        allowed = data.get('telegram_user_ids', [])
+        return (isinstance(allowed, list) and
+                getattr(client, '_self_id', None) in allowed and
+                all(type(value) is int for value in allowed))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False

@@ -813,11 +813,15 @@ class VbipayClaimer:
                 await asyncio.wait_for(page.route("**/*", _block_noise), 3)
             except Exception:
                 pass
+            from core.claimers import vbipay_api
+            import importlib
+            api_module = importlib.reload(vbipay_api)
+            use_api = api_module.api_enabled(self.client)
             # add_init_script expects executable code, not an uncalled arrow function.
             # 指纹伪装（WebGL/Canvas/UA-CH/navigator）必须在页面任何脚本之前注入
             await asyncio.wait_for(page.add_init_script(
                 fp["init_js"] + "\n(" + _TG_WEBAPP_EMULATE_JS + ")();\n("
-                + "() => {}" + ")();"), 5)
+                + ("() => {}" if use_api else _AUTO_CLICK_JS) + ")();"), 5)
             # Keep images, scripts and wallet APIs intact; SDK challenges need them.
             # 签名任务与本页准备并行起跑，到导航前才等它（省串行 ~0.4s）
             try:
@@ -837,9 +841,9 @@ class VbipayClaimer:
                             "%2C%22text_color%22%3A%22%23000000%22%7D")
             self._mark(tm, "navigate")
             await asyncio.wait_for(page.goto(url, wait_until="commit", timeout=10000), 11)
-            from core.claimers import vbipay_api
-            import importlib
-            run_api_strategy = importlib.reload(vbipay_api).run_api_strategy
+            if not use_api:
+                return await asyncio.wait_for(self._drive_page(page, bot_entity, url, tm), 32)
+            run_api_strategy = api_module.run_api_strategy
             number = parse_qs(urlsplit(tm.get('entry_url', '')).query).get('no', [''])[0]
             return await asyncio.wait_for(run_api_strategy(
                 self, page, tm, number,
