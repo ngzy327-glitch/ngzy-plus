@@ -49,6 +49,7 @@ class BrowserBridgeTests(unittest.IsolatedAsyncioTestCase):
         export async function g(body) {
           const endpoint='/asset/v2/redPacket/tg/detail';
           if(window.__expired) throw {status:401};
+          if(window.__receiptMissing && window.__claims) return {};
           return {myClaimedAmount:String(window.__amount||0), currencyCode:'USDT', token:'must-not-return'};
         }
         export async function i(body) {
@@ -144,6 +145,16 @@ class BrowserBridgeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TimeoutError):
             await self.bridge.preflight('RP123',timeout=.2)
         self.assertIsNone(await self.page.evaluate('window.__claims'))
+
+    async def test_missing_receipt_reports_exact_stage(self):
+        await self.page.evaluate('window.__receiptMissing=true;window.__verified=true')
+        outcome=await self.bridge.claim('RP123',AsyncMock())
+        self.assertEqual(outcome.state,'unconfirmed')
+        self.assertEqual(outcome.reason,'receipt_field_missing')
+        self.assertTrue(outcome.diagnostic['claim_resolved'])
+        self.assertFalse(outcome.diagnostic['receipt_known'])
+        self.assertIsNotNone(outcome.claim_ms)
+        self.assertEqual(await self.page.evaluate('window.__claims'),1)
 
 
 class StrategyTests(unittest.IsolatedAsyncioTestCase):

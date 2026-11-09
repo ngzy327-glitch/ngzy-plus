@@ -18,6 +18,7 @@ class ApiOutcome:
     reason: str | None = None
     claim_ms: float | None = None
     receipt_ms: float | None = None
+    diagnostic: dict | None = None
 
 
 # The module was imported and executed by the normal wallet detail page first.
@@ -43,6 +44,8 @@ CALL_JS = r"""async ({operation, packetNo}) => {
     currency:typeof d?.currencyCode==='string'?d.currencyCode:(typeof d?.currency==='string'?d.currency:''),
     known:!!d && Object.prototype.hasOwnProperty.call(d,'myClaimedAmount')});
   let claimMs=null, receiptStart=null;
+  const diag={stage:'info',claim_resolved:false};
+  window.__vbApiDiagnostic=diag;
   try {
     if (operation==='detail') return safe(await detail({redPacketNo:packetNo}));
     // Match the official claim page: info is valid before any receipt exists.
@@ -60,13 +63,23 @@ CALL_JS = r"""async ({operation, packetNo}) => {
     // This is the ordinary client call. Its interceptor supplies mandatory
     // authentication, signing, encryption and verification, including retries
     // only as implemented by the wallet itself. No validation header is forged.
+    diag.stage='claim';
     const claimStart=performance.now();
-    try { await claim({redPacketNo:packetNo}); }
+    try {
+      const response=await claim({redPacketNo:packetNo});
+      diag.claim_resolved=true;
+      diag.claim_response_type=response===null?'null':typeof response;
+      diag.claim_response_code=Number.isInteger(response?.code)?response.code:null;
+    }
     finally { claimMs=performance.now()-claimStart; }
+    diag.stage='receipt';
     receiptStart=performance.now();
     const after=safe(await detail({redPacketNo:packetNo}));
+    diag.receipt_known=after.known;
+    diag.receipt_positive=Number(after.amount)>0;
+    diag.stage='receipt_checked';
     if (after.known && Number(after.amount)>0) return {...after,state:'claimed',claim_ms:claimMs,receipt_ms:performance.now()-receiptStart};
-    return {state:'unconfirmed',claim_ms:claimMs,receipt_ms:performance.now()-receiptStart};
+    return {state:'unconfirmed',reason:after.known?'receipt_not_positive':'receipt_field_missing',claim_ms:claimMs,receipt_ms:performance.now()-receiptStart};
   } catch (error) {
     // Do not return headers, response bodies, tokens or initData to Python.
     const code=Number.isInteger(error?.code)?error.code:null;
@@ -134,12 +147,13 @@ class VbipayApiBridge:
         if data.get('state') in ('claimed', 'already_claimed'):
             try:
                 if not Decimal(amount).is_finite() or Decimal(amount) <= 0:
-                    return ApiOutcome('unconfirmed')
+                    data.update(state='unconfirmed',reason='invalid_receipt_amount')
             except (InvalidOperation, TypeError):
-                return ApiOutcome('unconfirmed')
+                data.update(state='unconfirmed',reason='invalid_receipt_amount')
+        diagnostic = await asyncio.wait_for(self.page.evaluate('window.__vbApiDiagnostic || {}'), 2)
         return ApiOutcome(data.get('state', 'unconfirmed'), amount,
                           data.get('currency'), data.get('code'), data.get('reason'),
-                          data.get('claim_ms'), data.get('receipt_ms'))
+                          data.get('claim_ms'), data.get('receipt_ms'), diagnostic)
 
 
 async def run_api_strategy(claimer, page, tm, number, detail_only=False):
@@ -172,6 +186,8 @@ async def run_api_strategy(claimer, page, tm, number, detail_only=False):
             tm['clicked'] = time.time()  # prohibit bot/UI fallback
             claimer._mark(tm, 'api_submit')
             outcome = await bridge.claim(number, verify)
+            if outcome.diagnostic:
+                tm.setdefault('lines', []).append({'tag':'api_diagnostic','output':__import__('json').dumps(outcome.diagnostic,ensure_ascii=False)})
             # claim_ms ends at the official claim response, before receipt query.
             if outcome.claim_ms is not None:
                 tm['api_claim_ms'] = outcome.claim_ms
