@@ -1,0 +1,4 @@
+# Optional isolated direct-protocol probe; not needed by the default SDK strategy.
+requests>=2.32
+PySocks>=1.7
+pycryptodome>=3.20
