@@ -66,6 +66,12 @@ def check_filters(rp, text: str, run) -> str | None:
     text: 消息文本（关键词/币种关键词匹配用）
     run:  RunConfig（filter_* 字段）
     """
+    # Administrator VBiPay claims are exempt from amount/currency/keyword/condition filters.
+    # Account switches, source blocklists and wallet authentication remain upstream.
+    if (getattr(rp, 'wallet', None) == 'vbipay' and
+            getattr(run, 'settings_owner_id', None) is None):
+        return None
+
     # ── 思考红包独立策略：命中白名单钱包 → 完全绕过下方所有主策略，
     #    只按「单个红包金额」下限判断（总金额 ÷ 份数），低于门槛才跳过。
     #    解析不出金额/份数 → 放行（沿用"识别不出不拦"原则）。

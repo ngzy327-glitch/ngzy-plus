@@ -7,6 +7,10 @@ CONFIG_PATH = '/opt/ngzy-plus-config/group-amount-limits.json'
 
 
 def check_group_limit(chat_id, rp, run):
+    # VBiPay-only exemption; never broadens any other wallet's group policy.
+    if (getattr(rp, 'wallet', None) == 'vbipay' and
+            getattr(run, 'settings_owner_id', None) is None):
+        return None
     path = Path(CONFIG_PATH)
     if not path.exists():
         return None

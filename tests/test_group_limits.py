@@ -30,7 +30,7 @@ class GroupLimitTests(unittest.TestCase):
                     self.assertIsNone(check_group_limit(-123,SimpleNamespace(wallet=wallet,amount_text='2000 USDT'),run))
                     for currency in ['KKCOIN','JIBA','CNY',None]:
                         self.assertIsNotNone(check_group_limit(-123,SimpleNamespace(wallet=wallet,amount_text='2000 '+(currency or '')),run))
-                for wallet in ['vbipay','kpay','unknown']:
+                for wallet in ['dlqb','kpay','unknown']:
                     self.assertIsNotNone(check_group_limit(-123,SimpleNamespace(wallet=wallet,amount_text='2000 USDT'),run))
                 self.assertIsNone(check_group_limit(-123,SimpleNamespace(wallet='kpay',amount_text='1 KKCOIN'),SimpleNamespace(settings_owner_id=3)))
 
@@ -43,7 +43,7 @@ class GroupLimitTests(unittest.TestCase):
                 'allowed_wallets':['kkpay','okpay'],'allowed_currencies':['USDT']}]}))
             with patch('core.group_limits.CONFIG_PATH',str(p)):
                 run=SimpleNamespace(settings_owner_id=None)
-                for wallet,currency in [('vbipay','USDT'),('kkpay','KKCOIN'),('unknown','USDT')]:
+                for wallet,currency in [('dlqb','USDT'),('kkpay','KKCOIN'),('unknown','USDT')]:
                     rp=SimpleNamespace(wallet=wallet,amount_text='2000 '+currency)
                     self.assertIsNotNone(check_group_limit(-123,rp,run))
                     self.assertIsNone(check_group_limit(-124,rp,run))
