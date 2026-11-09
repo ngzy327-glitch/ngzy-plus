@@ -49,7 +49,12 @@ CALL_JS = r"""async ({operation, packetNo}) => {
   try {
     if (operation==='detail') return safe(await detail({redPacketNo:packetNo}));
     // Match the official claim page: info is valid before any receipt exists.
-    const packet=await info({redPacketNo:packetNo});
+    // Reuse only the same packet's very recent read-only preflight, once.
+    const cached=window.__vbApiPreflight;
+    delete window.__vbApiPreflight;
+    const packet=(operation==='claim' && cached?.number===packetNo &&
+      performance.now()-cached.at>=0 && performance.now()-cached.at<1000)
+      ?cached.packet:await info({redPacketNo:packetNo});
     if (!packet || !['0','1','2'].includes(packet.activeStatus) ||
         !['0','1'].includes(packet.myClaimedStatus))
       return {state:'unavailable',reason:'info_schema_changed'};
@@ -59,7 +64,11 @@ CALL_JS = r"""async ({operation, packetNo}) => {
     }
     if (packet.activeStatus!=='0') return {state:'closed',reason:
       packet.activeStatus==='2'?'expired':'finished'};
-    if (operation==='preflight') return {state:'ready'};
+    if (operation==='preflight') {
+      window.__vbApiPreflight={number:packetNo,at:performance.now(),packet:{
+        activeStatus:packet.activeStatus,myClaimedStatus:packet.myClaimedStatus}};
+      return {state:'ready'};
+    }
     // This is the ordinary client call. Its interceptor supplies mandatory
     // authentication, signing, encryption and verification, including retries
     // only as implemented by the wallet itself. No validation header is forged.
@@ -71,7 +80,7 @@ CALL_JS = r"""async ({operation, packetNo}) => {
       diag.claim_response_type=response===null?'null':typeof response;
       diag.claim_response_code=Number.isInteger(response?.code)?response.code:null;
     }
-    finally { claimMs=performance.now()-claimStart; }
+    finally { claimMs=performance.now()-claimStart; diag.claim_finished_at=Date.now(); }
     diag.stage='receipt';
     receiptStart=performance.now();
     const after=safe(await detail({redPacketNo:packetNo}));
@@ -126,23 +135,39 @@ class VbipayApiBridge:
         number = self._packet(number)
         task = asyncio.create_task(self.page.evaluate(
             CALL_JS, {'operation': 'claim', 'packetNo': number}))
+        probe_timeouts = 0
+        async def watch_verification():
+            nonlocal probe_timeouts
+            while not task.done():
+                try:
+                    await asyncio.wait_for(solve_challenge(self.page), 25)
+                except TimeoutError:
+                    # A stalled browser probe/solver is not a claim rejection.
+                    # Keep the one submitted request alive, within its deadline.
+                    probe_timeouts += 1
+                await asyncio.sleep(.15)
+        watcher = asyncio.create_task(watch_verification())
         try:
             async with asyncio.timeout(35):
                 while not task.done():
-                    done, _ = await asyncio.wait({task}, timeout=.1)
-                    if done:
+                    done, _ = await asyncio.wait({task, watcher},
+                        timeout=.1, return_when=asyncio.FIRST_COMPLETED)
+                    if watcher in done:
+                        await watcher  # surface real errors; never silently spin
+                    if task in done:
                         break
-                    await asyncio.wait_for(solve_challenge(self.page), 25)
                 data = await task
         except TimeoutError:
-            return ApiOutcome('unconfirmed')
+            return ApiOutcome('unconfirmed', reason='claim_deadline_exceeded',
+                              diagnostic={'probe_timeouts':probe_timeouts})
         finally:
-            if not task.done():
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
+            for pending in (watcher, task):
+                if not pending.done():
+                    pending.cancel()
+            try:
+                await asyncio.wait_for(asyncio.gather(watcher, task, return_exceptions=True), 2)
+            except TimeoutError:
+                pass
         amount = data.get('amount')
         if data.get('state') in ('claimed', 'already_claimed'):
             try:
@@ -150,7 +175,11 @@ class VbipayApiBridge:
                     data.update(state='unconfirmed',reason='invalid_receipt_amount')
             except (InvalidOperation, TypeError):
                 data.update(state='unconfirmed',reason='invalid_receipt_amount')
-        diagnostic = await asyncio.wait_for(self.page.evaluate('window.__vbApiDiagnostic || {}'), 2)
+        try:
+            diagnostic = await asyncio.wait_for(self.page.evaluate('window.__vbApiDiagnostic || {}'), 2)
+        except TimeoutError:
+            diagnostic = {'diagnostic_read_timeout':True}
+        diagnostic['probe_timeouts'] = probe_timeouts
         return ApiOutcome(data.get('state', 'unconfirmed'), amount,
                           data.get('currency'), data.get('code'), data.get('reason'),
                           data.get('claim_ms'), data.get('receipt_ms'), diagnostic)
@@ -195,6 +224,10 @@ async def run_api_strategy(claimer, page, tm, number, detail_only=False):
                 # The bridge also performs a read-only info request first. Use
                 # the receipt boundary to include that setup in total duration.
                 tm['api_end'] = time.time() - (outcome.receipt_ms or 0) / 1000
+                exact_end = (outcome.diagnostic or {}).get('claim_finished_at')
+                if (isinstance(exact_end, (int, float)) and
+                        tm.get('detect', 0) <= exact_end / 1000 <= time.time()):
+                    tm['api_end'] = exact_end / 1000
                 tm['amount'] = tm['api_end']  # existing web log timing endpoint
             if outcome.state == 'claimed':
                 claimer._mark(tm, 'api_success')

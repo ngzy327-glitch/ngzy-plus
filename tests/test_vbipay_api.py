@@ -54,6 +54,7 @@ class BrowserBridgeTests(unittest.IsolatedAsyncioTestCase):
         }
         export async function i(body) {
           const endpoint='/asset/v2/redPacket/tg/info';
+          window.__infos=(window.__infos||0)+1;
           if(window.__expired) throw {status:401};
           if(window.__badSchema) return {};
           return {activeStatus:window.__status||'0',
@@ -156,6 +157,21 @@ class BrowserBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(outcome.claim_ms)
         self.assertEqual(await self.page.evaluate('window.__claims'),1)
 
+    async def test_preflight_info_is_reused_once_for_same_packet(self):
+        await self.page.evaluate('window.__verified=true')
+        self.assertEqual((await self.bridge.preflight('RP123'))['state'],'ready')
+        outcome=await self.bridge.claim('RP123',AsyncMock())
+        self.assertEqual(outcome.state,'claimed')
+        self.assertEqual(await self.page.evaluate('window.__infos'),1)
+        self.assertEqual(await self.page.evaluate('window.__claims'),1)
+        self.assertIsNotNone(outcome.diagnostic['claim_finished_at'])
+
+    async def test_cached_info_not_reused_for_different_packet(self):
+        await self.page.evaluate('window.__verified=true')
+        await self.bridge.preflight('RP123')
+        await self.bridge.claim('RP456',AsyncMock())
+        self.assertEqual(await self.page.evaluate('window.__infos'),2)
+
 
 class StrategyTests(unittest.IsolatedAsyncioTestCase):
     async def test_receipt_time_excluded_and_no_ui_fallback(self):
@@ -215,3 +231,32 @@ class RolloutTests(unittest.TestCase):
                 self.assertFalse(api_enabled(SimpleNamespace()))
                 path.write_text('{bad')
                 self.assertFalse(api_enabled(SimpleNamespace(_self_id=100)))
+
+
+class VerificationWaitTests(unittest.IsolatedAsyncioTestCase):
+    async def test_probe_timeout_keeps_original_claim_alive(self):
+        calls=[]
+        async def evaluate(js,arg=None):
+            if arg:
+                calls.append(arg['operation'])
+                await asyncio.sleep(.25)
+                return {'state':'claimed','amount':'0.5','currency':'USDT'}
+            return {}
+        page=SimpleNamespace(evaluate=evaluate)
+        result=await VbipayApiBridge(page).claim('RP123',AsyncMock(side_effect=TimeoutError))
+        self.assertEqual(result.state,'claimed')
+        self.assertGreater(result.diagnostic['probe_timeouts'],0)
+        self.assertEqual(calls,['claim'])
+
+    async def test_claim_completion_does_not_wait_for_stalled_probe(self):
+        import time
+        async def evaluate(js,arg=None):
+            if arg:
+                await asyncio.sleep(.1)
+                return {'state':'claimed','amount':'0.5','currency':'USDT'}
+            return {}
+        async def probe(page):await asyncio.Future()
+        start=time.monotonic()
+        result=await VbipayApiBridge(SimpleNamespace(evaluate=evaluate)).claim('RP123',probe)
+        self.assertEqual(result.state,'claimed')
+        self.assertLess(time.monotonic()-start,1)
