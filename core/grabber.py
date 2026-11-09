@@ -1021,7 +1021,8 @@ class OKPayGrabber:
         _diag_dump(msg, chat_title, f"已识别({rp.kind})")
 
         # 领取策略过滤（关键词/币种/金额/条件）：命中即跳过——不广播、不消耗领取次数
-        skip = check_filters(rp, text, self.run)
+        from .group_limits import check_group_limit
+        skip = check_group_limit(msg.chat_id, rp, self.run) or check_filters(rp, text, self.run)
         if skip:
             log.info(f"⏭️ 跳过红包({_KIND_LABEL.get(rp.kind, rp.kind)}) [{chat_title}]：{skip}")
             return
@@ -1093,7 +1094,8 @@ class OKPayGrabber:
                            amount_text=meta["amount_text"], remaining=meta["remaining"],
                            sender_name=meta["sender_name"])
         # 领取策略过滤：被过滤的红包连「未解锁」广播也不发，避免刷屏
-        skip = check_filters(rp, getattr(msg, "raw_text", None) or "", self.run)
+        from .group_limits import check_group_limit
+        skip = check_group_limit(msg.chat_id, rp, self.run) or check_filters(rp, getattr(msg, "raw_text", None) or "", self.run)
         if skip:
             log.info(f"⏭️ 忽略未解锁红包 [{chat_title}]：{skip}")
             return
