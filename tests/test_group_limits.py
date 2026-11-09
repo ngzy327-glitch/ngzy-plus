@@ -17,3 +17,19 @@ class GroupLimitTests(unittest.TestCase):
                 self.assertIsNone(check_group_limit(-124,SimpleNamespace(amount_text='1 USDT'),run))
                 self.assertIsNone(check_group_limit(-123,SimpleNamespace(amount_text='1 USDT'),SimpleNamespace(settings_owner_id=2)))
                 self.assertIsNotNone(check_group_limit(-123,SimpleNamespace(amount_text=None),run))
+
+
+    def test_strict_wallet_and_currency_before_group_floor(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'rules.json'
+            p.write_text(json.dumps({'rules':[], 'owner_policies':[{
+                'owner_id':None,'allowed_wallets':['kkpay','okpay'],'allowed_currencies':['USDT']}]}))
+            with patch('core.group_limits.CONFIG_PATH',str(p)):
+                run=SimpleNamespace(settings_owner_id=None)
+                for wallet in ['kkpay','okpay']:
+                    self.assertIsNone(check_group_limit(-123,SimpleNamespace(wallet=wallet,amount_text='2000 USDT'),run))
+                    for currency in ['KKCOIN','JIBA','CNY',None]:
+                        self.assertIsNotNone(check_group_limit(-123,SimpleNamespace(wallet=wallet,amount_text='2000 '+(currency or '')),run))
+                for wallet in ['vbipay','kpay','unknown']:
+                    self.assertIsNotNone(check_group_limit(-123,SimpleNamespace(wallet=wallet,amount_text='2000 USDT'),run))
+                self.assertIsNone(check_group_limit(-123,SimpleNamespace(wallet='kpay',amount_text='1 KKCOIN'),SimpleNamespace(settings_owner_id=3)))
