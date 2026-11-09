@@ -14,7 +14,8 @@ def check_group_limit(chat_id, rp, run):
         data = json.loads(path.read_text())
         owner = getattr(run, 'settings_owner_id', None)
         for policy in data.get('owner_policies', []):
-            if policy.get('owner_id') != owner:
+            if (policy.get('owner_id') != owner or
+                    ('chat_id' in policy and str(policy['chat_id']) != str(chat_id))):
                 continue
             if getattr(rp, 'wallet', None) not in policy['allowed_wallets']:
                 return '领取白名单：仅允许指定钱包，来源不匹配或未知'
