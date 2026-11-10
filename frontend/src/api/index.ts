@@ -164,6 +164,7 @@ export const api = {
     http.get<T>(`/modules/${key}/status`).then((r) => r.data),
 
   // —— 系统配置 ——
+  getChatLogBotStatus: async () => (await http.get<{state:string;username:string}>("/settings/chat-log-bot-status")).data,
   getSettings: () => http.get<Settings>("/settings").then((r) => r.data),
   updateSettings: (data: Partial<Settings>) =>
     http.put<Settings>("/settings", data).then((r) => r.data),

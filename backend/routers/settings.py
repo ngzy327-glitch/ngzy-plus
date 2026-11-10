@@ -5,7 +5,8 @@
 - 管理员：全局配置（owner_id=None）；
 - 子账户：自己的配置（首次读取/保存时复制管理员当前值作为初始策略），
   之后随意修改只影响自己的账号，不影响管理员或其他子账户。"""
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
+import re
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import get_current_user
@@ -37,9 +38,14 @@ def _owner(user: User) -> int | None:
 
 def _mask(data: dict, user: User) -> dict:
     """普通用户看不到第三方 Key / Bot Token（自己命名空间里也是打码显示）。"""
+    data = dict(data)
+    if data.get("chat_log_bot_token"):
+        data["chat_log_bot_token"] = "***"
     if user.is_admin:
         return data
-    data = dict(data)
+    for key in list(data):
+        if key.startswith("chat_log_bot_"):
+            data.pop(key)
     for k in _SENSITIVE_KEYS:
         if data.get(k):
             data[k] = "***"
@@ -61,6 +67,29 @@ async def write_settings(body: SettingsUpdate, user: User = Depends(get_current_
     # 前端回传的打码占位值 "***" 原样忽略，避免把真实 Key 覆盖成星号
     data = {k: v for k, v in body.model_dump().items()
             if v is not None and v != "***"}
+    query_keys = {"chat_log_bot_token", "chat_log_bot_admin_ids", "chat_log_bot_enabled"}
+    if query_keys & data.keys():
+        if not user.is_admin:
+            raise HTTPException(403, "只有管理员可以配置私聊查询机器人")
+        current = await get_settings(s, owner)
+        if "chat_log_bot_admin_ids" in data:
+            parts = [p for p in re.split(r"[,\s]+",data["chat_log_bot_admin_ids"].strip()) if p]
+            if len(parts)>10 or any(not p.isdecimal() or not 0<int(p)<2**63 for p in parts):
+                raise HTTPException(400,"允许查询的用户ID格式不正确，最多10个正整数ID")
+            data["chat_log_bot_admin_ids"] = ",".join(sorted(set(parts)))
+        if "chat_log_bot_token" in data:
+            data["chat_log_bot_token"] = data["chat_log_bot_token"].strip()
+            if data["chat_log_bot_token"] and not re.fullmatch(r"[0-9]{5,20}:[A-Za-z0-9_-]{20,100}",data["chat_log_bot_token"]):
+                raise HTTPException(400,"查询机器人Token格式不正确")
+        candidate = {**current, **data}
+        if candidate.get("chat_log_bot_enabled") not in ("0","1"):
+            raise HTTPException(400,"查询机器人启用状态不正确")
+        if candidate.get("chat_log_bot_enabled")=="1":
+            if not candidate.get("chat_log_bot_token") or not candidate.get("chat_log_bot_admin_ids"):
+                raise HTTPException(400,"启用前请填写独立机器人Token及允许查询的用户ID")
+            from core.config import config
+            if candidate["chat_log_bot_token"] in {config.marketing_bot_token,config.notify_bot_token,candidate.get("notify_bot_token")}:
+                raise HTTPException(400,"请使用独立新机器人的Token，不能与通知或营销机器人共用")
     await update_settings(s, data, owner)
     result = await get_settings(s, owner)
 
@@ -88,3 +117,11 @@ async def write_settings(body: SettingsUpdate, user: User = Depends(get_current_
         runner.hot_reload_settings(owner_id=owner, **hot)
 
     return _mask(result, user)
+
+
+@router.get("/chat-log-bot-status")
+async def chat_log_bot_status(user: User = Depends(get_current_user)):
+    if not user.is_admin:
+        raise HTTPException(403,"只有管理员可以查看查询机器人状态")
+    from ..chat_log_bot import STATUS
+    return dict(STATUS)
