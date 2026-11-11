@@ -26,6 +26,7 @@ from .claimers.dm_captcha import DmCaptchaClaimer
 from .claimers.fulilai import FulilaiClaimer
 from .claimers.webapp import WebappClaimer
 from .claimers.vbipay import VbipayClaimer
+from .claimers.ppay import PPayClaimer
 from .config import RunConfig
 from .detector import KIND_LABELS, claim_link, classify, detect_state, is_red_packet
 from .emoji_decoder import decode_custom_emoji, extract_custom_emoji_ids
@@ -256,6 +257,7 @@ class OKPayGrabber:
         self._dm_captcha: DmCaptchaClaimer | None = None
         self._webapp: WebappClaimer | None = None
         self._vbipay: VbipayClaimer | None = None
+        self._browser_lock = asyncio.Lock()
         self._fulilai: FulilaiClaimer | None = None
 
         self._done: set = set()
@@ -352,6 +354,7 @@ class OKPayGrabber:
         self._captcha = CaptchaClaimer(self.client)
         self._kpay = KpayClaimer(self.client, self.run)
         self._dm_captcha = DmCaptchaClaimer(self.client)
+        self._ppay = PPayClaimer(self.client, chrome_path=self.run.chrome_path)
         if self.run.capmonster_key:
             fulilai_cfg = self.run.module_configs.get("fulilai", {})
             pool_size = max(1, int(fulilai_cfg.get("pool_size") or "1"))
@@ -371,21 +374,22 @@ class OKPayGrabber:
         await self.client.run_until_disconnected()
 
     async def _async_init(self):
-        """耗时初始化（通知绑定、浏览器、列群），不阻塞主监听。"""
+        """Initialize browser first; optional notification RPCs must not gate claiming."""
+        await asyncio.wait_for(self._ensure_browser(), 40)
         try:
-            await self.notifier.bind(self.client, self.me)
+            await asyncio.wait_for(self.notifier.bind(self.client, self.me), 12)
         except Exception as e:
             log.debug(f"通知绑定失败: {e}")
         # 连接 + 通知绑定完成 → 交给 Runner 汇总启动结果（不再逐号推送启动通知）
         if self.on_ready:
             try:
-                await self.on_ready(self)
+                await asyncio.wait_for(self.on_ready(self), 10)
             except Exception:
                 pass
         # 监控通知机器人绑定（独立 token 时单独绑定；复用同一 bot 则幂等）
         if self.monitor_notifier.token != self.notifier.token:
             try:
-                await self.monitor_notifier.bind(self.client, self.me)
+                await asyncio.wait_for(self.monitor_notifier.bind(self.client, self.me), 12)
             except Exception as e:
                 log.debug(f"监控通知绑定失败: {e}")
         # 加载群内命令动态添加的监控名单（Redis 持久化）
@@ -397,54 +401,44 @@ class OKPayGrabber:
                 log.info(f"👀 已加载动态监控名单: {sorted(self._monitor_extra)}")
         except Exception as e:
             log.debug(f"动态监控名单加载失败: {e}")
-        # 仅 webapp/vbipay 模块开启时才启动浏览器（每号独立实例，指纹/profile 不共享）
-        # 关闭两者的号只走 Telegram 快路径，省下 ~360MB/号
-        _mods = self.run.modules or {}
-        # vbipay 账号白名单：非白名单账号视为 vbipay 关闭（不启动其 claimer）
-        if self.run.vbipay_accounts and self.run.account_id not in self.run.vbipay_accounts:
-            _mods = dict(_mods, vbipay=False)
-        if _mods.get("webapp") or _mods.get("vbipay"):
-            try:
-                self._browser, self._browser_close = await launch_browser(self.run.chrome_path)
-                if _mods.get("webapp"):
-                    self._webapp = WebappClaimer(self.client, self.solver, self._browser,
-                                                 models=self.run.vision_models,
-                                                 providers=self.run.vision_providers)
-                if _mods.get("vbipay"):
-                    self._vbipay = VbipayClaimer(self.client, self._browser)
-                log.debug(f"🟢 就绪（模块: {self.run.modules}，浏览器已启动）")
-            except Exception as e:
-                log.warning(f"浏览器启动失败（webapp/vbipay 模块不可用）: {e}")
-        else:
-            log.debug(f"🟢 就绪（模块: {self.run.modules}，webapp/vbipay 关闭 → 不启动浏览器）")
         await self._list_groups()
 
     async def _ensure_browser(self) -> bool:
-        """浏览器进程崩溃（--single-process 偶发 Target closed）后自动重启并重接 claimer。
-        不做这个的话 new_context 会永久挂起，领取流程无声卡死、无日志无记录。"""
-        b = getattr(self, "_browser", None)
-        if b is not None and b.is_connected():
+        """Lazily initialize/recover page claimers, independently of notifications."""
+        modules = self.run.modules or {}
+        use_webapp = modules.get("webapp", False)
+        use_vbipay = modules.get("vbipay", False) and (
+            not self.run.vbipay_accounts or self.run.account_id in self.run.vbipay_accounts)
+        if not (use_webapp or use_vbipay):
             return True
-        if not (getattr(self, "_webapp", None) or getattr(self, "_vbipay", None)):
-            return True  # 未启用网页模块
         try:
-            if getattr(self, "_browser_close", None):
-                try:
-                    # close 挂起（transport 已死）5s 后放弃，直接重建，
-                    # 否则 _ensure_browser 永久挂起 → 领取无声卡死
-                    await asyncio.wait_for(self._browser_close(), timeout=5)
-                except Exception:
-                    pass
-            self._browser, self._browser_close = await asyncio.wait_for(
-                launch_browser(self.run.chrome_path), timeout=30)
-            if getattr(self, "_webapp", None) is not None:
-                self._webapp.browser = self._browser
-            if getattr(self, "_vbipay", None) is not None:
-                self._vbipay.browser = self._browser
-            log.warning("🔄 浏览器进程已断开，已自动重启并重接领取模块")
-            return True
-        except Exception as e:
-            log.error(f"浏览器重启失败: {e}")
+            async with asyncio.timeout(38):
+                async with self._browser_lock:
+                    browser = getattr(self, "_browser", None)
+                    if browser is None or not browser.is_connected():
+                        closer = getattr(self, "_browser_close", None)
+                        if closer:
+                            try:
+                                await asyncio.wait_for(closer(), 5)
+                            except Exception:
+                                pass
+                        self._browser, self._browser_close = await asyncio.wait_for(
+                            launch_browser(self.run.chrome_path), 30)
+                    if use_webapp:
+                        if self._webapp is None:
+                            self._webapp = WebappClaimer(self.client, self.solver, self._browser,
+                                models=self.run.vision_models, providers=self.run.vision_providers)
+                        else:
+                            self._webapp.browser = self._browser
+                    if use_vbipay:
+                        if self._vbipay is None:
+                            self._vbipay = VbipayClaimer(self.client, self._browser)
+                        else:
+                            self._vbipay.browser = self._browser
+                    return True
+        except Exception as exc:
+            log.warning("网页领取器初始化失败 account_id=%s type=%s",
+                        self.run.account_id, type(exc).__name__)
             return False
 
     async def stop(self):
@@ -1029,7 +1023,8 @@ class OKPayGrabber:
         _diag_dump(msg, chat_title, f"已识别({rp.kind})")
 
         # 领取策略过滤（关键词/币种/金额/条件）：命中即跳过——不广播、不消耗领取次数
-        skip = check_filters(rp, text, self.run)
+        from .group_limits import check_group_limit
+        skip = check_group_limit(msg.chat_id, rp, self.run) or check_filters(rp, text, self.run)
         if skip:
             log.info(f"⏭️ 跳过红包({_KIND_LABEL.get(rp.kind, rp.kind)}) [{chat_title}]：{skip}")
             return
@@ -1101,7 +1096,8 @@ class OKPayGrabber:
                            amount_text=meta["amount_text"], remaining=meta["remaining"],
                            sender_name=meta["sender_name"])
         # 领取策略过滤：被过滤的红包连「未解锁」广播也不发，避免刷屏
-        skip = check_filters(rp, getattr(msg, "raw_text", None) or "", self.run)
+        from .group_limits import check_group_limit
+        skip = check_group_limit(msg.chat_id, rp, self.run) or check_filters(rp, getattr(msg, "raw_text", None) or "", self.run)
         if skip:
             log.info(f"⏭️ 忽略未解锁红包 [{chat_title}]：{skip}")
             return
@@ -1181,11 +1177,21 @@ class OKPayGrabber:
 
         # vbipay 快路径：/start rpl_XXX → WebView 网页点「领取」，无需群消息对象
         if rp.kind == "vbipay" and rp.start_param:
-            if not self._vbipay:
+            if not self.run.modules.get("vbipay", False):
+                return None
+            if self.run.vbipay_accounts and self.run.account_id not in self.run.vbipay_accounts:
                 return None
             self._inflight.add(key)
             try:
                 return await self._run_vbipay_direct(rp, key, chat_title)
+            finally:
+                self._inflight.discard(key)
+
+        # ppay 快路径：/start → 私聊口令 / 小程序人机验证（不需要群消息对象）
+        if rp.kind == "ppay" and rp.start_param and rp.webapp_bot:
+            self._inflight.add(key)
+            try:
+                return await self._run_ppay_direct(rp, key, chat_title)
             finally:
                 self._inflight.discard(key)
 
@@ -1309,13 +1315,49 @@ class OKPayGrabber:
             "ms_submit": _ms(t_submit, t_wv),
             "ms_result": _ms(t_end, t_submit),
             "total_ms": _ms(t_end, t_start),
-            "detail": json.dumps(tm.get("lines", []), ensure_ascii=False)
-                      if tm.get("lines") else None,
+            "detail": json.dumps(tm.get("lines") or [
+                {"tag": item["stage"], "output": f'{item["elapsed_ms"]}ms'}
+                for item in tm.get("trace", [])], ensure_ascii=False),
         }
         try:
             await self.on_webapp_log(record)
         except Exception as e:
             log.debug(f"webapp 日志持久化失败: {e}")
+
+    async def _run_ppay_direct(self, rp, key, chat_title):
+        """ppay 快路径：/start → 口令作答 / 小程序人机验证 → 等到账回执。"""
+        tm = {"detect": time.time(), "msg_date": time.time()}
+        self._attempts[key] = self._attempts.get(key, 0) + 1
+        self.stats["detected"] += 1
+        log.info(f"🧧 检测到红包({_KIND_LABEL.get('ppay', 'PPay')}) [{chat_title}]")
+
+        claimer = getattr(self, "_ppay", None)
+        if claimer is None:
+            claimer = PPayClaimer(self.client, getattr(self, "_browser", None),
+                                  chrome_path=self.run.chrome_path)
+            self._ppay = claimer
+        try:
+            r = await claimer.claim(
+                rp.start_param, tm, bot_username=rp.webapp_bot,
+                passphrase=getattr(rp, "passphrase", None),
+                group_text=getattr(rp, "group_text", None))
+        except Exception as e:
+            # 任何异常都兜成失败结果，避免 runner 的 gather 静默吞掉
+            log.warning(f"PPay 领取异常 [{chat_title}]: {type(e).__name__}: {e}")
+            tm["feedback"] = f"领取异常: {e}"
+            r = ClaimResult(False, retryable=False)
+        tm["done"] = time.time()
+
+        if r.ok:
+            self._done.add(key)
+            self.stats["success"] += 1
+        elif not r.retryable:
+            self._done.add(key)
+        else:
+            self.stats["failed"] += 1
+        r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
+        self._bg(self._report_simple(chat_title, rp, r, tm, chat_id=key[0], msg_id=key[1]))
+        return r
 
     async def _run_dm_captcha_direct(self, rp, key, chat_title):
         """dm_captcha 快路径：/start → 私聊验证码 → 解题 → 领取。"""
@@ -1378,6 +1420,10 @@ class OKPayGrabber:
             self.stats["failed"] += 1
 
         r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
+        try:
+            await asyncio.wait_for(self._emit_webapp_log(chat_title, rp, r, tm), 5)
+        except Exception:
+            log.warning("VBiPay 阶段日志写入失败")
         self._bg(self._report_simple(chat_title, rp, r, tm, chat_id=key[0], msg_id=key[1]))
         return r
 

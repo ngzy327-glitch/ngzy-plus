@@ -43,6 +43,7 @@ KIND_LABELS: dict[str, str] = {
     "webapp": "网页验证",
     "fulilai": "福利来红包",
     "vbipay": "VBiPay红包",
+    "ppay": "PPay验证",
     "locked": "未解锁红包",
 }
 
@@ -1048,6 +1049,8 @@ class RedPacket:
     needs_emoji_decode: bool = False   # captcha 中含自定义 emoji，需要异步解码
     fulilai_hash: str | None = None    # kind=fulilai: 红包标识（hash 或 dataId）
     fulilai_startapp: str | None = None  # kind=fulilai: startapp 完整参数
+    group_text: str | None = None    # kind=ppay: 群消息原文（提取口令用）
+    passphrase: str | None = None    # kind=ppay: 已提取的口令
 
 
 def _expr_line(text: str) -> str | None:
@@ -1193,6 +1196,35 @@ def classify(msg, direct_keywords: list[str] | None = None,
         rp = _wrap(RedPacket("vbipay", start_param=start, webapp_bot=bot))
         rp.wallet = "vbipay"  # 纯文本链接时 detect_wallet 识别不到，这里固定钱包标识
         return rp
+
+    # 3.6) PPay 红包：t.me/ppay?start=xxx → 私聊口令 / miniapp 人机验证。
+    #    必须在通用 WebView / URL 分支之前拦截，否则会落到 webapp/dm_captcha 走错流程。
+    if wallet == "ppay":
+        start_info = extract_start(msg, direct_keywords)
+        if not start_info:
+            # startapp= 形态（部分钱包不用 start 而用 startapp）
+            for row in _rows(msg):
+                for btn in row.buttons:
+                    url = btn_url(btn)
+                    if not url:
+                        continue
+                    parsed = urlparse(url)
+                    if "t.me" not in parsed.netloc and "t.me" not in parsed.path:
+                        continue
+                    q = parse_qs(parsed.query)
+                    param = (q.get("start") or q.get("startapp") or [None])[0]
+                    bot = parsed.path.strip("/").split("/")[-1] if parsed.path.strip("/") else ""
+                    if param and bot:
+                        start_info = (bot, param)
+                        break
+                if start_info:
+                    break
+        if start_info:
+            bot, start = start_info
+            from .claimers.ppay import extract_passphrase
+            return _wrap(RedPacket("ppay", start_param=start, webapp_bot=bot,
+                                   group_text=text,
+                                   passphrase=extract_passphrase(text)))
 
     # 4) WebView（小程序）按钮直连：文字含直接关键词 + 已知钱包才触发，
     #    不经过 /start 省一步往返；广告小程序（未知钱包）一律不开
