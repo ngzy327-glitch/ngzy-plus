@@ -33,11 +33,23 @@ from .base import BLOCKED_KW, EMPTY_KW, SUCCESS_KW, ClaimResult, extract_amount
 log = logging.getLogger("core.ppay")
 
 # ── 口令提取 ────────────────────────────────────────────────────
-# 群消息里的口令通常写成「口令：ABC123」「红包口令 ABC123」「口令:http...」
-_PASS_RE = re.compile(
-    r"(?:红包)?口令\s*[:：=]?\s*([^\s，。,.！!？?、；;\n]{2,64})", re.IGNORECASE)
+# 实测两种写法：「口令：ABC123」（冒号）/「口令 ABC123」（空白分隔）。
+# 按「冒号 → 空白 → 无分隔 → 换行」的顺序找，先严格后宽松。
+_PASS_COLON_RE = re.compile(
+    r"(?:红包)?口令\s*[:：]\s*([^\s，。,.！!？?、；;\n]{2,64})", re.IGNORECASE)
+_PASS_SPACE_RE = re.compile(
+    r"(?:红包)?口令[ \t\u3000]+([^\s，。,.！!？?、；;\n]{2,64})", re.IGNORECASE)
+_PASS_GLUE_RE = re.compile(
+    r"(?:红包)?口令\s*([^\s，。,.！!？?、；;\n]{2,64})", re.IGNORECASE)
 # 兜底：单独的「口令」二字换行跟着内容
 _PASS_LINE_RE = re.compile(r"口令[^\n]{0,8}\n\s*([^\s\n]{2,64})")
+
+# 说明性文案（不是口令）：命中即丢弃该候选，继续找下一个
+_PASS_NOT_WORDS = (
+    "在下方", "在下面", "如下", "见下", "下方", "下面", "复制", "本条",
+    "消息", "发给", "发送给", "机器人", "领取", "红包", "输入", "查看",
+    "获取", "点击", "请",
+)
 
 # bot 索要口令的文案特征
 _ASK_PASS_KW = ("口令", "请输入", "請輸入", "输入口令", "發送口令", "发送口令")
@@ -71,16 +83,24 @@ def _looks_webview(btype: str | None) -> bool:
         or "web_app" in t or "botapp" in t or "bot_app" in t
 
 
+def _looks_like_passphrase(v: str) -> bool:
+    """候选值是否像口令：排除说明性文案与空值。"""
+    if not v or len(v) < 2 or "口令" in v:
+        return False
+    if any(w in v for w in _PASS_NOT_WORDS):
+        return False
+    return bool(re.search(r"[0-9A-Za-z\u4e00-\u9fff]", v))
+
+
 def extract_passphrase(text: str | None) -> str | None:
     """从群消息文本提取口令；提取不到返回 None（不猜）。"""
     t = text or ""
     if not t:
         return None
-    for rx in (_PASS_RE, _PASS_LINE_RE):
-        m = rx.search(t)
-        if m:
+    for rx in (_PASS_COLON_RE, _PASS_SPACE_RE, _PASS_GLUE_RE, _PASS_LINE_RE):
+        for m in rx.finditer(t):
             v = (m.group(1) or "").strip().strip("`'\"“”‘’《》<>[]()（）")
-            if v and "口令" not in v:
+            if _looks_like_passphrase(v):
                 return v
     return None
 

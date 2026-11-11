@@ -38,6 +38,25 @@ class PassphraseTests(unittest.TestCase):
     def test_strips_quotes(self):
         self.assertEqual(extract_passphrase("口令：“hello”"), "hello")
 
+    def test_ascii_colon_without_space(self):
+        self.assertEqual(extract_passphrase("口令:AB12CD"), "AB12CD")
+
+    def test_fullwidth_space(self):
+        self.assertEqual(extract_passphrase("口令\u3000AB12CD"), "AB12CD")
+
+    def test_glued_without_separator(self):
+        self.assertEqual(extract_passphrase("口令AB12CD"), "AB12CD")
+
+    def test_chinese_passphrase(self):
+        self.assertEqual(extract_passphrase("口令 恭喜发财"), "恭喜发财")
+
+    def test_ignores_explanatory_text(self):
+        # 说明性文案不是口令，宁可提取不到也不乱发
+        for t in ("口令在下方消息中", "请发送口令领取红包",
+                  "口令：复制本条消息发给机器人"):
+            with self.subTest(t=t):
+                self.assertIsNone(extract_passphrase(t))
+
 
 class BotReplyTests(unittest.TestCase):
     def test_receipt_with_amount(self):
