@@ -16,7 +16,7 @@ from .models import BlockRule, ModuleToggle, MonitoredGroup, Setting, User
 log = logging.getLogger("backend.settings")
 
 # 全局设置（系统配置页）
-SETTING_KEYS = ["vision_api_key", "vision_base_url", "vision_model",
+SETTING_KEYS = ["chat_log_bot_token", "chat_log_bot_admin_ids", "chat_log_bot_enabled", "vision_api_key", "vision_base_url", "vision_model",
                 "vision_models", "vision_providers_json", "max_attempts", "notify_bot_token",
                 # 首要通知账号（Telegram 数字用户 ID）：填写后该归属下所有账号的领取通知
                 # 统一发给它，而不是各账号通知本人
@@ -37,12 +37,19 @@ SETTING_KEYS = ["vision_api_key", "vision_base_url", "vision_model",
                 # 屏蔽：私信总开关（群/频道/用户/机器人走 block_rules 表）
                 "block_private",
                 # 子账户是否使用管理员屏蔽策略（"1" 开）
-                "use_admin_blocklist", "vbipay_accounts"
+                "use_admin_blocklist", "vbipay_accounts", "vbipay_min_amount"
 ]
+
+
+def _safe_float(v) -> float:
+    try:
+        return float(str(v or "").strip() or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 # 钱包白名单默认值：bot username（小写不带@，逗号分隔）。控制台可改，保存即热更新。
 _DEFAULT_WALLET_WHITELIST = ("hongbao_hb_fs_bot,chyl,xcyl,xingli,okpay,kkpay,"
-                             "dlqb,ftpay,hbfasongkbot,kpay,yhzfb,fllqb")
+                             "dlqb,ftpay,hbfasongkbot,kpay,yhzfb,fllqb,ppay")
 
 # 领取条件的合法类型（与 detector.CONDITION_LABELS 对齐，locked 是状态不是条件）
 _VALID_CONDITIONS = {"premium", "group", "user", "turnover", "winloss"}
@@ -100,6 +107,9 @@ def _models_to_str(models) -> str:
 
 def _defaults() -> dict:
     return {
+        "chat_log_bot_token": "",
+        "chat_log_bot_admin_ids": str(config.marketing_admin_id) if config.marketing_admin_id else "",
+        "chat_log_bot_enabled": "0",
         "vision_api_key": config.vision_api_key,
         "vision_base_url": config.vision_base_url,
         "vision_model": config.vision_model,
@@ -185,6 +195,8 @@ async def ensure_settings_seed(session, user: User) -> None:
            for r in (await session.execute(select(Setting))).scalars().all()}
     prefix = f"u{user.id}:"
     for k, v in raw.items():
+        if k.startswith("chat_log_bot_"):
+            continue
         # 私信开关由屏蔽策略自己的种子维护（block_private:{uid}），避免双写
         if _is_owner_scoped(k) or k == "block_private":
             continue
@@ -709,6 +721,7 @@ async def build_runconfig(session, account) -> RunConfig:
         monitor_enabled=getattr(account, "monitor_enabled", True),
         claim_enabled=getattr(account, "claim_enabled", True),
         vbipay_accounts=frozenset(int(x) for x in (s.get("vbipay_accounts") or "").split(",") if x.strip().isdigit()),
+        vbipay_min_amount=_safe_float(s.get("vbipay_min_amount")),
         module_configs={
             "captcha": captcha_cfg,
             "webapp": webapp_cfg,
