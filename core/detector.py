@@ -59,6 +59,7 @@ WALLET_BOTS: dict[int, str] = {
     7826631206: "dlqb",
     5495837487: "fllqb",    # @fllqb 福利来
     8721454389: "tcqb",     # 汤臣钱包
+    6998002275: "ppay",     # @ppay
 }
 
 # bot username（小写）→ 钱包标识；用于无 via_bot/from 时从 URL 按钮兜底识别
@@ -70,6 +71,7 @@ WALLET_USERNAMES: dict[str, str] = {
     "fllqb": "fllqb",
     "tcqb": "tcqb",       # 汤臣钱包
     "vbipaybot": "vbipay",  # VBiPay（@vbqb 群发的 rpl_ 跳转链接红包）
+    "ppay": "ppay",        # PPay（@ppay）
 }
 
 # callback data 前缀 → 钱包（bot_id 识别失败时的回退；kkpay/dlqb 前缀相同，靠 bot_id 区分）
@@ -87,9 +89,10 @@ _CB_WALLET_PREFIXES: list[tuple[str, str]] = [
 CLAIM_DATA_PREFIXES: tuple[str, ...] = ("grab_",)
 
 WALLET_LABELS: dict[str, str] = {
+    "xcqb": "携诚钱包",
     "okpay": "OKPay钱包", "kkpay": "KKPay钱包", "wlqb": "未来钱包",
     "dlqb": "达利钱包", "fllqb": "福利来钱包", "tcqb": "汤臣钱包",
-    "kpay": "KPay钱包", "vbipay": "VBiPay钱包",
+    "kpay": "KPay钱包", "vbipay": "VBiPay钱包", "ppay": "PPay钱包",
     "unknown": "未知钱包",
 }
 
@@ -153,6 +156,28 @@ def detect_wallet(msg, whitelist: set[str] | None = None) -> str:
     if from_id and from_id in WALLET_BOTS:
         return WALLET_BOTS[from_id]
 
+    # XCQB has callback questions but no unique callback prefix. Identify it
+    # from the actual bot username or exact Telegram bot URL, never its display name.
+    for entity in (getattr(msg, "via_bot", None), getattr(msg, "sender", None)):
+        names = [(getattr(entity, "username", None) or "").lstrip("@").lower()]
+        names.extend((getattr(alias, "username", None) or "").lower()
+                     for alias in (getattr(entity, "usernames", None) or [])
+                     if getattr(alias, "active", False))
+        if "xcqb" in names:
+            return "xcqb"
+    for row in _rows(msg):
+        for btn in row.buttons:
+            url = btn_url(btn)
+            if url:
+                try:
+                    parsed = urlparse(url)
+                    if (parsed.scheme in ("https", "http") and
+                            parsed.hostname in ("t.me", "telegram.me") and
+                            parsed.path.strip("/").split("/")[0].lower() == "xcqb"):
+                        return "xcqb"
+                except ValueError:
+                    pass
+
     # 白名单（via_bot 用户名优先；via_bot 对象在事件里不一定带，尽力取）
     if whitelist:
         uname = (getattr(getattr(msg, "via_bot", None), "username", None) or "")
@@ -181,6 +206,9 @@ def detect_wallet(msg, whitelist: set[str] | None = None) -> str:
             parsed = urlparse(url)
             path = parsed.path.strip("/")
             bot = path.split("/")[0].lower() if path else ""
+            if bot == "xcqb":
+                # Valid XCQB links were handled above with exact host checks.
+                continue
             if bot in WALLET_USERNAMES:
                 return WALLET_USERNAMES[bot]
             if whitelist and bot and bot in whitelist:
@@ -538,6 +566,17 @@ def _vb_startapp_to_param(payload: str) -> str | None:
 def _vb_collect(text: str, found: list) -> None:
     """收集 VBiPay 红包参数：旧版 ?start=、新版 startapp
     （按钮 URL / 从按钮复制出来的纯文本链接 / tg:// 形式全部覆盖）。"""
+    # WebView buttons may carry the wallet URL; Telegram's copy-link UI
+    # exposes a different t.me startapp URL. Recognize both representations.
+    for raw in re.findall(r"https://mobile\.vbipay\.com/[^\s<>\"']+", text, re.I):
+        parsed = urlparse(raw)
+        if (parsed.hostname == "mobile.vbipay.com" and parsed.port in (None, 443)
+                and parsed.path in ("/activity/tg-red-packet/claim",
+                                    "/activity/tg-red-packet/detail")):
+            number = parse_qs(parsed.query).get("no", [""])[0]
+            if re.fullmatch(r"[A-Za-z0-9]+", number):
+                prefix = "rpl_" if parsed.path.endswith("/detail") else "rp_"
+                found.append(("VbiPayBot", prefix + number))
     for p in _VBIPAY_LINK_RE.findall(text):
         found.append(("VbiPayBot", p))
     for _bot, pl in _TME_STARTAPP_RE.findall(text):
