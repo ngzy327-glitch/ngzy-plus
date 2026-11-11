@@ -87,6 +87,7 @@ _CB_WALLET_PREFIXES: list[tuple[str, str]] = [
 CLAIM_DATA_PREFIXES: tuple[str, ...] = ("grab_",)
 
 WALLET_LABELS: dict[str, str] = {
+    "xcqb": "携诚钱包",
     "okpay": "OKPay钱包", "kkpay": "KKPay钱包", "wlqb": "未来钱包",
     "dlqb": "达利钱包", "fllqb": "福利来钱包", "tcqb": "汤臣钱包",
     "kpay": "KPay钱包", "vbipay": "VBiPay钱包",
@@ -153,6 +154,28 @@ def detect_wallet(msg, whitelist: set[str] | None = None) -> str:
     if from_id and from_id in WALLET_BOTS:
         return WALLET_BOTS[from_id]
 
+    # XCQB has callback questions but no unique callback prefix. Identify it
+    # from the actual bot username or exact Telegram bot URL, never its display name.
+    for entity in (getattr(msg, "via_bot", None), getattr(msg, "sender", None)):
+        names = [(getattr(entity, "username", None) or "").lstrip("@").lower()]
+        names.extend((getattr(alias, "username", None) or "").lower()
+                     for alias in (getattr(entity, "usernames", None) or [])
+                     if getattr(alias, "active", False))
+        if "xcqb" in names:
+            return "xcqb"
+    for row in _rows(msg):
+        for btn in row.buttons:
+            url = btn_url(btn)
+            if url:
+                try:
+                    parsed = urlparse(url)
+                    if (parsed.scheme in ("https", "http") and
+                            parsed.hostname in ("t.me", "telegram.me") and
+                            parsed.path.strip("/").split("/")[0].lower() == "xcqb"):
+                        return "xcqb"
+                except ValueError:
+                    pass
+
     # 白名单（via_bot 用户名优先；via_bot 对象在事件里不一定带，尽力取）
     if whitelist:
         uname = (getattr(getattr(msg, "via_bot", None), "username", None) or "")
@@ -181,6 +204,9 @@ def detect_wallet(msg, whitelist: set[str] | None = None) -> str:
             parsed = urlparse(url)
             path = parsed.path.strip("/")
             bot = path.split("/")[0].lower() if path else ""
+            if bot == "xcqb":
+                # Valid XCQB links were handled above with exact host checks.
+                continue
             if bot in WALLET_USERNAMES:
                 return WALLET_USERNAMES[bot]
             if whitelist and bot and bot in whitelist:

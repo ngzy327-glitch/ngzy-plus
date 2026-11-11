@@ -31,6 +31,8 @@ def check_group_limit(chat_id, rp, run):
             if (str(rule['chat_id']) != str(chat_id) or
                     rule.get('owner_id') != getattr(run, 'settings_owner_id', None)):
                 continue
+            if getattr(rp, 'wallet', None) == 'xcqb' and owner is None:
+                continue  # Amount exemption only; owner wallet/currency policy above still applies.
             limit = float(rule['min_total'])
             if not 0 < limit < float('inf'):
                 raise ValueError('Invalid group floor')

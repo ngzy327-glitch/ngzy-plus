@@ -78,13 +78,15 @@ def check_filters(rp, text: str, run) -> str | None:
     think_on = bool(getattr(run, "think_filter_enabled", False))
     think_wallets: set = getattr(run, "think_wallet_whitelist", None) or set()
     wallet = getattr(rp, "wallet", None)
+    xcqb_amount_exempt = wallet == "xcqb" and getattr(run, "settings_owner_id", None) is None
     # KPay 红包按 kind 直接归入思考红包（群内红包由用户转发，via_bot 常识别不出钱包名）
     think_key = None
     if wallet and wallet in think_wallets:
         think_key = wallet
     elif getattr(rp, "kind", "") == "kpay" and "kpay" in think_wallets:
         think_key = "kpay"
-    if think_on and think_key:
+    # XCQB ignores monetary floors but still goes through non-amount filters.
+    if think_on and think_key and not xcqb_amount_exempt:
         value, _ = parse_amount(getattr(rp, "amount_text", None))
         per = per_packet_amount(value, getattr(rp, "total_count", None))
         limits: dict = getattr(run, "think_min_per_packet", None) or {}
@@ -141,7 +143,7 @@ def check_filters(rp, text: str, run) -> str | None:
     #    只按红包「总金额」判定，不做单包平均；币种未识别时低于所有门槛才跳过。
     #    VBiPay 测试期豁免：0.01 也领（其余关键词/币种/条件策略照常生效）。
     mins: dict = getattr(run, "filter_min_amounts", None) or {}
-    if wallet != "vbipay" and value is not None and mins:
+    if wallet != "vbipay" and not xcqb_amount_exempt and value is not None and mins:
         limit = mins.get(currency) if currency else None
         if limit is None:
             limit = mins.get(ANY_CURRENCY)
