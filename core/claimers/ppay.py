@@ -268,8 +268,16 @@ class PPayClaimer:
                 n = st["webview_rounds"]
                 if not url:
                     url = await self._sign_webview(bot_entity, text, tm)
+                elif "t.me/" in url:
+                    # miniapp 按钮常给 t.me/<bot>/<app>?startapp=…，浏览器打不开，先换签名 URL
+                    url = (await self._app_webview_url(bot_entity, url)
+                           or await self._plain_webview_url(bot_entity, url)
+                           or url)
                 if not url:
                     log.warning(f"PPay 人机验证按钮取不到 URL（第{n}轮），跳过")
+                    return
+                if "t.me/" in url:
+                    log.warning(f"PPay 人机验证拿到的仍是 t.me 链接（第{n}轮），浏览器无法打开：{url[:80]}")
                     return
                 tm["webview"] = time.time()
                 log.info(f"🧑‍⚖️ PPay 人机验证 第{n}轮: {url[:90]}")
