@@ -37,8 +37,15 @@ SETTING_KEYS = ["vision_api_key", "vision_base_url", "vision_model",
                 # 屏蔽：私信总开关（群/频道/用户/机器人走 block_rules 表）
                 "block_private",
                 # 子账户是否使用管理员屏蔽策略（"1" 开）
-                "use_admin_blocklist", "vbipay_accounts"
+                "use_admin_blocklist", "vbipay_accounts", "vbipay_min_amount"
 ]
+
+
+def _safe_float(v) -> float:
+    try:
+        return float(str(v or "").strip() or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 # 钱包白名单默认值：bot username（小写不带@，逗号分隔）。控制台可改，保存即热更新。
 _DEFAULT_WALLET_WHITELIST = ("hongbao_hb_fs_bot,chyl,xcyl,xingli,okpay,kkpay,"
@@ -709,6 +716,7 @@ async def build_runconfig(session, account) -> RunConfig:
         monitor_enabled=getattr(account, "monitor_enabled", True),
         claim_enabled=getattr(account, "claim_enabled", True),
         vbipay_accounts=frozenset(int(x) for x in (s.get("vbipay_accounts") or "").split(",") if x.strip().isdigit()),
+        vbipay_min_amount=_safe_float(s.get("vbipay_min_amount")),
         module_configs={
             "captcha": captcha_cfg,
             "webapp": webapp_cfg,

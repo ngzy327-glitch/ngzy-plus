@@ -133,9 +133,28 @@ def check_filters(rp, text: str, run) -> str | None:
 
     # 3) 金额下限：按币种查规则，没有则用 '*' 兜底（未识别出金额 → 不拦）
     #    只按红包「总金额」判定，不做单包平均；币种未识别时低于所有门槛才跳过。
-    #    VBiPay 测试期豁免：0.01 也领（其余关键词/币种/条件策略照常生效）。
+    #    VBiPay 独立门槛（vbipay_min_amount，0=不限）：其监控文案金额格式是
+    #    「发了个 30.00 USDT 的拼手气红包」，不带「总金额」标签，通用解析
+    #    拿不到值，须从消息文本单独提取；解析不出金额 → 不拦。
     mins: dict = getattr(run, "filter_min_amounts", None) or {}
-    if wallet != "vbipay" and value is not None and mins:
+    if wallet == "vbipay":
+        try:
+            vmin = float(getattr(run, "vbipay_min_amount", 0) or 0)
+        except (TypeError, ValueError):
+            vmin = 0.0
+        if vmin > 0:
+            v = value
+            if v is None:
+                m = re.search(r"发了个\s*([\d,]+(?:\.\d+)?)\s*([A-Za-z]+)",
+                              text or "")
+                if m:
+                    try:
+                        v = float(m.group(1).replace(",", ""))
+                    except ValueError:
+                        v = None
+            if v is not None and v < vmin:
+                return f"VBiPay 总金额 {v:g} 低于下限 {vmin:g}"
+    elif value is not None and mins:
         limit = mins.get(currency) if currency else None
         if limit is None:
             limit = mins.get(ANY_CURRENCY)

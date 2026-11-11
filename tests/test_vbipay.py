@@ -487,3 +487,47 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(r2.ok)
         finally:
             vb._CLAIM_TOTAL_S, vb._CLAIM_INNER_S = old_total, old_inner
+
+
+class VbipayMinAmountFilterTests(unittest.TestCase):
+    """check_filters 对 vbipay 的独立金额下限（文案格式「发了个 X USDT」）。"""
+    def _run(self, min_amount):
+        from core.config import RunConfig
+        return RunConfig(api_id=0, api_hash='', session=None,
+                         vision_api_key='', vision_base_url='',
+                         vision_model='', vision_models=[], vision_providers=[],
+                         max_attempts=1, notify_bot_token='', chrome_path='',
+                         monitor_bot_token='', monitor_usernames=set(),
+                         modules={}, vbipay_min_amount=min_amount)
+
+    def _rp(self):
+        from core.detector import RedPacket
+        return RedPacket("vbipay", wallet="vbipay")
+
+    def test_below_threshold_skipped(self):
+        from core.filters import check_filters
+        text = "VbiPay 发了个 30.00 USDT 的拼手气红包，剩余红包个数 200/200"
+        reason = check_filters(self._rp(), text, self._run(1000))
+        self.assertIn("低于下限", reason)
+
+    def test_above_threshold_passes(self):
+        from core.filters import check_filters
+        text = "VbiPay 发了个 1500.00 USDT 的拼手气红包，剩余红包个数 200/200"
+        self.assertIsNone(check_filters(self._rp(), text, self._run(1000)))
+
+    def test_zero_threshold_unrestricted(self):
+        from core.filters import check_filters
+        text = "VbiPay 发了个 0.01 USDT 的拼手气红包"
+        self.assertIsNone(check_filters(self._rp(), text, self._run(0)))
+
+    def test_unparseable_amount_passes(self):
+        from core.filters import check_filters
+        self.assertIsNone(check_filters(self._rp(), "红包来啦", self._run(1000)))
+
+    def test_other_wallets_unaffected(self):
+        from core.filters import check_filters
+        from core.detector import RedPacket
+        rp = RedPacket("webapp", wallet="okpay")
+        text = "VbiPay 发了个 30.00 USDT 的拼手气红包"
+        # okpay 不受 vbipay 专属门槛约束（通用 mins 为空 → 放行）
+        self.assertIsNone(check_filters(rp, text, self._run(1000)))
