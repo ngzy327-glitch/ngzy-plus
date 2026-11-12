@@ -8,6 +8,8 @@ from pydantic import BaseModel, field_serializer
 class AccountOut(BaseModel):
     id: int
     phone: str
+    owner_id: int | None = None      # 归属 web 用户（管理员区分自己/子账户的号）
+    owner_name: str | None = None    # 归属用户名（仅管理员列表返回）
     user_id: int | None = None
     name: str | None = None
     username: str | None = None

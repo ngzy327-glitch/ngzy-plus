@@ -57,8 +57,31 @@ http.interceptors.response.use(
   }
 )
 
-export const api = {
-  // —— 账号 ——
+export interface JoinJobItem {
+  raw: string
+  status: string
+  title?: string | null
+  error?: string
+}
+
+export interface JoinJobAccount {
+  account_id: number
+  account_name: string
+  status: string
+  error?: string
+  items: JoinJobItem[]
+}
+
+export interface JoinJob {
+  id: string
+  state: string
+  total: number
+  done: number
+  accounts: JoinJobAccount[]
+  targets: string[]
+}
+
+export const api = {  // —— 账号 ——
   listAccounts: () => http.get<Account[]>("/accounts").then((r) => r.data),
   loginStart: (phone: string) =>
     http
@@ -78,6 +101,16 @@ export const api = {
         { phone, force_sms: forceSms }
       )
       .then((r) => r.data),
+  joinBatch: (accountIds: number[], text: string, delay: number) =>
+    http
+      .post<{ job_id: string; total: number }>("/join/batch", {
+        account_ids: accountIds,
+        text,
+        delay,
+      })
+      .then((r) => r.data),
+  joinJob: (jobId: string) =>
+    http.get<JoinJob>(`/join/jobs/${jobId}`).then((r) => r.data),
   loginCode: (phone: string, code: string) =>
     http
       .post<{ needs_password?: boolean; done?: boolean; account?: Account }>(

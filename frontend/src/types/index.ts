@@ -4,6 +4,8 @@ export interface Account {
   user_id: number | null
   name: string | null
   username: string | null
+  owner_id: number | null
+  owner_name: string | null
   enabled: boolean
   status: string
   monitor_enabled: boolean
@@ -51,6 +53,9 @@ export interface CaptchaStatus {
 }
 
 export interface Settings {
+  chat_log_bot_token?: string
+  chat_log_bot_admin_ids?: string
+  chat_log_bot_enabled?: string
   vision_api_key: string
   vision_base_url: string
   vision_model: string

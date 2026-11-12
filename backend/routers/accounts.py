@@ -107,6 +107,7 @@ def _out(acc: Account) -> AccountOut:
     st = runner.stats(acc.id)
     return AccountOut(
         id=acc.id, phone=acc.phone, user_id=acc.user_id, name=acc.name,
+        owner_id=acc.owner_id,
         username=acc.username, enabled=acc.enabled, status=acc.status,
         monitor_enabled=getattr(acc, "monitor_enabled", True),
         claim_enabled=getattr(acc, "claim_enabled", True),
@@ -214,7 +215,20 @@ async def list_accounts(user: User = Depends(get_current_user),
     if not user.is_admin:
         q = q.where(Account.owner_id == user.id)
     accs = (await s.execute(q.order_by(Account.id))).scalars().all()
-    return [_out(a) for a in accs]
+    # 管理员视角附加归属用户名（批量加群默认勾选用）
+    owner_names: dict[int, str] = {}
+    if user.is_admin:
+        oids = {a.owner_id for a in accs if a.owner_id}
+        if oids:
+            us = (await s.execute(select(User).where(User.id.in_(oids)))).scalars().all()
+            owner_names = {u.id: u.username for u in us}
+    out = []
+    for a in accs:
+        o = _out(a)
+        if user.is_admin:
+            o.owner_name = owner_names.get(a.owner_id)
+        out.append(o)
+    return out
 
 
 # ──────────────────────── 账号头像 ────────────────────────
