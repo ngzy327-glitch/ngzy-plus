@@ -124,6 +124,12 @@ async function onPhone() {
     const r = await api.loginStart(fullPhone())
     phone.codeType = r.code_type || ""
     phone.step = "code"
+    startResendCd(60)
+    if (r.already_added && r.already_added.enabled) {
+      ElMessage.warning(
+        `该号码已在本系统中（${r.already_added.name || "ID " + r.already_added.id}）。验证码会优先发到它已登录的会话，手机上大概率收不到；如需换绑请先删除该账号`
+      )
+    }
     if (phone.codeType === "fragmentsms") {
       ElMessage.warning(
         "该匿名号码的验证码由 Fragment 发送，请用购买它的 Ton 钱包登录 fragment.com 查看"
@@ -177,6 +183,53 @@ function phoneBack() {
   phone.step = "input"
   phone.code = ""
   phone.pw = ""
+  stopResendCd()
+}
+
+// ── 验证码重发（60s 冷却，force_sms 可切短信渠道） ──
+const resendCd = ref(0)
+let resendTimer: ReturnType<typeof setInterval> | null = null
+
+function startResendCd(sec: number) {
+  resendCd.value = sec
+  stopResendCd()
+  resendTimer = setInterval(() => {
+    resendCd.value--
+    if (resendCd.value <= 0) stopResendCd()
+  }, 1000)
+}
+
+function stopResendCd() {
+  if (resendTimer) {
+    clearInterval(resendTimer)
+    resendTimer = null
+  }
+  resendCd.value = 0
+}
+
+onUnmounted(stopResendCd)
+
+async function onResend(forceSms: boolean) {
+  phone.loading = true
+  try {
+    const r = await api.loginResend(fullPhone(), forceSms)
+    if (r.code_type) phone.codeType = r.code_type
+    startResendCd(60)
+    phone.code = ""
+    if (r.code_type === "sms") {
+      ElMessage.success("已改用短信渠道重新发送，请查收手机短信（旧验证码已失效）")
+    } else if (r.code_type === "call" || r.code_type === "flash_call") {
+      ElMessage.success("已重新发送，Telegram 将通过电话/闪信告知验证码")
+    } else if (r.code_type === "app") {
+      ElMessage.warning("已重新发送到该号码已登录的 Telegram 客户端（App 内消息）；若号码不在你手上，请确认号源或换号")
+    } else {
+      ElMessage.success("已重新发送（旧验证码已失效）")
+    }
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    phone.loading = false
+  }
 }
 
 // ════════════════ QR 扫码登录 ════════════════
@@ -356,6 +409,25 @@ onUnmounted(stopQrPoll)
               <template v-else>
                 已向 <span class="mono">{{ fullPhone() }}</span> 发送登录验证码。
               </template>
+            </div>
+            <div class="resend-row">
+              <el-button
+                link
+                type="primary"
+                :disabled="resendCd > 0 || phone.loading"
+                @click="onResend(false)"
+              >
+                {{ resendCd > 0 ? `${resendCd}s 后可重发` : "收不到？重新发送" }}
+              </el-button>
+              <el-button
+                v-if="phone.codeType !== 'fragmentsms'"
+                link
+                type="warning"
+                :disabled="resendCd > 0 || phone.loading"
+                @click="onResend(true)"
+              >
+                改用短信接收
+              </el-button>
             </div>
           </template>
 
@@ -555,6 +627,13 @@ onUnmounted(stopQrPoll)
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+.resend-row {
+  display: flex;
+  gap: 12px;
+  margin-top: 4px;
+  font-size: 12px;
+}
+
 .phone-row {
   display: flex;
   gap: 8px;
@@ -656,3 +735,4 @@ onUnmounted(stopQrPoll)
   color: var(--el-color-danger);
 }
 </style>
+

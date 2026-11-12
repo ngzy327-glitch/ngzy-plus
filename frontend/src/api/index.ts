@@ -62,11 +62,20 @@ export const api = {
   listAccounts: () => http.get<Account[]>("/accounts").then((r) => r.data),
   loginStart: (phone: string) =>
     http
-      .post<{ phone: string; needs_code: boolean; code_type?: string }>(
-        "/accounts/login/start",
-        {
-          phone,
-        }
+      .post<{
+        phone: string
+        needs_code: boolean
+        code_type?: string
+        already_added?: { id: number; name: string; enabled: boolean } | null
+      }>("/accounts/login/start", {
+        phone,
+      })
+      .then((r) => r.data),
+  loginResend: (phone: string, forceSms: boolean) =>
+    http
+      .post<{ resent: boolean; code_type?: string; force_sms: boolean }>(
+        "/accounts/login/resend",
+        { phone, force_sms: forceSms }
       )
       .then((r) => r.data),
   loginCode: (phone: string, code: string) =>
@@ -164,6 +173,7 @@ export const api = {
     http.get<T>(`/modules/${key}/status`).then((r) => r.data),
 
   // —— 系统配置 ——
+  getChatLogBotStatus: async () => (await http.get<{state:string;username:string}>("/settings/chat-log-bot-status")).data,
   getSettings: () => http.get<Settings>("/settings").then((r) => r.data),
   updateSettings: (data: Partial<Settings>) =>
     http.put<Settings>("/settings", data).then((r) => r.data),
@@ -274,3 +284,4 @@ export const api = {
 
 
 export const thinkpacket = thinkpacketApi(http)
+

@@ -48,6 +48,7 @@ from ..schemas import (
     ImportSessions,
     LoginCode,
     LoginPassword,
+    LoginResend,
     LoginStart,
     ProxyUpdate,
     QRLoginPassword,
@@ -303,10 +304,17 @@ async def get_account_avatar(account_id: int, user: User = Depends(get_current_u
 
 
 @router.post("/login/start")
-async def login_start(body: LoginStart, user: User = Depends(get_current_user)):
+async def login_start(body: LoginStart, user: User = Depends(get_current_user),
+                      s: AsyncSession = Depends(get_session)):
     phone = body.phone.strip()
     if not config.api_id or not config.api_hash:
         raise HTTPException(400, "未配置 API_ID / API_HASH")
+
+    # 号码已入库且启用：Telegram 会把码优先发到它已登录的会话（手机大概率收不到），先回传给前端提示
+    dup = (await s.execute(select(Account).where(Account.phone == phone))).scalar_one_or_none()
+    already = None
+    if dup:
+        already = {"id": dup.id, "name": dup.name or "", "enabled": bool(dup.enabled)}
 
     # 加锁 + 清理超时会话，再做归属检查（避免并发请求穿透检查）
     async with _pending_lock:
@@ -339,7 +347,8 @@ async def login_start(body: LoginStart, user: User = Depends(get_current_user)):
     # 成功：回填真实 client + hash
     async with _pending_lock:
         _pending[phone] = {"client": client, "hash": sent.phone_code_hash,
-                           "owner_id": user.id, "created_at": time.time()}
+                           "owner_id": user.id, "created_at": time.time(),
+                           "last_sent": time.time()}
 
     # 验证码投递渠道：sms/app/call/flash_call 等。+888 匿名号只支持 app（发到已登录设备）
     code_type = type(sent.type).__name__.replace("SentCodeType", "").lower()
@@ -347,7 +356,47 @@ async def login_start(body: LoginStart, user: User = Depends(get_current_user)):
              phone, code_type,
              type(getattr(sent, "next_type", None)).__name__,
              sent.phone_code_hash[:8])
-    return {"phone": phone, "needs_code": True, "code_type": code_type}
+    return {"phone": phone, "needs_code": True, "code_type": code_type,
+            "already_added": already}
+
+
+@router.post("/login/resend")
+async def login_resend(body: LoginResend, user: User = Depends(get_current_user)):
+    """手动重发验证码。force_sms=True 时请求 Telegram 改用短信渠道。
+
+    近期发码几乎全是 type=app（码发到该号已登录的其他客户端，用户收不到），
+    force_sms 是唯一能切到短信的补救手段；Telegram 对重发有 ~60s 冷却。
+    注意：重发后旧验证码立即失效。
+    """
+    phone = body.phone.strip()
+    async with _pending_lock:
+        await _prune_pending_phone()
+        p = _pending.get(phone)
+        if not p or p.get("owner_id") != user.id or p.get("client") is None:
+            raise HTTPException(400, "请先获取验证码")
+        last = p.get("last_sent", 0)
+        wait = 60 - (time.time() - last)
+        if wait > 0:
+            raise HTTPException(429, f"重发冷却中，请 {int(wait) + 1} 秒后再试")
+        client = p["client"]
+    if not client.is_connected():
+        await client.connect()
+    try:
+        sent = await client.send_code_request(phone, force_sms=bool(body.force_sms))
+    except FloodWaitError as e:
+        raise HTTPException(429, f"Telegram 限流，请 {e.seconds} 秒后再试")
+    except Exception as e:
+        log.warning("login/resend 失败: %s (type=%s)", e, type(e).__name__)
+        raise HTTPException(400, f"重发失败: {e}")
+    async with _pending_lock:
+        if phone in _pending and _pending[phone].get("owner_id") == user.id:
+            _pending[phone]["hash"] = sent.phone_code_hash
+            _pending[phone]["last_sent"] = time.time()
+    code_type = type(sent.type).__name__.replace("SentCodeType", "").lower()
+    log.info("login/resend: phone=%s force_sms=%s type=%s hash=%s",
+             phone, bool(body.force_sms), code_type, sent.phone_code_hash[:8])
+    return {"phone": phone, "resent": True, "code_type": code_type,
+            "force_sms": bool(body.force_sms)}
 
 
 @router.post("/login/code")

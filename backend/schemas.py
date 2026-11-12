@@ -35,6 +35,11 @@ class ProxyUpdate(BaseModel):
     proxy: str | None = None
 
 
+class LoginResend(BaseModel):
+    phone: str
+    force_sms: bool = False
+
+
 class LoginStart(BaseModel):
     phone: str
 
@@ -66,6 +71,9 @@ class ImportSessions(BaseModel):
 
 # ---- 系统配置 ----
 class SettingsUpdate(BaseModel):
+    chat_log_bot_token: str | None = None
+    chat_log_bot_admin_ids: str | None = None
+    chat_log_bot_enabled: str | None = None
     vision_api_key: str | None = None
     vision_base_url: str | None = None
     vision_model: str | None = None
