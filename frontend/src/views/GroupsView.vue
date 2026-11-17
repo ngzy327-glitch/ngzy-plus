@@ -15,6 +15,7 @@ import { mergeById } from "@/lib/merge"
 import { authUrl } from "@/lib/auth"
 import type { Account, MonitoredGroup } from "@/types"
 import BatchJoinDialog from "@/components/BatchJoinDialog.vue"
+import BatchSpeakDialog from "@/components/BatchSpeakDialog.vue"
 
 const groups = ref<MonitoredGroup[]>([])
 const accounts = ref<Account[]>([])
@@ -28,6 +29,7 @@ const typeFilter = ref<"all" | "group" | "channel">("all")
 const page = ref(1)
 const pageSize = ref(20)
 const joinVisible = ref(false)
+const speakVisible = ref(false)
 
 // 账号 tab：仅显示有窗口的账号，带各自窗口数
 const accountTabs = computed(() => {
@@ -266,11 +268,13 @@ usePolling(silentRefresh, 8000, false)
             扫描群组
           </el-button>
           <el-button type="success" @click="joinVisible = true">批量加群</el-button>
+          <el-button type="warning" @click="speakVisible = true">批量发言</el-button>
         </div>
       </div>
     </template>
 
     <BatchJoinDialog v-model="joinVisible" :accounts="accounts" @success="load" />
+    <BatchSpeakDialog v-model="speakVisible" :accounts="accounts" @success="load" />
 
     <el-tabs
       v-if="accountTabs.length > 0"

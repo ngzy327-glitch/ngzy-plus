@@ -126,6 +126,14 @@ class GroupPin(BaseModel):
     pinned: bool
 
 
+class SpeakBatch(BaseModel):
+    """批量发言请求：账号 + 目标群（@用户名/公开链接）+ 文本 + 账号间间隔（秒）。"""
+    account_ids: list[int]
+    group: str
+    text: str
+    delay: float = 3.0
+
+
 class JoinBatch(BaseModel):
     """批量加群请求：账号 + 多行群链接 + 每个账号内的加入间隔（秒）。"""
     account_ids: list[int]

@@ -15,6 +15,49 @@ const form = reactive<Pick<Settings, "max_attempts" | "notify_bot_token" | "noti
   notify_primary_id: "",
 })
 
+const queryForm = reactive({ token: "", admins: "", enabled: "0" })
+const savingQuery = ref(false)
+const queryStatus = ref({ state: "disabled", username: "" })
+const queryStatusText = computed(() => ({
+  disabled: "等待配置或尚未启用", running: "已连接", token_conflict: "Token 与其他机器人冲突",
+  webhook_conflict: "机器人已配置其他 Webhook", connection_error: "连接失败，请核对 Token 和网络",
+}[queryStatus.value.state] || queryStatus.value.state))
+async function refreshQueryStatus() {
+  if (isAdmin.value) queryStatus.value = await api.getChatLogBotStatus()
+}
+const speakForm = reactive({ token: "", admins: "", enabled: "0" })
+const savingSpeak = ref(false)
+const speakStatus = ref({ state: "disabled", username: "" })
+const speakStatusText = computed(() => ({
+  disabled: "等待配置或尚未启用", running: "已连接", token_conflict: "Token 与其他机器人冲突",
+  webhook_conflict: "机器人已配置其他 Webhook", connection_error: "连接失败，请核对 Token 和网络",
+}[speakStatus.value.state] || speakStatus.value.state))
+async function refreshSpeakStatus() {
+  if (isAdmin.value) speakStatus.value = await api.getSpeakBotStatus()
+}
+async function saveSpeakBot() {
+  savingSpeak.value = true
+  try {
+    applySettings(await api.updateSettings({ speak_bot_token: speakForm.token,
+      speak_bot_admin_ids: speakForm.admins, speak_bot_enabled: speakForm.enabled }))
+    await refreshSpeakStatus()
+    ElMessage.success("已保存，发言机器人会在约10秒内更新配置")
+  } catch (e) { ElMessage.error("保存失败：" + (e as Error).message) }
+  finally { savingSpeak.value = false }
+}
+
+async function saveQueryBot() {
+  savingQuery.value = true
+  try {
+    applySettings(await api.updateSettings({ chat_log_bot_token: queryForm.token,
+      chat_log_bot_admin_ids: queryForm.admins, chat_log_bot_enabled: queryForm.enabled }))
+    await refreshQueryStatus()
+    await refreshSpeakStatus()
+    ElMessage.success("已保存，查询机器人会在约10秒内更新配置")
+  } catch (e) { ElMessage.error("保存失败：" + (e as Error).message) }
+  finally { savingQuery.value = false }
+}
+
 // —— 领取策略过滤 ——
 interface MinRule {
   currency: string
@@ -61,6 +104,12 @@ const savingWhitelist = ref(false)
 const savingPoll = ref(false)
 
 function applySettings(s: Settings) {
+  speakForm.token = s.speak_bot_token || ""
+  speakForm.admins = s.speak_bot_admin_ids || ""
+  speakForm.enabled = s.speak_bot_enabled || "0"
+  queryForm.token = s.chat_log_bot_token || ""
+  queryForm.admins = s.chat_log_bot_admin_ids || ""
+  queryForm.enabled = s.chat_log_bot_enabled || "0"
   form.max_attempts = s.max_attempts || "4"
   form.notify_bot_token = s.notify_bot_token || ""
   form.notify_primary_id = s.notify_primary_id || ""
@@ -101,6 +150,7 @@ function applySettings(s: Settings) {
 async function load() {
   try {
     applySettings(await api.getSettings())
+    await refreshQueryStatus()
   } catch (e) {
     ElMessage.error("加载配置失败：" + (e as Error).message)
   } finally {
@@ -244,6 +294,58 @@ onMounted(load)
           <el-button type="primary" :loading="saving" @click="save">
             保存配置
           </el-button>
+        </div>
+      </el-form>
+    </el-card>
+
+    <el-card v-if="isAdmin" shadow="never">
+      <template #header>
+        <div class="card-title">私聊日志查询机器人</div>
+        <div class="card-desc">使用独立机器人查看管理员所属已登录账号的 bot 或个人私聊。仅允许指定 Telegram 用户在私聊中查询。</div>
+      </template>
+      <el-form label-position="top" class="settings-form">
+        <el-form-item label="查询机器人 Token">
+          <el-input v-model="queryForm.token" type="password" placeholder="填写从官方 @BotFather 新建机器人的 Token" autocomplete="off" />
+          <div class="hint">请使用独立新机器人，不与通知机器人或营销机器人共用。已保存的 Token 显示为 ***，不回传原值。</div>
+        </el-form-item>
+        <el-form-item label="允许查询的 Telegram 用户 ID">
+          <el-input v-model="queryForm.admins" placeholder="你的 Telegram 数字 ID；多个 ID 用逗号分隔" />
+          <div class="hint">不是用户名。可通过 @userinfobot 获取自己的数字 ID。只有这些用户能查询，不允许在群里查询。</div>
+        </el-form-item>
+        <el-form-item label="启用查询机器人">
+          <el-switch v-model="queryForm.enabled" active-value="1" inactive-value="0" />
+        </el-form-item>
+        <div class="hint">保存启用后，私聊新机器人发送 /logs，选择账号和联系人。也可发送 /logs 账号编号 @联系人 关键词。不会给被查询的人发消息。</div>
+        <div class="hint">状态：{{ queryStatusText }} <span v-if="queryStatus.username">@{{ queryStatus.username }}</span></div>
+        <div class="form-footer">
+          <el-button type="primary" :loading="savingQuery" @click="saveQueryBot">保存查询机器人</el-button>
+          <el-button @click="refreshQueryStatus">刷新状态</el-button>
+        </div>
+      </el-form>
+    </el-card>
+
+    <el-card v-if="isAdmin" shadow="never">
+      <template #header>
+        <div class="card-title">批量发言机器人</div>
+        <div class="card-desc">在 Telegram 私聊里远程下达批量发言指令：勾选账号 → 填目标群 → 填内容 → 确认发送。仅允许指定 Telegram 用户使用。</div>
+      </template>
+      <el-form label-position="top" class="settings-form">
+        <el-form-item label="发言机器人 Token">
+          <el-input v-model="speakForm.token" type="password" placeholder="填写从官方 @BotFather 新建机器人的 Token" autocomplete="off" />
+          <div class="hint">请使用独立新机器人，不与通知/营销/查询机器人共用。已保存的 Token 显示为 ***，不回传原值。</div>
+        </el-form-item>
+        <el-form-item label="允许操作的 Telegram 用户 ID">
+          <el-input v-model="speakForm.admins" placeholder="你的 Telegram 数字 ID；多个 ID 用逗号分隔" />
+          <div class="hint">不是用户名。可通过 @userinfobot 获取自己的数字 ID。只有这些用户能操作，不允许在群里使用。</div>
+        </el-form-item>
+        <el-form-item label="启用发言机器人">
+          <el-switch v-model="speakForm.enabled" active-value="1" inactive-value="0" />
+        </el-form-item>
+        <div class="hint">启用后私聊机器人发送 /speak 开始：勾选账号（默认已勾选在线的管理员账号）→ 发送目标群链接 → 发送发言内容 → 确认。/cancel 随时取消。</div>
+        <div class="hint">状态：{{ speakStatusText }} <span v-if="speakStatus.username">@{{ speakStatus.username }}</span></div>
+        <div class="form-footer">
+          <el-button type="primary" :loading="savingSpeak" @click="saveSpeakBot">保存发言机器人</el-button>
+          <el-button @click="refreshSpeakStatus">刷新状态</el-button>
         </div>
       </el-form>
     </el-card>

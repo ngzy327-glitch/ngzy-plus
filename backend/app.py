@@ -21,7 +21,7 @@ from core.config import config
 from .auth import get_current_user, hash_password, make_token, seed_admin_user, verify_password
 from .db import SessionLocal, get_session, init_db
 from .models import Account, User
-from .routers import (accounts, blocklist, emoji, groups, join, modules, overview,
+from .routers import (accounts, blocklist, emoji, groups, join, modules, overview, speak,
                       reclaim, records, settings, webapp_logs, thinkpacket)
 from .runner import runner
 from .settings_store import seed_defaults
@@ -134,6 +134,18 @@ async def lifespan(app: FastAPI):
         marketing_task = asyncio.create_task(run_marketing_bot(), name="marketing-bot")
         log.info("🤖 营销 bot 已启动")
 
+    # Dedicated private-history bot: idle until enabled in admin settings.
+    chat_log_task = None
+    if config.aux_bots_enabled:
+        from .chat_log_bot import run as run_chat_log_bot
+        chat_log_task = asyncio.create_task(run_chat_log_bot(), name="chat-log-bot")
+
+    # 批量发言控制 bot（独立 token，仅管理员私聊可用）
+    speak_task = None
+    if config.aux_bots_enabled:
+        from .speak_bot import run as run_speak_bot
+        speak_task = asyncio.create_task(run_speak_bot(), name="speak-bot")
+
     # Stars 到账监听（后台启动，等待 runner 中收款号 client 就绪后复用）
     # 只在辅助 bot 开启的那台跑，避免同一收款 session 双 IP 使用
     if config.stars_listener_enabled:
@@ -164,7 +176,7 @@ async def lifespan(app: FastAPI):
             await stop_stars_listener()
         except Exception:
             pass
-        for t in (autostart_task, expire_task, marketing_task, twitter_task, hot_task):
+        for t in (autostart_task, expire_task, marketing_task, twitter_task, hot_task, chat_log_task, speak_task):
             if t and not t.done():
                 t.cancel()
                 try:
@@ -200,6 +212,7 @@ app.include_router(settings.router)
 app.include_router(modules.router)
 app.include_router(groups.router)
 app.include_router(join.router)
+app.include_router(speak.router)
 app.include_router(reclaim.router)
 app.include_router(records.router)
 app.include_router(webapp_logs.router)

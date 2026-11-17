@@ -81,6 +81,24 @@ export interface JoinJob {
   targets: string[]
 }
 
+export interface SpeakJobAccount {
+  account_id: number
+  account_name: string
+  status: string
+  title?: string | null
+  error?: string
+}
+
+export interface SpeakJob {
+  id: string
+  state: string
+  total: number
+  done: number
+  group: string
+  text: string
+  accounts: SpeakJobAccount[]
+}
+
 export const api = {  // —— 账号 ——
   listAccounts: () => http.get<Account[]>("/accounts").then((r) => r.data),
   loginStart: (phone: string) =>
@@ -111,6 +129,17 @@ export const api = {  // —— 账号 ——
       .then((r) => r.data),
   joinJob: (jobId: string) =>
     http.get<JoinJob>(`/join/jobs/${jobId}`).then((r) => r.data),
+  speakBatch: (accountIds: number[], group: string, text: string, delay: number) =>
+    http
+      .post<{ job_id: string; total: number }>("/speak/send", {
+        account_ids: accountIds,
+        group,
+        text,
+        delay,
+      })
+      .then((r) => r.data),
+  speakJob: (jobId: string) =>
+    http.get<SpeakJob>(`/speak/jobs/${jobId}`).then((r) => r.data),
   loginCode: (phone: string, code: string) =>
     http
       .post<{ needs_password?: boolean; done?: boolean; account?: Account }>(
@@ -207,6 +236,7 @@ export const api = {  // —— 账号 ——
 
   // —— 系统配置 ——
   getChatLogBotStatus: async () => (await http.get<{state:string;username:string}>("/settings/chat-log-bot-status")).data,
+  getSpeakBotStatus: async () => (await http.get<{state:string;username:string}>("/settings/speak-bot-status")).data,
   getSettings: () => http.get<Settings>("/settings").then((r) => r.data),
   updateSettings: (data: Partial<Settings>) =>
     http.put<Settings>("/settings", data).then((r) => r.data),
