@@ -73,6 +73,9 @@ class ImportSessions(BaseModel):
 
 # ---- 系统配置 ----
 class SettingsUpdate(BaseModel):
+    speak_bot_token: str | None = None
+    speak_bot_admin_ids: str | None = None
+    speak_bot_enabled: str | None = None
     chat_log_bot_token: str | None = None
     chat_log_bot_admin_ids: str | None = None
     chat_log_bot_enabled: str | None = None
