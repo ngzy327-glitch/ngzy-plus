@@ -53,15 +53,16 @@ def admin_ids(raw):
 
 class _Form:
     """单管理员的发言向导状态。"""
-    __slots__ = ("expiry", "stage", "selected", "page", "group", "text")
+    __slots__ = ("expiry", "stage", "selected", "page", "group", "text", "delay")
 
     def __init__(self, selected):
         self.expiry = time.monotonic() + _FORM_TTL
-        self.stage = "accounts"      # accounts → group → text → confirm
+        self.stage = "accounts"      # accounts → group → text → delay → confirm
         self.selected = set(selected)
         self.page = 0
         self.group = ""
         self.text = ""
+        self.delay = 3.0
 
     def touch(self):
         self.expiry = time.monotonic() + _FORM_TTL
@@ -165,12 +166,23 @@ class SpeakBot:
         await self.say(uid, f"📣 批量发言 · 第 3/3 步：发送发言内容（纯文本，最长 4000 字）\n"
                            f"目标群：{disp_group(f.group)}｜/cancel 取消")
 
+    async def ask_delay(self, uid, f):
+        f.stage = "delay"
+        buttons = [[{"text": "0.5秒", "callback_data": "sp:d:0.5"},
+                    {"text": "1秒", "callback_data": "sp:d:1"},
+                    {"text": "3秒", "callback_data": "sp:d:3"},
+                    {"text": "5秒", "callback_data": "sp:d:5"},
+                    {"text": "10秒", "callback_data": "sp:d:10"}]]
+        await self.say(uid, "📣 设置发送间隔（0.1~10 秒）\n" 
+                            "点按钮快速选择，或直接输入数字（如 2.5）。\n"
+                            "实际按 0.6~1.4 倍随机抖动，间隔越大越安全。/cancel 取消", buttons)
+
     async def confirm(self, uid, f):
         f.stage = "confirm"
         preview = f.text if len(f.text) <= 300 else f.text[:300] + "…"
         buttons = [[{"text": "🚀 确认发送", "callback_data": "sp:go"},
                     {"text": "❌ 取消", "callback_data": "sp:x"}]]
-        await self.say(uid, f"📣 确认批量发言\n账号数：{len(f.selected)}\n目标群：{disp_group(f.group)}\n"
+        await self.say(uid, f"📣 确认批量发言\n账号数：{len(f.selected)}\n目标群：{disp_group(f.group)}\n发送间隔：{f.delay} 秒\n"
                            f"内容预览：\n{preview}\n\n确认后按随机间隔逐号发送。", buttons)
 
     # ── 执行与回报 ──
@@ -179,7 +191,7 @@ class SpeakBot:
         try:
             job = await create_speak_job(
                 user_id=0, is_admin=True,
-                account_ids=sorted(f.selected), group=f.group, text=f.text)
+                account_ids=sorted(f.selected), group=f.group, text=f.text, delay=f.delay)
         except SpeakError as e:
             await self.say(uid, f"❌ 提交失败：{e}")
             return
@@ -268,6 +280,17 @@ class SpeakBot:
                         await self.ask_text(sender, f)
                     elif f.stage == "text":
                         f.text = text
+                        await self.ask_delay(sender, f)
+                    elif f.stage == "delay":
+                        try:
+                            v = float(text)
+                        except ValueError:
+                            await self.say(sender, "间隔要是 0.1~10 之间的数字，请重新输入。")
+                            return
+                        if not 0.1 <= v <= 10:
+                            await self.say(sender, "间隔范围是 0.1~10 秒，请重新输入。")
+                            return
+                        f.delay = v
                         await self.confirm(sender, f)
                     else:
                         await self.show_accounts(sender, f)
@@ -318,6 +341,10 @@ class SpeakBot:
                 await self.say(uid, "请至少勾选一个账号。")
                 return
             await self.ask_group(uid, f, message_id)
+            return
+        if data.startswith("sp:d:") and f.stage == "delay":
+            f.delay = float(data[5:])
+            await self.confirm(uid, f)
             return
         if data == "sp:go" and f.stage == "confirm":
             await self.edit(uid, message_id, "🚀 已确认，正在提交任务…")

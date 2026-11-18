@@ -175,7 +175,7 @@ async def create_speak_job(*, user_id: int, is_admin: bool, account_ids: list[in
     if not accs:
         raise SpeakError("没有可操作的账号（子账户只能操作自己添加的账号）")
 
-    delay = max(1.0, min(float(delay or 3.0), 15.0))
+    delay = max(0.1, min(float(delay or 3.0), 10.0))
     _prune_jobs()
     job_id = uuid.uuid4().hex
     job = {

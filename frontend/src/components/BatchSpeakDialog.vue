@@ -224,9 +224,9 @@ function close() {
       />
 
       <label class="field-label">账号间隔（秒）</label>
-      <el-input-number v-model="delay" :min="1" :max="15" :step="0.5" />
+      <el-input-number v-model="delay" :min="0.1" :max="10" :step="0.1" :precision="1" />
       <div class="field-hint">
-        每个账号之间的基础间隔（实际按 0.6~1.4 倍随机抖动），防止触发限流。
+        每个账号之间的基础间隔（0.1~10 秒，实际按 0.6~1.4 倍随机抖动）。间隔越小越快，但越容易被限流，建议 ≥1 秒。
       </div>
 
       <label class="field-label">

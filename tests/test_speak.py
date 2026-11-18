@@ -111,6 +111,37 @@ class CreateJobValidation(unittest.IsolatedAsyncioTestCase):
                 account_ids=[], group="@g1234", text="hi")
 
 
+class DelayClamp(unittest.IsolatedAsyncioTestCase):
+    async def test_clamp(self):
+        captured = {}
+
+        async def fake_run(job, accs, username, text, delay):
+            captured["delay"] = delay
+            job["state"] = "done"
+
+        acc = type("A", (), {"id": 1, "name": "甲", "phone": "p"})()
+
+        class FakeSession:
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *a):
+                pass
+            async def execute(self, q):
+                return type("R", (), {"scalars": lambda self: type("S", (), {"all": lambda self: [acc]})()})()
+
+        with patch.object(speak, "SessionLocal", side_effect=lambda: FakeSession()), \
+             patch.object(speak, "_run_speak_job", new=fake_run):
+            job = await speak.create_speak_job(user_id=1, is_admin=True,
+                account_ids=[1], group="@g1234", text="hi", delay=99)
+            self.assertEqual(job["delay"], 10.0)
+            job2 = await speak.create_speak_job(user_id=1, is_admin=True,
+                account_ids=[1], group="@g1234", text="hi", delay=0.01)
+            self.assertEqual(job2["delay"], 0.1)
+            job3 = await speak.create_speak_job(user_id=1, is_admin=True,
+                account_ids=[1], group="@g1234", text="hi", delay=2.5)
+            self.assertEqual(job3["delay"], 2.5)
+
+
 class RunJob(unittest.IsolatedAsyncioTestCase):
     async def test_worker_mixed_results(self):
         acc1 = type("A", (), {"id": 1, "name": "甲", "phone": "p1"})()
@@ -175,8 +206,14 @@ class SpeakBotWizard(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(f.stage, "text")
 
             f.text = "hello"
-            await bot.confirm(uid, f)
+            await bot.ask_delay(uid, f)
+            self.assertEqual(f.stage, "delay")
+            kbd = sent[-1][1]["reply_markup"]["inline_keyboard"]
+            self.assertEqual(kbd[0][0]["callback_data"], "sp:d:0.5")
+
+            await bot._callback(uid, "sp:d:2.5", 10)
             self.assertEqual(f.stage, "confirm")
+            self.assertEqual(f.delay, 2.5)
             kb2 = sent[-1][1]["reply_markup"]["inline_keyboard"]
             self.assertEqual(kb2[0][0]["callback_data"], "sp:go")
 
