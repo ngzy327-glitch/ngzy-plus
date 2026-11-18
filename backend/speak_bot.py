@@ -42,6 +42,11 @@ def clip(text, limit=3500):
     return "".join(out)
 
 
+def disp_group(g):
+    """目标群展示：数字 ID 原样，用户名加 @。"""
+    return g if re.fullmatch(r"-?[0-9]+", g or "") else "@" + g
+
+
 def admin_ids(raw):
     return {int(x) for x in re.split(r"[,\s]+", raw or "") if x.isdecimal() and 0 < int(x) < 2**63}
 
@@ -147,7 +152,8 @@ class SpeakBot:
     async def ask_group(self, uid, f, message_id=None):
         f.stage = "group"
         text = (f"📣 批量发言 · 第 2/3 步：发送目标群链接\n"
-                f"已选 {len(f.selected)} 个账号。支持 @群用户名 或 t.me/群用户名（公开群）。\n"
+                f"已选 {len(f.selected)} 个账号。支持 @群用户名、t.me/群用户名（公开群）\n"
+                "或群数字 ID（如 -1001234567890，控制台群组页可查；私有群需账号已在群内）。\n"
                 "邀请链接（t.me/+xxx）不能用于发言，请先在控制台批量加群。/cancel 取消")
         if message_id:
             await self.edit(uid, message_id, text)
@@ -157,14 +163,14 @@ class SpeakBot:
     async def ask_text(self, uid, f):
         f.stage = "text"
         await self.say(uid, f"📣 批量发言 · 第 3/3 步：发送发言内容（纯文本，最长 4000 字）\n"
-                           f"目标群：@{f.group}｜/cancel 取消")
+                           f"目标群：{disp_group(f.group)}｜/cancel 取消")
 
     async def confirm(self, uid, f):
         f.stage = "confirm"
         preview = f.text if len(f.text) <= 300 else f.text[:300] + "…"
         buttons = [[{"text": "🚀 确认发送", "callback_data": "sp:go"},
                     {"text": "❌ 取消", "callback_data": "sp:x"}]]
-        await self.say(uid, f"📣 确认批量发言\n账号数：{len(f.selected)}\n目标群：@{f.group}\n"
+        await self.say(uid, f"📣 确认批量发言\n账号数：{len(f.selected)}\n目标群：{disp_group(f.group)}\n"
                            f"内容预览：\n{preview}\n\n确认后按随机间隔逐号发送。", buttons)
 
     # ── 执行与回报 ──
@@ -182,7 +188,7 @@ class SpeakBot:
             await self.say(uid, "❌ 提交失败，请稍后重试。")
             return
         eta = int(job["total"] * job["delay"])
-        await self.say(uid, f"✅ 任务已提交：{job['total']} 个账号 → @{job['group']}\n"
+        await self.say(uid, f"✅ 任务已提交：{job['total']} 个账号 → {disp_group(job['group'])}\n"
                            f"预计约 {eta // 60} 分 {eta % 60} 秒完成，结果稍后回报。")
         asyncio.create_task(self._report(uid, job["id"]))
 
@@ -200,7 +206,7 @@ class SpeakBot:
             sent = [a for a in accs if a["status"] == "sent"]
             skipped = [a for a in accs if a["status"] == "skipped"]
             failed = [a for a in accs if a["status"] in ("failed", "invalid")]
-            head = (f"📣 批量发言完成 · @{job['group']}\n"
+            head = (f"📣 批量发言完成 · {disp_group(job['group'])}\n"
                     f"✅ 成功 {len(sent)}　⏭ 跳过 {len(skipped)}　❌ 失败 {len(failed)}")
             mark = {"sent": "✅", "skipped": "⏭"}
             lines = []

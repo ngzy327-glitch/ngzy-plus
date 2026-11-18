@@ -196,8 +196,8 @@ function close() {
 <template>
   <el-dialog v-model="visible" :title="dialogTitle" width="720px" top="6vh">
     <p class="dialog-desc">
-      指定一批账号，向同一个群发送一条文本消息。目标群填 @用户名 或
-      t.me/用户名（公开群）；不在群里的账号会自动跳过并在结果中标注。
+      指定一批账号，向同一个群发送一条文本消息。目标群填 @用户名、t.me/用户名（公开群）或群数字 ID
+      （-100 开头，下方群组列表可复制；私有群需账号已在群内）。不在群里的账号会自动跳过并在结果中标注。
       账号之间按随机间隔发送，降低风控风险。子账户只能操作自己添加的账号。
     </p>
 
@@ -206,7 +206,7 @@ function close() {
       <label class="field-label">目标群（@用户名 或 t.me 链接）</label>
       <el-input
         v-model="group"
-        placeholder="@some_group 或 https://t.me/some_group"
+        placeholder="@some_group / https://t.me/some_group / -1001234567890"
         clearable
       />
       <div class="field-hint">

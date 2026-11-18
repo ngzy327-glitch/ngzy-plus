@@ -19,6 +19,10 @@ class ParseGroupTarget(unittest.TestCase):
         self.assertEqual(parse_group_target("t.me/my_group?x=1"), "my_group")
         self.assertEqual(parse_group_target("t.me/my_group/123"), "my_group")
 
+    def test_numeric_id(self):
+        self.assertEqual(parse_group_target("-1001234567890"), "-1001234567890")
+        self.assertEqual(parse_group_target("123456789"), "123456789")
+
     def test_invalid(self):
         for raw in ("", "  ", "@ab", "@has space", "https://t.me/+Hash",
                     "t.me/joinchat/Hash", "https://t.me/c/123/88", "t.me/",
@@ -35,6 +39,22 @@ class SpeakOne(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r["status"], "sent")
         self.assertEqual(r["title"], "测试群")
         client.send_message.assert_awaited_once_with(entity, "hello")
+
+    async def test_numeric_id_not_member(self):
+        client = AsyncMock()
+        client.get_entity.side_effect = ValueError("Cannot find any entity")
+        r = await speak._speak_one(client, "-1001234567890", "hi")
+        self.assertEqual(r["status"], "skipped")
+        self.assertIn("不在该群", r["error"])
+        client.get_entity.assert_awaited_once_with(-1001234567890)
+
+    async def test_numeric_id_sent(self):
+        client = AsyncMock()
+        entity = type("E", (), {"title": "私有群"})()
+        client.get_entity.return_value = entity
+        r = await speak._speak_one(client, "-1001234567890", "hi")
+        self.assertEqual(r["status"], "sent")
+        client.get_entity.assert_awaited_once_with(-1001234567890)
 
     async def test_unknown_group(self):
         client = AsyncMock()

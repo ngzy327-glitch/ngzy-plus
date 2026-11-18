@@ -52,10 +52,13 @@ class SpeakError(Exception):
 
 
 def parse_group_target(raw: str) -> str | None:
-    """@username / t.me/xxx → 群用户名；邀请链接/无效输入返回 None。"""
+    """@username / t.me/xxx → 群用户名；群数字 ID（含 -100 开头）原样返回；
+    邀请链接/无效输入返回 None。"""
     raw = (raw or "").strip()
     if not raw:
         return None
+    if re.fullmatch(r"-?[0-9]{5,20}", raw):
+        return raw  # 群数字 ID：私有群需账号已在群内，由发送阶段按号判定
     if raw.startswith("@"):
         val = raw[1:]
     elif "t.me/" in raw:
@@ -72,9 +75,14 @@ def parse_group_target(raw: str) -> str | None:
 
 async def _speak_one(client, username: str, text: str) -> dict:
     """单账号发言，返回 {status, title, error}。status: sent/skipped/invalid/failed。"""
+    is_id = re.fullmatch(r"-?[0-9]+", username) is not None
     try:
-        entity = await client.get_entity(username)
+        entity = await client.get_entity(int(username) if is_id else username)
     except (UsernameInvalidError, UsernameNotOccupiedError, ValueError):
+        if is_id:
+            # 数字 ID 解析不到实体 ≈ 该账号不在群里（无法缓存到 peer）
+            return {"status": "skipped", "title": None,
+                    "error": "不在该群或 ID 无法识别，已跳过"}
         return {"status": "invalid", "title": None, "error": "群用户名无效或不存在"}
     except FloodWaitError as e:
         return {"status": "failed", "title": None, "error": f"触发限流，需等待 {e.seconds}s"}
@@ -145,7 +153,8 @@ async def create_speak_job(*, user_id: int, is_admin: bool, account_ids: list[in
     """校验并创建发言任务（控制台与 bot 共用）。参数非法抛 SpeakError。"""
     username = parse_group_target(group)
     if not username:
-        raise SpeakError("无法识别的群链接。请填 @群用户名 或 t.me/群用户名（公开群），"
+        raise SpeakError("无法识别的群链接。请填 @群用户名、t.me/群用户名（公开群）"
+                         "或群数字 ID（如 -1001234567890，私有群需账号已在群内）；"
                          "邀请链接请先批量加群。")
     text = (text or "").strip()
     if not text:
