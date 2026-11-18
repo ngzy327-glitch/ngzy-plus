@@ -125,8 +125,8 @@ class SpeakBot:
             mark = "✅" if a["id"] in f.selected else "⬜"
             net = "🟢" if a["connected"] else "⚪"
             tag = "" if a["mine"] else "·子"
-            buttons.append([{"text": clip(f"{mark} {net} {a[name]}{tag} · #{a[id]}", 60),
-                             "callback_data": f"sp:t:{a[id]}"}])
+            buttons.append([{"text": clip(f"{mark} {net} {a['name']}{tag} · #{a['id']}", 60),
+                             "callback_data": f"sp:t:{a['id']}"}])
         nav = []
         if f.page:
             nav.append({"text": "⬅ 上一页", "callback_data": f"sp:pg:{f.page - 1}"})
@@ -182,7 +182,7 @@ class SpeakBot:
             await self.say(uid, "❌ 提交失败，请稍后重试。")
             return
         eta = int(job["total"] * job["delay"])
-        await self.say(uid, f"✅ 任务已提交：{job[total]} 个账号 → @{job[group]}\n"
+        await self.say(uid, f"✅ 任务已提交：{job['total']} 个账号 → @{job['group']}\n"
                            f"预计约 {eta // 60} 分 {eta % 60} 秒完成，结果稍后回报。")
         asyncio.create_task(self._report(uid, job["id"]))
 
@@ -200,15 +200,15 @@ class SpeakBot:
             sent = [a for a in accs if a["status"] == "sent"]
             skipped = [a for a in accs if a["status"] == "skipped"]
             failed = [a for a in accs if a["status"] in ("failed", "invalid")]
-            head = (f"📣 批量发言完成 · @{job[group]}\n"
+            head = (f"📣 批量发言完成 · @{job['group']}\n"
                     f"✅ 成功 {len(sent)}　⏭ 跳过 {len(skipped)}　❌ 失败 {len(failed)}")
             mark = {"sent": "✅", "skipped": "⏭"}
             lines = []
             for a in accs:
                 m = mark.get(a["status"], "❌")
-                line = f"{m} {a[account_name]}"
+                line = f"{m} {a['account_name']}"
                 if a.get("error"):
-                    line += f" — {a[error]}"
+                    line += f" — {a['error']}"
                 lines.append(line)
             body, rest = [], lines
             while rest:

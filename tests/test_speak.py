@@ -112,5 +112,62 @@ class RunJob(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([a["status"] for a in job["accounts"]], ["sent", "skipped"])
 
 
+class SpeakBotWizard(unittest.IsolatedAsyncioTestCase):
+    """控制 bot 向导：/speak 出账号面板、点选、下一步、群链接、内容、确认。"""
+
+    def _bot(self):
+        from backend import speak_bot
+        sent = []
+
+        async def fake_send(method, **kw):
+            sent.append((method, kw))
+            return {"ok": True}
+
+        bot = speak_bot.SpeakBot(fake_send, {8229799375})
+        return bot, sent
+
+    async def test_flow(self):
+        from backend import speak_bot
+
+        async def fake_accounts():
+            return [{"id": 1, "name": "甲", "mine": True, "connected": True},
+                    {"id": 2, "name": "乙", "mine": False, "connected": False}]
+
+        bot, sent = self._bot()
+        with patch.object(speak_bot, "list_accounts", new=fake_accounts):
+            update = {"message": {"from": {"id": 8229799375},
+                                  "chat": {"type": "private", "id": 8229799375},
+                                  "text": "/speak"}}
+            await bot.handle(update)
+            kb = sent[-1][1]["reply_markup"]["inline_keyboard"]
+            self.assertIn("甲", kb[0][0]["text"])
+            self.assertTrue(kb[0][0]["callback_data"].startswith("sp:t:"))
+
+            uid = 8229799375
+            f = bot.forms[uid]
+            f.selected = {1}
+            await bot._callback(uid, "sp:done", 10)
+            self.assertEqual(f.stage, "group")
+
+            await bot._callback(uid, "sp:t:2", 10)  # 非 accounts 阶段点账号无效
+            f.group = "test_group"
+            await bot.ask_text(uid, f)
+            self.assertEqual(f.stage, "text")
+
+            f.text = "hello"
+            await bot.confirm(uid, f)
+            self.assertEqual(f.stage, "confirm")
+            kb2 = sent[-1][1]["reply_markup"]["inline_keyboard"]
+            self.assertEqual(kb2[0][0]["callback_data"], "sp:go")
+
+    async def test_unauthorized_ignored(self):
+        bot, sent = self._bot()
+        update = {"message": {"from": {"id": 123},
+                              "chat": {"type": "private", "id": 123},
+                              "text": "/speak"}}
+        await bot.handle(update)
+        self.assertEqual(sent, [])
+
+
 if __name__ == "__main__":
     unittest.main()
