@@ -21,6 +21,7 @@ from telethon.tl import functions, types
 from core.browser import PAGE_SEMAPHORE
 from core.buttons import btn_type, btn_url
 from .base import ClaimResult, derive_error_reason
+from .vbipay_icon import ICON_CHALLENGE_RE, solve_icon_order
 
 log = logging.getLogger("core.vbipay")
 
@@ -661,7 +662,7 @@ class VbipayClaimer:
             return False, "页面并发槽耗尽"
         try:
             return await asyncio.wait_for(
-                self._do_claim_page(bot_entity, sign_task, tm), timeout=40)
+                self._do_claim_page(bot_entity, sign_task, tm), timeout=50)
         except asyncio.TimeoutError:
             last = tm.get("step", "unknown")
             last_page = tm.get("last_page") or ""
@@ -842,7 +843,7 @@ class VbipayClaimer:
             self._mark(tm, "navigate")
             await asyncio.wait_for(page.goto(url, wait_until="commit", timeout=10000), 11)
             if not use_api:
-                return await asyncio.wait_for(self._drive_page(page, bot_entity, url, tm), 32)
+                return await asyncio.wait_for(self._drive_page(page, bot_entity, url, tm), 42)
             run_api_strategy = api_module.run_api_strategy
             number = parse_qs(urlsplit(tm.get('entry_url', '')).query).get('no', [''])[0]
             return await asyncio.wait_for(run_api_strategy(
@@ -974,12 +975,33 @@ class VbipayClaimer:
                     return False, text
             else:
                 detail_hits = 0
-            # New challenge types are an explicit unsupported state, never a success.
-            if re.search(r"依次[点點]|按[顺順]序|图标验证|圖標驗證|点选验证|點選驗證", text):
+            # 图标顺序点击验证：DOM 编号 + 千问视觉读顺序 + 拟人依次点击。
+            # 与滑块可任意顺序叠加，各自独立计数，共用验证总轮次上限。
+            if ICON_CHALLENGE_RE.search(text):
+                if time.monotonic() < verification_grace_until:
+                    await asyncio.sleep(0.1)
+                    continue
+                rounds += 1
+                if rounds > 6:
+                    tm["challenge_failed"] = True
+                    tm["fail_reason"] = "连续验证超过6轮（滑块/图标叠加）"
+                    return False, text
+                self._mark(tm, "icon_challenge")
+                try:
+                    passed = await asyncio.wait_for(
+                        solve_icon_order(page, tm, _ai_ask, self._mark), 22)
+                except Exception as e:
+                    log.warning("图标顺序验证异常: %s", type(e).__name__)
+                    passed = False
+                if passed:
+                    last_label = None
+                    verification_grace_until = time.monotonic() + 0.6
+                    self._mark(tm, "verified")
+                    await asyncio.sleep(0.1)
+                    continue
                 tm["challenge_failed"] = True
-                self._mark(tm, "unsupported_challenge")
-                tm["fail_reason"] = "出现图标顺序验证，当前无已验证的处理器"
-                return False, text
+                tm["fail_reason"] = "图标顺序验证未通过"
+                return False, await asyncio.wait_for(self._body_text(page), 3)
             if slider and time.monotonic() < verification_grace_until:
                 await asyncio.sleep(0.1)
                 continue
