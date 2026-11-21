@@ -400,16 +400,80 @@ def find_tcqb_emoji_quiz(msg, text: str) -> tuple[str, list[tuple[str, bytes]]] 
 
 _EXHAUSTED_RE = re.compile(r"剩余[:：]\s*0\s*/")
 
-# 最高规格拦截：陷阱词。发包人设的钩子（测挂/真人勿抢），出现即绝对不碰，
+# 最高规格拦截：明示陷阱词 + 测挂诱饵模板。出现即绝对不碰，
 # 凌驾于所有规则之上——不领取、不通知、不广播、不打日志。
-# 与验证类消息不同：陷阱词无需检查是否含红包关键词，无条件拦截。
-_TRAP_KW = ("测挂", "真人勿抢")
+# 与验证类消息不同：无需检查是否含红包关键词，无条件拦截。
+#
+# 背景：测挂诱饵是群里人工发的假红包，初始态只有「🔒 领取条件 /
+# 答对下方算式」等行，没有「测挂」二字；发包方等机器人上钩后才把消息
+# 编辑成「本轮测挂已结束」+ 领取名单公示。因此只靠关键词会漏，必须做
+# 模板级组合识别（见 is_bait_template），在抢之前就拦住。
+_TRAP_KW = (
+    # 明示测挂（简 / 繁 / 异体）
+    "测挂", "測掛", "測挂", "测掛", "真人勿抢", "真人勿搶",
+    "真人勿点", "真人勿點", "真人勿领", "真人勿領",
+    "本轮测挂", "本輪測掛", "测挂已结束", "測掛已結束",
+    # 事后公示 / 假到账回执：点完才出现，用于拦住同轮后续账号与编辑事件
+    "无实际到账", "無實際到賬", "无實際到賬", "沒有實際到賬",
+    "只记录首次选择", "只記錄首次選擇", "本轮只记录", "本輪只記錄",
+    "首次作答正确", "首次作答正確", "本轮只记录首次", "本輪只記錄首次",
+)
+
+# 诱饵模板骨架（初始态固定行）。取值自实测公示模板：
+#   🧧 拼手气红包 / 💵 746 USDT · 6 份 / 发放：Aaa情 / 状态：… /
+#   🔒 领取条件 / · 仅限本群成员领取 / · 答对下方算式：425 + 309 = ? / 剩余：0/6
+_BAIT_MARK_GROUPS = {
+    "cond": ("领取条件", "領取條件"),
+    "member": ("仅限本群", "僅限本群", "本群成员", "本群成員"),
+    "sender": ("发放", "發放", "发包人", "發包人"),
+    "quiz": ("答对", "答對", "算式", "请回答", "請回答"),
+    "status": ("状态", "狀態", "本轮", "本輪"),
+    "share": ("拼手气", "拼手氣"),
+}
+
+
+def _bait_marks(t: str) -> set[str]:
+    """返回命中的骨架特征集合。先剔零宽，再剥空白/emoji 便于子串匹配。"""
+    compact = clean(t)
+    hits = set()
+    for name, words in _BAIT_MARK_GROUPS.items():
+        if any(w in compact for w in words):
+            hits.add(name)
+    return hits
+
+
+def is_bait_template(text: str) -> bool:
+    """测挂诱饵模板识别：组合特征判定，单一「答对算式」不误伤正常验证码红包。
+
+    满足其一即判定：
+      1) 「领取条件」清单 + 答题行 + （本群成员限制 或 发包人署名）
+      2) 发包人署名 + 状态/本轮 + 答题行（无「领取条件」标题的变体）
+      3) 「领取条件」+ 本群成员限制 + 拼手气（无算式行的变体）
+    正常钱包 bot 的验证码红包（「XX 发了一个红包，验证码/算式 + 数字按钮」）
+    不同时具备这些人工模板骨架，不会命中。
+    """
+    t = _deinvis(text or "")
+    if not t:
+        return False
+    m = _bait_marks(t)
+    if "cond" in m and "quiz" in m and (m & {"member", "sender"}):
+        return True
+    if "sender" in m and (m & {"status"}) and "quiz" in m:
+        return True
+    if "cond" in m and "member" in m and "share" in m:
+        return True
+    return False
 
 
 def is_trap(text: str) -> bool:
-    """是否为陷阱消息（含「测挂」「真人勿抢」）。最高规格，无条件拦截。"""
+    """最高规格拦截：明示陷阱词 或 测挂诱饵模板。无条件拦，凌驾所有规则。"""
     t = _deinvis(text or "")
-    return any(kw in t for kw in _TRAP_KW)
+    if not t:
+        return False
+    c = clean(t)
+    if any(kw in t or kw in c for kw in _TRAP_KW):
+        return True
+    return is_bait_template(t)
 
 
 # 验证类消息关键词（非红包：进群验证/人机验证/作答等）。
