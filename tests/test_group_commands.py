@@ -7,7 +7,8 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from backend import speak_bot
-from backend.speak_bot import (group_ids, parse_delay_value, parse_join_directive,
+from backend.speak_bot import (group_help, group_ids, parse_delay_value,
+                               parse_join_directive, parse_mention_directive,
                                parse_speak_directive)
 
 UID = 8229799375
@@ -97,7 +98,7 @@ class Parsers(unittest.TestCase):
 
 
 class _Harness(unittest.IsolatedAsyncioTestCase):
-    def _bot(self, groups=None):
+    def _bot(self, groups=None, username="", bot_id=0):
         sent = []
 
         async def fake_send(method, **kw):
@@ -105,7 +106,8 @@ class _Harness(unittest.IsolatedAsyncioTestCase):
             return {"ok": True}
 
         bot = speak_bot.SpeakBot(fake_send, {UID},
-                                 groups={G1} if groups is None else groups)
+                                 groups={G1} if groups is None else groups,
+                                 username=username, bot_id=bot_id)
         return bot, sent
 
     @staticmethod
@@ -170,9 +172,14 @@ class GroupSpeak(_Harness):
     async def test_start_help(self):
         bot, sent = self._bot()
         await bot.handle(self.msg("/start"))
+        self.assertIn("@机器人 发言", sent[-1][1]["text"])
         self.assertIn("/speak", sent[-1][1]["text"])
-        self.assertIn("必须写明目标群", sent[-1][1]["text"])
         self.assertEqual(sent[-1][1]["chat_id"], G1)
+
+    async def test_start_help_with_real_username(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        await bot.handle(self.msg("/start"))
+        self.assertIn("@kongzhitai1bot 发言", sent[-1][1]["text"])
 
     async def test_missing_target_hint(self):
         bot, sent = self._bot()
@@ -260,7 +267,7 @@ class GroupSpeak(_Harness):
         await bot.handle(self.msg("随便说点什么"))
         self.assertIs(bot.forms[G1], f)
         self.assertEqual(f.text, "hi")
-        self.assertIn("群内只识别", sent[-1][1]["text"])
+        self.assertIn("群内请用", sent[-1][1]["text"])
 
 
 class GroupJoin(_Harness):
@@ -331,6 +338,155 @@ class IsolationAndReport(_Harness):
         self.assertTrue(sent)
         self.assertTrue(all(x[1]["chat_id"] == G1 for x in sent))
         self.assertIn("成功 1", " ".join(x[1].get("text", "") for x in sent))
+
+
+class MentionParsing(unittest.TestCase):
+    """新格式：@机器人 发言/加入 ..."""
+    U = "kongzhitai1bot"
+
+    def test_speak(self):
+        self.assertEqual(
+            parse_mention_directive("@kongzhitai1bot 发言 @group_a 大家好", self.U),
+            ("speak", "@group_a 大家好"))
+
+    def test_speak_numeric_group(self):
+        self.assertEqual(
+            parse_mention_directive("@kongzhitai1bot 发言 -1001234567890 大家好", self.U),
+            ("speak", "-1001234567890 大家好"))
+
+    def test_join_multiline(self):
+        mode, payload = parse_mention_directive(
+            "@kongzhitai1bot 加入 t.me/+Hash123\n@group_b", self.U)
+        self.assertEqual(mode, "join")
+        self.assertIn("Hash123", payload)
+        self.assertIn("@group_b", payload)
+
+    def test_multiline_content(self):
+        self.assertEqual(
+            parse_mention_directive("@kongzhitai1bot 发言 @group_a\n第一行\n第二行", self.U),
+            ("speak", "@group_a\n第一行\n第二行"))
+
+    def test_aliases(self):
+        self.assertEqual(parse_mention_directive("@bot 发送 @g hi", "bot")[0], "speak")
+        self.assertEqual(parse_mention_directive("@bot 说话 @g hi", "bot")[0], "speak")
+        self.assertEqual(parse_mention_directive("@bot 加群 @g", "bot")[0], "join")
+        self.assertEqual(parse_mention_directive("@bot 进群 @g", "bot")[0], "join")
+
+    def test_wrong_bot_ignored(self):
+        self.assertEqual(parse_mention_directive("@otherbot 发言 @g hi", self.U), (None, ""))
+
+    def test_username_case_insensitive(self):
+        self.assertEqual(
+            parse_mention_directive("@KongZhiTai1Bot 发言 @g hi", self.U)[0], "speak")
+
+    def test_numeric_bot_id(self):
+        self.assertEqual(
+            parse_mention_directive("@9011781604 加入 @g", "", 9011781604)[0], "join")
+
+    def test_no_at_ignored(self):
+        self.assertEqual(parse_mention_directive("发言 @group_a hi", self.U), (None, ""))
+
+    def test_unknown_verb(self):
+        self.assertEqual(parse_mention_directive("@kongzhitai1bot 查询 @g", self.U), (None, ""))
+
+    def test_mention_only(self):
+        self.assertEqual(parse_mention_directive("@kongzhitai1bot", self.U), (None, ""))
+
+    def test_help_uses_username(self):
+        self.assertIn("@kongzhitai1bot 发言", group_help("kongzhitai1bot"))
+
+
+class MentionCommands(_Harness):
+    """新格式端到端：解析 → 确认卡片 → 按钮执行，以及权限与兼容回归。"""
+
+    async def test_speak_creates_card(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        with patch.object(speak_bot, "list_accounts", new=fake_accounts):
+            await bot.handle(self.msg("@kongzhitai1bot 发言 @group_a 大家好啊"))
+        f = bot.forms[G1]
+        self.assertEqual(f.stage, "confirm")
+        self.assertEqual(f.group, "group_a")
+        self.assertEqual(f.text, "大家好啊")
+        kb = sent[-1][1]["reply_markup"]["inline_keyboard"]
+        self.assertIn("sp:go", [b["callback_data"] for row in kb for b in row])
+        self.assertEqual(sent[-1][1]["chat_id"], G1)
+
+    async def test_join_creates_card(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        with patch.object(speak_bot, "list_accounts", new=fake_accounts):
+            await bot.handle(self.msg("@kongzhitai1bot 加入 t.me/+Hash123\n@group_b"))
+        f = bot.forms[G1]
+        self.assertEqual(f.mode, "join")
+        self.assertEqual(f.stage, "confirm")
+        self.assertIn("Hash123", f.links)
+
+    async def test_numeric_group_id(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        with patch.object(speak_bot, "list_accounts", new=fake_accounts):
+            await bot.handle(self.msg("@kongzhitai1bot 发言 -1001234567890 hi"))
+        self.assertEqual(bot.forms[G1].group, "-1001234567890")
+
+    async def test_multiline_content(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        with patch.object(speak_bot, "list_accounts", new=fake_accounts):
+            await bot.handle(self.msg("@kongzhitai1bot 发言 @group_a\n第一行\n第二行"))
+        self.assertEqual(bot.forms[G1].text, "第一行\n第二行")
+
+    async def test_execute_via_button(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        maker = AsyncMock(return_value={"id": "j9", "total": 2,
+                                        "delay": 3.0, "group": "group_a"})
+        with patch.object(speak_bot, "list_accounts", new=fake_accounts), \
+             patch.object(speak_bot, "create_speak_job", new=maker), \
+             patch.object(bot, "_report", new=AsyncMock()):
+            await bot.handle(self.msg("@kongzhitai1bot 发言 @group_a 大家好"))
+            await bot.handle(self.cb("sp:go"))
+        kw = maker.await_args.kwargs
+        self.assertEqual(kw["group"], "group_a")
+        self.assertEqual(kw["text"], "大家好")
+
+    async def test_wrong_bot_ignored(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        await bot.handle(self.msg("@otherbot 发言 @group_a hi"))
+        self.assertNotIn(G1, bot.forms)
+        self.assertIn("群内请用", sent[-1][1]["text"])
+
+    async def test_without_at_ignored(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        await bot.handle(self.msg("发言 @group_a hi"))
+        self.assertNotIn(G1, bot.forms)
+        self.assertIn("群内请用", sent[-1][1]["text"])
+
+    async def test_missing_target_hint(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        await bot.handle(self.msg("@kongzhitai1bot 发言"))
+        self.assertNotIn(G1, bot.forms)
+        self.assertIn("必须写明目标群", sent[-1][1]["text"])
+
+    async def test_unauthorized_group_ignored(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        await bot.handle(self.msg("@kongzhitai1bot 发言 @group_a hi", chat_id=G2))
+        self.assertEqual(sent, [])
+
+    async def test_non_admin_ignored(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        await bot.handle(self.msg("@kongzhitai1bot 发言 @group_a hi", sender=123))
+        self.assertEqual(sent, [])
+
+    async def test_legacy_slash_still_works(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        with patch.object(speak_bot, "list_accounts", new=fake_accounts):
+            await bot.handle(self.msg("/speak @group_a 大家好"))
+        self.assertEqual(bot.forms[G1].text, "大家好")
+
+    async def test_private_mention_works(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        with patch.object(speak_bot, "list_accounts", new=fake_accounts):
+            await bot.handle(self.msg("@kongzhitai1bot 发言 @group_a hi",
+                                      chat_type="private", chat_id=UID))
+        self.assertIn(UID, bot.forms)
+        self.assertEqual(bot.forms[UID].stage, "confirm")
+        self.assertEqual(sent[-1][1]["chat_id"], UID)
 
 
 if __name__ == "__main__":

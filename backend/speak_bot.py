@@ -11,12 +11,12 @@
   /join [群链接]   批量加群向导（带参数预填链接）
   /cancel          任何阶段取消
 
-群内指令：
-  /speak <目标群> <内容>   批量发言（必须写明目标群；支持 | 分隔、多行 群：/间隔：/内容：）
-  /join <群链接…>          批量加群（可多行多个链接，支持 间隔： 行）
-  /id                      查看本群 ID（未授权群也对管理员开放，方便先配白名单）
-  /start                   群内用法说明
-  /cancel                  取消待确认任务
+群内指令（@ 提及在群隐私模式下也能收到）：
+  @机器人 发言 <群ID/群链接> <内容>   批量发言（内容可换行）
+  @机器人 加入 <群链接…>              批量加群（可多行多个链接）
+  /speak、/join                       旧写法兼容，等价
+  /id                                查看本群 ID（未授权群也对管理员开放）
+  /start、/cancel                    用法说明 / 取消待确认任务
 
 发送引擎复用 routers/speak.create_speak_job 与 routers/join.create_join_job
 （与网页控制台同一套权限、任务与结果）。Bot API getUpdates 长轮询。
@@ -124,17 +124,56 @@ def parse_delay_value(raw, mode="speak"):
     return v if lo <= v <= 10.0 else None
 
 
-GROUP_HELP = (
-    "👋 群内控制指令（本群已授权）\n"
-    "· /speak <目标群> <内容>   批量发言，必须写明目标群\n"
-    "  例：/speak @group_a 大家好\n"
-    "  也支持群数字 ID（如 -1001234567890）、| 分隔，以及 群：/间隔：/内容： 多行写法\n"
-    "· /join <群链接…>          批量加群，可多行多个链接\n"
-    "· /id                      查看本群 ID（用于配置白名单）\n"
-    "· /cancel                  取消待确认任务\n\n"
-    "默认使用「我的在线账号」。发指令后会弹出确认卡片，可改选账号、改间隔，再点确认执行。\n"
-    "群内只识别以 / 开头的指令和卡片按钮（Telegram 群隐私模式）。"
-)
+_VERB_ALIAS = {"发言": "speak", "发送": "speak", "说话": "speak",
+               "加入": "join", "加群": "join", "进群": "join", "入群": "join"}
+_MENTION_RE = re.compile(r"^@([A-Za-z0-9_]{3,40})\b\s*(.*)$")
+
+
+def parse_mention_directive(text, username="", bot_id=0):
+    """「@机器人 发言/加入 ...」→ (mode, payload)；不是提及指令返回 (None, "")。
+
+    payload 保留后续所有行，因此发言内容 / 多个群链接都可以换行写。
+    username / bot_id 用于确认 @ 的确实是本机器人；两者都为空时放宽（测试用）。
+    """
+    lines = (text or "").splitlines()
+    if not lines:
+        return None, ""
+    m = _MENTION_RE.match(lines[0].strip())
+    if not m:
+        return None, ""
+    mention, head = m.group(1), m.group(2).strip()
+    mine = ((username and mention.lower() == username.lower())
+            or (bot_id and mention.isdecimal() and int(mention) == bot_id))
+    if (username or bot_id) and not mine:
+        return None, ""          # @ 的是别人，忽略
+    parts = head.split(None, 1)
+    if not parts:
+        return None, ""
+    mode = _VERB_ALIAS.get(parts[0])
+    if not mode:
+        return None, ""
+    tail = parts[1].strip() if len(parts) > 1 else ""
+    return mode, "\n".join([tail, *lines[1:]]).strip()
+
+
+def group_help(username=""):
+    """群内 /start 说明；带上真实用户名方便直接复制指令。"""
+    who = "@" + username if username else "@机器人"
+    return (
+        "👋 群内控制指令（本群已授权）\n"
+        f"· {who} 发言 <群ID/群链接> <内容>   批量发言\n"
+        f"  例：{who} 发言 @group_a 大家好\n"
+        f"  例：{who} 发言 -1001234567890 大家好（内容可换行）\n"
+        f"· {who} 加入 <群链接>              批量加群，可多行多个链接\n"
+        f"  例：{who} 加入 t.me/+邀请码 @group_b\n"
+        "· /id 查看本群 ID（配白名单用）· /cancel 取消 · /start 看本说明\n"
+        "· 兼容旧写法 /speak、/join\n\n"
+        "默认使用「我的在线账号」。发出后弹出确认卡片，可改选账号、改间隔，再点确认执行。\n"
+        "群内需 @ 机器人或发 / 指令才会被收到（Telegram 群隐私模式）。"
+    )
+
+
+GROUP_HELP = group_help()   # 兼容旧引用
 
 
 def parse_speak_directive(payload):
@@ -159,15 +198,15 @@ def parse_speak_directive(payload):
         text = rest
     text = re.sub(r"^\s*\|\s*", "", text).strip()
     if not group:
-        return {"error": "群里 /speak 必须写明目标群。\n"
-                         "例：/speak @group_a 大家好\n"
-                         "或：/speak -1001234567890 | 大家好"}
+        return {"error": "发言指令必须写明目标群。\n"
+                         "例：@机器人 发言 @group_a 大家好\n"
+                         "或：@机器人 发言 -1001234567890 大家好"}
     target = parse_group_target(group)
     if not target:
-        return {"error": f"无法识别目标群「{group}」，群里 /speak 必须写明目标群。\n"
+        return {"error": f"无法识别目标群「{group}」，发言指令必须写明目标群。\n"
                          "请填 @群用户名、t.me/群用户名 或 -100 开头的群数字 ID。"}
     if not text:
-        return {"error": "发言内容不能为空。例：/speak @group_a 大家好"}
+        return {"error": "发言内容不能为空。例：@机器人 发言 @group_a 大家好"}
     if len(text) > 4000:
         return {"error": "发言内容最长 4000 字。"}
     return {"group": target, "text": text, "delay": delay, "error": ""}
@@ -186,8 +225,8 @@ def parse_join_directive(payload):
     targets = _parse_targets(links)
     if not targets:
         return {"error": "没有可识别的群链接。\n"
-                         "例：/join @group_a\n"
-                         "或：/join t.me/+邀请码 @group_b（可多行）"}
+                         "例：@机器人 加入 @group_a\n"
+                         "或：@机器人 加入 t.me/+邀请码 @group_b（可多行）"}
     return {"links": links, "delay": delay, "count": len(targets), "error": ""}
 
 
@@ -233,10 +272,13 @@ async def list_accounts():
 
 
 class SpeakBot:
-    def __init__(self, send, allowed, authorize=None, groups=None):
+    def __init__(self, send, allowed, authorize=None, groups=None,
+                 username="", bot_id=0):
         self.send = send
         self.allowed = set(allowed)
         self.groups = set(groups or ())     # 允许下达指令的群 ID（负数）
+        self.username = username or ""      # 本机器人用户名，用于校验 @ 提及
+        self.bot_id = bot_id or 0
         self.authorize = authorize
         self.forms: dict[int, _Form] = {}  # 键 = chat_id（私聊=用户ID，群=负数ID）
 
@@ -285,6 +327,26 @@ class SpeakBot:
         self.forms[chat_id] = f
         await self.group_confirm(chat_id, f)
         return f
+
+    async def _quick(self, chat_id, mode, payload):
+        """快捷指令统一入口：解析参数 → 报错或落确认卡片。
+
+        /speak、/join 以及「@机器人 发言/加入」都走这里。
+        """
+        if mode == "speak":
+            r = parse_speak_directive(payload)
+            if r.get("error"):
+                await self.say(chat_id, "❌ " + r["error"])
+                return
+            await self._new_quick_form(chat_id, "speak", group=r["group"],
+                                       text=r["text"], delay=r["delay"])
+        else:
+            r = parse_join_directive(payload)
+            if r.get("error"):
+                await self.say(chat_id, "❌ " + r["error"])
+                return
+            await self._new_quick_form(chat_id, "join",
+                                       links=r["links"], delay=r["delay"])
 
     # ── 向导各阶段渲染 ──
     @staticmethod
@@ -590,12 +652,18 @@ class SpeakBot:
                         self.send("answerCallbackQuery", callback_query_id=cb["id"]), 10)
                     await self._callback(chat_id, cb.get("data", ""), msg.get("message_id"))
                     return
+                # 新格式：@机器人 发言 / 加入 —— 群内 @ 提及在隐私模式下也能收到
+                mention_mode, mention_payload = parse_mention_directive(
+                    text, self.username, self.bot_id)
+                if mention_mode:
+                    await self._quick(chat_id, mention_mode, mention_payload)
+                    return
                 if command == "/id":
                     await self.say(chat_id, f"🆔 当前会话 ID：{chat_id}")
                     return
                 if command == "/start":
                     if is_group:
-                        await self.say(chat_id, GROUP_HELP)
+                        await self.say(chat_id, group_help(self.username))
                     else:
                         await self.say(chat_id, "👋 控制台机器人\n选择要执行的操作：", [[
                             {"text": "📣 批量发言", "callback_data": "sp:menu:speak"},
@@ -608,28 +676,18 @@ class SpeakBot:
                     return
                 if command == "/speak":
                     if is_group:
-                        r = parse_speak_directive(payload)
-                        if r.get("error"):
-                            await self.say(chat_id, "❌ " + r["error"])
-                            return
-                        await self._new_quick_form(chat_id, "speak", group=r["group"],
-                                                   text=r["text"], delay=r["delay"])
+                        await self._quick(chat_id, "speak", payload)
                     else:
                         await self._new_form(chat_id, "speak")
                     return
                 if command == "/join":
                     if is_group:
-                        r = parse_join_directive(payload)
-                        if r.get("error"):
-                            await self.say(chat_id, "❌ " + r["error"])
-                            return
-                        await self._new_quick_form(chat_id, "join",
-                                                   links=r["links"], delay=r["delay"])
+                        await self._quick(chat_id, "join", payload)
                     else:
                         await self._new_form(chat_id, "join", links=payload)
                     return
                 f = self._form(chat_id)
-                # 群内收不到普通文本（隐私模式），只认 / 指令和卡片按钮
+                # 群内收不到普通文本（隐私模式），只认 @ 提及 / / 指令和卡片按钮
                 if f and text and not text.startswith("/") and not is_group:
                     f.touch()
                     if f.mode == "join":
@@ -661,7 +719,9 @@ class SpeakBot:
                     else:
                         await self.show_accounts(chat_id, f)
                 elif is_group:
-                    await self.say(chat_id, "群内只识别 / 指令和确认卡片按钮，发送 /start 查看用法。")
+                    who = "@" + self.username if self.username else "@机器人"
+                    await self.say(chat_id, f"群内请用 {who} 发言 <群> <内容> 或 {who} 加入 <群链接>；"
+                                            "也支持 /speak、/join，发送 /start 查看完整用法。")
                 else:
                     await self.say(chat_id, "发送 /speak 批量发言、/join 批量加群、"
                                             "/start 查看菜单，/cancel 取消。")
@@ -789,6 +849,8 @@ async def run():
                 signature = (token, tuple(sorted(allowed)), tuple(sorted(groups)))
                 if signature != current:
                     me = await asyncio.wait_for(call("getMe"), 15)
+                    bot_username = me["result"].get("username", "")
+                    bot_numeric_id = me["result"].get("id", 0)
                     webhook = await asyncio.wait_for(call("getWebhookInfo"), 15)
                     if webhook.get("result", {}).get("url"):
                         STATUS.update(state="webhook_conflict", username="")
@@ -802,7 +864,8 @@ async def run():
                                 and latest.get("speak_bot_token") == token
                                 and uid in admin_ids(latest.get("speak_bot_admin_ids", "")))
 
-                    controller = SpeakBot(call, allowed, authorize=authorize, groups=groups)
+                    controller = SpeakBot(call, allowed, authorize=authorize, groups=groups,
+                                          username=bot_username, bot_id=bot_numeric_id)
                     current = signature
                     STATUS.update(state="running", username=me["result"].get("username", ""))
                     log.info("📣 批量发言 bot 已启动: @%s", STATUS["username"])
