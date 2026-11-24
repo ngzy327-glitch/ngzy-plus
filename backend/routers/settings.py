@@ -92,11 +92,18 @@ async def write_settings(body: SettingsUpdate, user: User = Depends(get_current_
             from core.config import config
             if candidate["chat_log_bot_token"] in {config.marketing_bot_token,config.notify_bot_token,candidate.get("notify_bot_token")}:
                 raise HTTPException(400,"请使用独立新机器人的Token，不能与通知或营销机器人共用")
-    speak_keys = {"speak_bot_token", "speak_bot_admin_ids", "speak_bot_enabled"}
+    speak_keys = {"speak_bot_token", "speak_bot_admin_ids", "speak_bot_enabled",
+                  "speak_bot_group_ids"}
     if speak_keys & data.keys():
         if not user.is_admin:
             raise HTTPException(403, "只有管理员可以配置批量发言机器人")
         current = await get_settings(s, owner)
+        if "speak_bot_group_ids" in data:
+            parts = [p for p in re.split(r"[,\s]+", data["speak_bot_group_ids"].strip()) if p]
+            if len(parts) > 20 or any(
+                    not re.fullmatch(r"-?[0-9]{5,20}", p) or int(p) == 0 for p in parts):
+                raise HTTPException(400, "指令群 ID 格式不正确：请填 -100 开头的群数字 ID，最多 20 个")
+            data["speak_bot_group_ids"] = ",".join(sorted(set(parts), key=int))
         if "speak_bot_admin_ids" in data:
             parts = [p for p in re.split(r"[,\s]+",data["speak_bot_admin_ids"].strip()) if p]
             if len(parts)>10 or any(not p.isdecimal() or not 0<int(p)<2**63 for p in parts):

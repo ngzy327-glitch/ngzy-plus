@@ -25,9 +25,9 @@ const queryStatusText = computed(() => ({
 async function refreshQueryStatus() {
   if (isAdmin.value) queryStatus.value = await api.getChatLogBotStatus()
 }
-const speakForm = reactive({ token: "", admins: "", enabled: "0" })
+const speakForm = reactive({ token: "", admins: "", enabled: "0", groups: "" })
 const savingSpeak = ref(false)
-const speakStatus = ref({ state: "disabled", username: "" })
+const speakStatus = ref({ state: "disabled", username: "", group_count: 0 })
 const speakStatusText = computed(() => ({
   disabled: "等待配置或尚未启用", running: "已连接", token_conflict: "Token 与其他机器人冲突",
   webhook_conflict: "机器人已配置其他 Webhook", connection_error: "连接失败，请核对 Token 和网络",
@@ -39,7 +39,8 @@ async function saveSpeakBot() {
   savingSpeak.value = true
   try {
     applySettings(await api.updateSettings({ speak_bot_token: speakForm.token,
-      speak_bot_admin_ids: speakForm.admins, speak_bot_enabled: speakForm.enabled }))
+      speak_bot_admin_ids: speakForm.admins, speak_bot_enabled: speakForm.enabled,
+      speak_bot_group_ids: speakForm.groups }))
     await refreshSpeakStatus()
     ElMessage.success("已保存，发言机器人会在约10秒内更新配置")
   } catch (e) { ElMessage.error("保存失败：" + (e as Error).message) }
@@ -107,6 +108,7 @@ function applySettings(s: Settings) {
   speakForm.token = s.speak_bot_token || ""
   speakForm.admins = s.speak_bot_admin_ids || ""
   speakForm.enabled = s.speak_bot_enabled || "0"
+  speakForm.groups = s.speak_bot_group_ids || ""
   queryForm.token = s.chat_log_bot_token || ""
   queryForm.admins = s.chat_log_bot_admin_ids || ""
   queryForm.enabled = s.chat_log_bot_enabled || "0"
@@ -327,7 +329,7 @@ onMounted(load)
     <el-card v-if="isAdmin" shadow="never">
       <template #header>
         <div class="card-title">发言 / 加群 控制机器人</div>
-        <div class="card-desc">在 Telegram 私聊里远程操作账号：/speak 批量发言（选账号 → 群链接 → 内容 → 间隔 → 确认），/join 批量加群（选账号 → 群链接 → 间隔 → 确认）。仅允许指定 Telegram 用户使用。</div>
+        <div class="card-desc">在 Telegram 私聊或授权群里远程操作账号：/speak 批量发言、/join 批量加群。私聊走逐步向导；群里用单行指令 + 按钮确认。仅允许指定用户在指定群内使用。</div>
       </template>
       <el-form label-position="top" class="settings-form">
         <el-form-item label="控制机器人 Token">
@@ -336,13 +338,18 @@ onMounted(load)
         </el-form-item>
         <el-form-item label="允许操作的 Telegram 用户 ID">
           <el-input v-model="speakForm.admins" placeholder="你的 Telegram 数字 ID；多个 ID 用逗号分隔" />
-          <div class="hint">不是用户名。可通过 @userinfobot 获取自己的数字 ID。只有这些用户能操作，不允许在群里使用。</div>
+          <div class="hint">不是用户名。可通过 @userinfobot 获取自己的数字 ID。只有这些用户能操作；群里还要同时满足下方群白名单。</div>
+        </el-form-item>
+        <el-form-item label="允许下达指令的群 ID">
+          <el-input v-model="speakForm.groups" placeholder="例如 -1001234567890；多个用逗号分隔" />
+          <div class="hint">把机器人拉进群后，在群里发 /id 即可查看本群 ID。只有这里登记的群、且由上方管理员发出的指令才生效；留空则群内指令一律不生效（私聊不受影响）。群里 /speak 必须写明目标群，例如 /speak @group_a 大家好。</div>
         </el-form-item>
         <el-form-item label="启用控制机器人">
           <el-switch v-model="speakForm.enabled" active-value="1" inactive-value="0" />
         </el-form-item>
-        <div class="hint">启用后私聊机器人发送 /start 查看菜单。/speak 批量发言：勾选账号（默认已勾选在线的管理员账号）→ 群链接/数字 ID → 内容 → 间隔 → 确认。/join 批量加群：勾选账号 → 群链接（每行一个，支持 @用户名、t.me 公开链接、t.me/+邀请码）→ 间隔 → 确认；也可直接 /join 群链接 预填链接。加入成功的群自动进入监控列表。/cancel 随时取消。</div>
-        <div class="hint">状态：{{ speakStatusText }} <span v-if="speakStatus.username">@{{ speakStatus.username }}</span></div>
+        <div class="hint"><b>私聊</b>：发 /start 看菜单。/speak 批量发言（勾选账号 → 群链接/数字 ID → 内容 → 间隔 → 确认）；/join 批量加群（勾选账号 → 群链接，每行一个，支持 @用户名、t.me 公开链接、t.me/+邀请码 → 间隔 → 确认），也可直接 /join 群链接 预填。/cancel 随时取消。</div>
+        <div class="hint"><b>群里</b>：/speak &lt;目标群&gt; &lt;内容&gt;（必须写明目标群，如 /speak @group_a 大家好）、/join &lt;群链接…&gt;（可多行多个）、/id 查本群 ID、/cancel 取消。发出后机器人回一张确认卡片，可改选账号、改间隔，再点「确认执行」。群内只识别 / 指令和卡片按钮。加入成功的群自动进入监控列表。</div>
+        <div class="hint">状态：{{ speakStatusText }} <span v-if="speakStatus.username">@{{ speakStatus.username }}</span> <span v-if="speakStatus.group_count">· 已授权 {{ speakStatus.group_count }} 个群</span></div>
         <div class="form-footer">
           <el-button type="primary" :loading="savingSpeak" @click="saveSpeakBot">保存机器人配置</el-button>
           <el-button @click="refreshSpeakStatus">刷新状态</el-button>

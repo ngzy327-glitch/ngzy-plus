@@ -16,7 +16,8 @@ from .models import BlockRule, ModuleToggle, MonitoredGroup, Setting, User
 log = logging.getLogger("backend.settings")
 
 # 全局设置（系统配置页）
-SETTING_KEYS = ["speak_bot_token", "speak_bot_admin_ids", "speak_bot_enabled", "chat_log_bot_token", "chat_log_bot_admin_ids", "chat_log_bot_enabled", "vision_api_key", "vision_base_url", "vision_model",
+SETTING_KEYS = ["speak_bot_token", "speak_bot_admin_ids", "speak_bot_enabled",
+                "speak_bot_group_ids", "chat_log_bot_token", "chat_log_bot_admin_ids", "chat_log_bot_enabled", "vision_api_key", "vision_base_url", "vision_model",
                 "vision_models", "vision_providers_json", "max_attempts", "notify_bot_token",
                 # 首要通知账号（Telegram 数字用户 ID）：填写后该归属下所有账号的领取通知
                 # 统一发给它，而不是各账号通知本人
@@ -112,6 +113,7 @@ def _defaults() -> dict:
         "speak_bot_token": "",
         "speak_bot_admin_ids": str(config.marketing_admin_id) if config.marketing_admin_id else "",
         "speak_bot_enabled": "0",
+        "speak_bot_group_ids": "",       # 允许下达指令的群 ID；留空=群里一律不生效
         "chat_log_bot_enabled": "0",
         "vision_api_key": config.vision_api_key,
         "vision_base_url": config.vision_base_url,

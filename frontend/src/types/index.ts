@@ -59,6 +59,7 @@ export interface Settings {
   speak_bot_token?: string
   speak_bot_admin_ids?: string
   speak_bot_enabled?: string
+  speak_bot_group_ids?: string
   vision_api_key: string
   vision_base_url: string
   vision_model: string

@@ -76,6 +76,7 @@ class SettingsUpdate(BaseModel):
     speak_bot_token: str | None = None
     speak_bot_admin_ids: str | None = None
     speak_bot_enabled: str | None = None
+    speak_bot_group_ids: str | None = None   # 允许下达指令的群 ID 白名单（-100 开头，逗号分隔）
     chat_log_bot_token: str | None = None
     chat_log_bot_admin_ids: str | None = None
     chat_log_bot_enabled: str | None = None
