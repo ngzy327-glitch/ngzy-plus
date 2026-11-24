@@ -264,10 +264,11 @@ class GroupSpeak(_Harness):
         with patch.object(speak_bot, "list_accounts", new=fake_accounts):
             await bot.handle(self.msg("/speak @group_a hi"))
         f = bot.forms[G1]
+        before = len(sent)
         await bot.handle(self.msg("随便说点什么"))
         self.assertIs(bot.forms[G1], f)
         self.assertEqual(f.text, "hi")
-        self.assertIn("群内请用", sent[-1][1]["text"])
+        self.assertEqual(len(sent), before)      # 普通聊天零回复
 
 
 class GroupJoin(_Harness):
@@ -449,13 +450,13 @@ class MentionCommands(_Harness):
         bot, sent = self._bot(username="kongzhitai1bot")
         await bot.handle(self.msg("@otherbot 发言 @group_a hi"))
         self.assertNotIn(G1, bot.forms)
-        self.assertIn("群内请用", sent[-1][1]["text"])
+        self.assertEqual(sent, [])               # @错人也不回消息
 
     async def test_without_at_ignored(self):
         bot, sent = self._bot(username="kongzhitai1bot")
         await bot.handle(self.msg("发言 @group_a hi"))
         self.assertNotIn(G1, bot.forms)
-        self.assertIn("群内请用", sent[-1][1]["text"])
+        self.assertEqual(sent, [])               # 不带 @ 也不回消息
 
     async def test_missing_target_hint(self):
         bot, sent = self._bot(username="kongzhitai1bot")
@@ -487,6 +488,70 @@ class MentionCommands(_Harness):
         self.assertIn(UID, bot.forms)
         self.assertEqual(bot.forms[UID].stage, "confirm")
         self.assertEqual(sent[-1][1]["chat_id"], UID)
+
+
+class QuietInGroup(_Harness):
+    """群里普通聊天绝不弹消息：只有明确指令才有回复。"""
+
+    async def test_various_chats_all_silent(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        chats = [
+            "大家好，今晚几点开抢？",
+            "这个口令是 1234 吧",
+            "发言 这句话只是聊天内容",
+            "@张三 你看下这个",
+            "@otherbot 发言 @group_a hi",
+            "@kongzhitai1bot 你好呀",            # @本机器人但没有动词
+            "@kongzhitai1bot 查询 @g",
+            "https://t.me/+Hash123 这个群不错",
+            "🧧 红包来了",
+        ]
+        for t in chats:
+            await bot.handle(self.msg(t))
+        self.assertEqual(sent, [])
+        self.assertFalse(bot.forms)
+
+    async def test_slash_for_other_bot_silent(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        for t in ("/start@otherbot", "/speak@otherbot @g hi",
+                  "/cancel@somebot", "/join@xyz @g"):
+            await bot.handle(self.msg(t))
+        self.assertEqual(sent, [])
+
+    async def test_slash_for_this_bot_still_replies(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        await bot.handle(self.msg("/start@kongzhitai1bot"))
+        self.assertEqual(len(sent), 1)
+        self.assertIn("@kongzhitai1bot 发言", sent[-1][1]["text"])
+
+    async def test_valid_directive_still_replies(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        with patch.object(speak_bot, "list_accounts", new=fake_accounts):
+            await bot.handle(self.msg("@kongzhitai1bot 发言 @group_a 大家好"))
+        self.assertEqual(len(sent), 1)
+        self.assertIn(G1, bot.forms)
+
+    async def test_private_plain_text_still_hints(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        await bot.handle(self.msg("随便说点什么", chat_type="private", chat_id=UID))
+        self.assertEqual(len(sent), 1)
+        self.assertIn("/speak", sent[-1][1]["text"])
+
+    async def test_internal_error_silent_in_group(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        with patch.object(speak_bot.log, "exception", new=lambda *a, **k: None), \
+             patch.object(bot, "_quick", new=AsyncMock(side_effect=RuntimeError("boom"))):
+            await bot.handle(self.msg("@kongzhitai1bot 发言 @group_a hi"))
+        self.assertEqual(sent, [])
+
+    async def test_internal_error_hinted_in_private(self):
+        bot, sent = self._bot(username="kongzhitai1bot")
+        with patch.object(speak_bot.log, "exception", new=lambda *a, **k: None), \
+             patch.object(bot, "_quick", new=AsyncMock(side_effect=RuntimeError("boom"))):
+            await bot.handle(self.msg("@kongzhitai1bot 发言 @group_a hi",
+                                      chat_type="private", chat_id=UID))
+        self.assertEqual(len(sent), 1)
+        self.assertIn("处理失败", sent[-1][1]["text"])
 
 
 if __name__ == "__main__":

@@ -2,8 +2,9 @@
 
 权限双白名单：speak_bot_admin_ids（用户）+ speak_bot_group_ids（群 ID）。
 - 私聊：仅管理员本人，走逐步向导（勾选账号 → 参数 → 确认）。
-- 群聊：仅白名单群内、由管理员发出的指令生效；单行指令 + 按钮确认，
-        因为 Telegram 群隐私模式下 bot 收不到普通文本，只收 / 指令与按钮回调。
+- 群聊：仅白名单群内、由管理员发出的指令生效；单行指令 + 按钮确认。
+        除「@本机器人 + 动词」「明确的 / 指令」「确认卡片按钮」外，
+        其余消息（普通聊天、@别人、无效动词）一律静默，绝不回消息打扰群。
 
 私聊指令：
   /start           功能菜单
@@ -169,7 +170,7 @@ def group_help(username=""):
         "· /id 查看本群 ID（配白名单用）· /cancel 取消 · /start 看本说明\n"
         "· 兼容旧写法 /speak、/join\n\n"
         "默认使用「我的在线账号」。发出后弹出确认卡片，可改选账号、改间隔，再点确认执行。\n"
-        "群内需 @ 机器人或发 / 指令才会被收到（Telegram 群隐私模式）。"
+        "只有 @ 本机器人或明确的 / 指令才会有回复；普通聊天一律静默，不打扰群。"
     )
 
 
@@ -624,6 +625,15 @@ class SpeakBot:
         command = parts[0].split("@")[0] if parts else ""
         payload = parts[1].strip() if len(parts) > 1 else ""
 
+        # 群里明确 @ 了别人（或 /指令@别的机器人）→ 静默，避免误回复。
+        # 本机器人身份已知时只放行 @本机器人；身份未知时交给下方解析放宽（测试用）。
+        if parts and chat_type in ("group", "supergroup") and "@" in parts[0]:
+            tail = parts[0].split("@", 1)[1]
+            mine = (tail.lower() == (self.username or "").lower()
+                    or (self.bot_id and tail.isdecimal() and int(tail) == self.bot_id))
+            if (self.username or self.bot_id) and not mine:
+                return
+
         # /id 对管理员在任何群都开放：先拿到群 ID，才能把它填进白名单
         if (not cb and command == "/id" and sender in self.allowed
                 and chat_type in ("group", "supergroup") and chat_id is not None):
@@ -719,15 +729,16 @@ class SpeakBot:
                     else:
                         await self.show_accounts(chat_id, f)
                 elif is_group:
-                    who = "@" + self.username if self.username else "@机器人"
-                    await self.say(chat_id, f"群内请用 {who} 发言 <群> <内容> 或 {who} 加入 <群链接>；"
-                                            "也支持 /speak、/join，发送 /start 查看完整用法。")
+                    # 普通聊天 / @错人 / 无有效动词：一律静默，绝不在群里回消息
+                    return
                 else:
                     await self.say(chat_id, "发送 /speak 批量发言、/join 批量加群、"
                                             "/start 查看菜单，/cancel 取消。")
         except Exception:
-            log.warning("批量发言指令处理失败")
-            await self.say(chat_id, "处理失败，请发送 /start 重新开始。")
+            log.exception("批量发言指令处理失败")
+            # 群里即使内部异常也不弹消息；私聊才提示，便于排查
+            if not is_group:
+                await self.say(chat_id, "处理失败，请发送 /start 重新开始。")
 
     async def _callback(self, uid, data, message_id):
         # 功能菜单不依赖已有向导状态
