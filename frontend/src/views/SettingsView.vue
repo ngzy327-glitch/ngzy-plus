@@ -347,8 +347,8 @@ onMounted(load)
         <el-form-item label="启用控制机器人">
           <el-switch v-model="speakForm.enabled" active-value="1" inactive-value="0" />
         </el-form-item>
-        <div class="hint"><b>私聊</b>：发 /start 看菜单。/speak 批量发言（勾选账号 → 群链接/数字 ID → 内容 → 间隔 → 确认）；/join 批量加群（勾选账号 → 群链接，每行一个，支持 @用户名、t.me 公开链接、t.me/+邀请码 → 间隔 → 确认），也可直接 /join 群链接 预填。/cancel 随时取消。</div>
-        <div class="hint"><b>群里</b>：@机器人 发言 &lt;群ID/群链接&gt; &lt;内容&gt;（例：@机器人 发言 @group_a 大家好，内容可换行）、@机器人 加入 &lt;群链接&gt;（可多行多个）、/id 查本群 ID、/start 看说明、/cancel 取消。发出后机器人回一张确认卡片，可改选账号、改间隔，再点「确认执行」。旧写法 /speak、/join 仍然可用；群内只有 @ 本机器人或明确的 / 指令才会有回复，普通聊天一律静默、不会打扰群。加入成功的群自动进入监控列表。</div>
+        <div class="hint"><b>私聊</b>：发 /start 看菜单。/speak 批量发言（勾选账号 → 群链接/数字 ID → 内容 → 间隔 → 确认）；/join 批量加群（勾选账号 → 群链接，每行一个，支持 @用户名、t.me 公开链接、t.me/+邀请码 → 间隔 → 确认），也可直接 /join 群链接 预填；确认卡片上可切换「加入后静音」，开启后成功加入的群自动设为免打扰。/cancel 随时取消。</div>
+        <div class="hint"><b>群里</b>：@机器人 发言 &lt;群ID/群链接&gt; &lt;内容&gt;（例：@机器人 发言 @group_a 大家好，内容可换行）、@机器人 加入 &lt;群链接&gt;（可多行多个）、/id 查本群 ID、/start 看说明、/cancel 取消。发出后机器人回一张确认卡片，可改选账号、改间隔，再点「确认执行」。旧写法 /speak、/join 仍然可用；群内只有 @ 本机器人或明确的 / 指令才会有回复，普通聊天一律静默、不会打扰群。加群指令可加一行「静音：开」，或在确认卡片上切换「加入后静音」，成功加入的群会在对应账号里设为永久免打扰（不影响机器人收消息、抢红包）。加入成功的群自动进入监控列表。</div>
         <div class="hint">状态：{{ speakStatusText }} <span v-if="speakStatus.username">@{{ speakStatus.username }}</span> <span v-if="speakStatus.group_count">· 已授权 {{ speakStatus.group_count }} 个群</span></div>
         <div class="form-footer">
           <el-button type="primary" :loading="savingSpeak" @click="saveSpeakBot">保存机器人配置</el-button>

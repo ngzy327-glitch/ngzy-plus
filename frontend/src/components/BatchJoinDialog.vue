@@ -77,6 +77,7 @@ const otherSelected = computed(
 // ── 任务表单 ──
 const text = ref("")
 const delay = ref(2)
+const mute = ref(false)
 const submitting = ref(false)
 
 // 目标行数（非空非注释）
@@ -109,6 +110,7 @@ function reset() {
   keyword.value = ""
   text.value = ""
   delay.value = 2
+  mute.value = false
   submitting.value = false
   job.value = null
   jobErr.value = ""
@@ -128,8 +130,10 @@ async function submit() {
   job.value = null
   jobErr.value = ""
   try {
-    const r = await api.joinBatch(ids, text.value, delay.value)
-    ElMessage.success(`任务已提交：${ids.length} 个账号 × ${r.total} 次加入`)
+    const r = await api.joinBatch(ids, text.value, delay.value, mute.value)
+    ElMessage.success(
+      `任务已提交：${ids.length} 个账号 × ${r.total} 次加入${mute.value ? "（加入后自动静音）" : ""}`
+    )
     poll(r.job_id)
   } catch (e) {
     jobErr.value = (e as Error).message
@@ -149,7 +153,13 @@ function poll(jobId: string) {
           (n, a) => n + a.items.filter((it) => it.status === "joined").length,
           0
         )
-        ElMessage.success(`批量加群完成：新加入 ${joined} 个群`)
+        const muted = j.accounts.reduce(
+          (n, a) => n + a.items.filter((it) => it.muted === "ok").length,
+          0
+        )
+        ElMessage.success(
+          `批量加群完成：新加入 ${joined} 个群${j.mute ? `，静音成功 ${muted} 个` : ""}`
+        )
         emit("success")
         return
       }
@@ -202,7 +212,8 @@ function close() {
   <el-dialog v-model="visible" :title="dialogTitle" width="720px" top="6vh">
     <p class="dialog-desc">
       把一批群/频道交给多个账号并发加入。支持 @用户名、t.me/xxx、t.me/+hash
-      邀请链接，每行一个。子账户只能操作自己添加的账号。
+      邀请链接，每行一个。子账户只能操作自己添加的账号。可勾选「加入后静音」，
+      加群成功即自动设为免打扰。
     </p>
 
     <!-- 表单（提交后隐藏，切换到进度视图） -->
@@ -222,6 +233,15 @@ function close() {
       <el-input-number v-model="delay" :min="0.5" :max="10" :step="0.5" />
       <div class="field-hint">
         同一账号内逐个加入的间隔，防止触发 Telegram 限流。
+      </div>
+
+      <label class="field-label">加入后静音（免打扰）</label>
+      <div class="mute-row">
+        <el-switch v-model="mute" />
+        <span class="mute-hint">
+          开启后，每个账号成功加入的群会自动设为永久静音，客户端不再弹通知；
+          不影响机器人收消息、抢红包。默认关闭。
+        </span>
       </div>
 
       <label class="field-label">
@@ -293,8 +313,16 @@ function close() {
             <el-tag size="small" :type="statusTagType(it.status)">
               {{ statusText(it.status) }}
             </el-tag>
+            <el-tag v-if="it.muted === 'ok'" size="small" type="info">🔇 已静音</el-tag>
+            <el-tag v-else-if="it.muted === 'failed'" size="small" type="warning">
+              静音失败
+            </el-tag>
+            <el-tag v-else-if="it.muted === 'skipped'" size="small" type="info">
+              静音跳过
+            </el-tag>
             <span v-if="it.error" class="item-err">{{ it.error }}</span>
             <span v-else-if="it.title" class="item-title">{{ it.title }}</span>
+            <span v-if="it.mute_error" class="item-err">{{ it.mute_error }}</span>
           </div>
         </div>
       </div>
@@ -343,6 +371,19 @@ function close() {
 .field-hint.warn {
   color: var(--el-color-warning);
   margin-top: 10px;
+}
+
+.mute-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.mute-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-text-color-secondary);
+  flex: 1;
 }
 
 .acc-toolbar {

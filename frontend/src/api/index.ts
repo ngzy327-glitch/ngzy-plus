@@ -62,6 +62,8 @@ export interface JoinJobItem {
   status: string
   title?: string | null
   error?: string
+  muted?: string        // ok / failed / skipped，未开启静音时为空
+  mute_error?: string
 }
 
 export interface JoinJobAccount {
@@ -79,6 +81,7 @@ export interface JoinJob {
   done: number
   accounts: JoinJobAccount[]
   targets: string[]
+  mute?: boolean
 }
 
 export interface SpeakJobAccount {
@@ -119,12 +122,13 @@ export const api = {  // —— 账号 ——
         { phone, force_sms: forceSms }
       )
       .then((r) => r.data),
-  joinBatch: (accountIds: number[], text: string, delay: number) =>
+  joinBatch: (accountIds: number[], text: string, delay: number, mute = false) =>
     http
       .post<{ job_id: string; total: number }>("/join/batch", {
         account_ids: accountIds,
         text,
         delay,
+        mute,
       })
       .then((r) => r.data),
   joinJob: (jobId: string) =>
