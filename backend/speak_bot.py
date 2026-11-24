@@ -1,8 +1,15 @@
-"""批量发言控制 bot：管理员在 Telegram 私聊里选账号、填群、填内容并执行发送。
+"""批量发言 / 批量加群控制 bot：管理员在 Telegram 私聊里选账号并下达指令。
 
 仅允许设置中指定的管理员 Telegram 用户（私聊）使用，其余一律静默忽略。
-流程：/speak → 勾选账号（分页多选）→ 输入群链接 → 输入发言内容 → 确认发送 → 逐号结果回报。
-发送引擎复用 routers/speak.create_speak_job（与控制台同一套权限与任务）。
+指令：
+  /start           功能菜单
+  /speak           批量发言：勾选账号 → 群链接/ID → 内容 → 间隔 → 确认
+  /join [群链接]   批量加群：勾选账号 → 群链接（可多行）→ 间隔 → 确认
+                   带参数时预填链接，选完账号直接到间隔步骤
+  /cancel          任何阶段取消
+
+发送引擎复用 routers/speak.create_speak_job 与 routers/join.create_join_job
+（与网页控制台同一套权限、任务与结果）。
 Bot API getUpdates 长轮询；配置（系统设置）：
   speak_bot_enabled / speak_bot_token / speak_bot_admin_ids
 """
@@ -19,6 +26,7 @@ from sqlalchemy import select
 from core.config import config
 from .db import SessionLocal
 from .models import Account, User
+from .routers.join import JoinError, create_join_job, get_join_job
 from .routers.speak import SpeakError, create_speak_job, get_speak_job
 from .runner import runner
 from .settings_store import get_settings
@@ -51,18 +59,41 @@ def admin_ids(raw):
     return {int(x) for x in re.split(r"[,\s]+", raw or "") if x.isdecimal() and 0 < int(x) < 2**63}
 
 
-class _Form:
-    """单管理员的发言向导状态。"""
-    __slots__ = ("expiry", "stage", "selected", "page", "group", "text", "delay")
+def _chunk_lines(lines, limit=3200):
+    """把逐行结果切成不超过 limit 的消息段（单行超长也强制推进，防死循环）。"""
+    body, rest = [], list(lines)
+    while rest:
+        chunk = []
+        while rest and len("\n".join([*chunk, rest[0]])) < limit:
+            chunk.append(rest.pop(0))
+        if not chunk:
+            chunk.append(rest.pop(0))
+        body.append("\n".join(chunk))
+    return body
 
-    def __init__(self, selected):
+
+def _link_lines(raw):
+    """加群链接文本 → 有效行（去空行/注释行），用于确认卡片预览。"""
+    return [l.strip() for l in (raw or "").splitlines()
+            if l.strip() and not l.strip().startswith("#")]
+
+
+class _Form:
+    """单管理员的向导状态。mode: speak（发言）/ join（加群）。"""
+    __slots__ = ("expiry", "stage", "mode", "selected", "page",
+                 "group", "text", "delay", "links")
+
+    def __init__(self, mode, selected, *, links=""):
         self.expiry = time.monotonic() + _FORM_TTL
-        self.stage = "accounts"      # accounts → group → text → delay → confirm
+        self.mode = mode
+        self.stage = "accounts"      # speak: accounts→group→text→delay→confirm
+                                     # join : accounts→links→delay→confirm
         self.selected = set(selected)
         self.page = 0
-        self.group = ""
-        self.text = ""
-        self.delay = 3.0
+        self.group = ""              # speak: 目标群
+        self.text = ""               # speak: 发言内容
+        self.links = links           # join : 群链接文本（可多行）
+        self.delay = 3.0 if mode == "speak" else 2.0
 
     def touch(self):
         self.expiry = time.monotonic() + _FORM_TTL
@@ -113,9 +144,21 @@ class SpeakBot:
             return None
         return f
 
+    async def _new_form(self, uid, mode, *, links=""):
+        rows = await list_accounts()
+        preselect = {a["id"] for a in rows if a["mine"] and a["connected"]}
+        f = _Form(mode, preselect, links=links)
+        self.forms[uid] = f
+        await self.show_accounts(uid, f)
+        return f
+
     # ── 向导各阶段渲染 ──
     @staticmethod
     def _accounts_text(f):
+        if f.mode == "join":
+            return (f"👥 批量加群 · 第 1/3 步：勾选账号（已选 {len(f.selected)} 个）\n"
+                    "🟢=在线 ⚪=离线（离线账号将临时建连）｜名字后带「·子」=子账户账号\n"
+                    "点账号名切换勾选，完成后点底部「下一步」。/cancel 取消")
         return (f"📣 批量发言 · 第 1/3 步：勾选账号（已选 {len(f.selected)} 个）\n"
                 "🟢=在线 ⚪=离线（离线账号将临时建连）｜「我的」=管理员账号\n"
                 "点账号名切换勾选，完成后点底部「下一步」。/cancel 取消")
@@ -155,7 +198,19 @@ class SpeakBot:
         text = (f"📣 批量发言 · 第 2/3 步：发送目标群链接\n"
                 f"已选 {len(f.selected)} 个账号。支持 @群用户名、t.me/群用户名（公开群）\n"
                 "或群数字 ID（如 -1001234567890，控制台群组页可查；私有群需账号已在群内）。\n"
-                "邀请链接（t.me/+xxx）不能用于发言，请先在控制台批量加群。/cancel 取消")
+                "邀请链接（t.me/+xxx）不能用于发言，请先用 /join 加群。/cancel 取消")
+        if message_id:
+            await self.edit(uid, message_id, text)
+        else:
+            await self.say(uid, text)
+
+    async def ask_links(self, uid, f, message_id=None):
+        f.stage = "links"
+        text = ("👥 批量加群 · 第 2/3 步：发送群链接\n"
+                f"已选 {len(f.selected)} 个账号。每行一个，可一次发多个：\n"
+                "· @群用户名 或 t.me/群用户名（公开群/频道）\n"
+                "· t.me/+邀请码 或 +邀请码（私有群）\n"
+                "加入成功的群会自动进入监控列表。/cancel 取消")
         if message_id:
             await self.edit(uid, message_id, text)
         else:
@@ -168,25 +223,60 @@ class SpeakBot:
 
     async def ask_delay(self, uid, f):
         f.stage = "delay"
+        if f.mode == "join":
+            buttons = [[{"text": "0.5秒", "callback_data": "sp:d:0.5"},
+                        {"text": "1秒", "callback_data": "sp:d:1"},
+                        {"text": "2秒", "callback_data": "sp:d:2"},
+                        {"text": "5秒", "callback_data": "sp:d:5"},
+                        {"text": "10秒", "callback_data": "sp:d:10"}]]
+            await self.say(uid, "👥 设置入群间隔（0.5~10 秒）\n"
+                                "同一账号加多个群之间的间隔。点按钮快速选择，或直接输入数字。\n"
+                                "间隔越大越不容易触发限流。/cancel 取消", buttons)
+            return
         buttons = [[{"text": "0.5秒", "callback_data": "sp:d:0.5"},
                     {"text": "1秒", "callback_data": "sp:d:1"},
                     {"text": "3秒", "callback_data": "sp:d:3"},
                     {"text": "5秒", "callback_data": "sp:d:5"},
                     {"text": "10秒", "callback_data": "sp:d:10"}]]
-        await self.say(uid, "📣 设置发送间隔（0.1~10 秒）\n" 
+        await self.say(uid, "📣 设置发送间隔（0.1~10 秒）\n"
                             "点按钮快速选择，或直接输入数字（如 2.5）。\n"
                             "实际按 0.6~1.4 倍随机抖动，间隔越大越安全。/cancel 取消", buttons)
 
+    @staticmethod
+    def _parse_delay(text, mode):
+        try:
+            v = float(text)
+        except (ValueError, TypeError):
+            return None
+        lo, hi = (0.5, 10.0) if mode == "join" else (0.1, 10.0)
+        return v if lo <= v <= hi else None
+
     async def confirm(self, uid, f):
         f.stage = "confirm"
+        cancel = {"text": "❌ 取消", "callback_data": "sp:x"}
+        if f.mode == "join":
+            lines = _link_lines(f.links)
+            preview = "\n".join(lines[:8])
+            if len(lines) > 8:
+                preview += f"\n…共 {len(lines)} 个目标"
+            buttons = [[{"text": "🚀 确认加群", "callback_data": "sp:go"}, cancel]]
+            await self.say(uid, f"👥 确认批量加群\n账号数：{len(f.selected)}\n"
+                               f"目标（{len(lines)} 个）：\n{preview}\n"
+                               f"入群间隔：{f.delay} 秒\n\n确认后逐个账号依次加入。", buttons)
+            return
         preview = f.text if len(f.text) <= 300 else f.text[:300] + "…"
-        buttons = [[{"text": "🚀 确认发送", "callback_data": "sp:go"},
-                    {"text": "❌ 取消", "callback_data": "sp:x"}]]
+        buttons = [[{"text": "🚀 确认发送", "callback_data": "sp:go"}, cancel]]
         await self.say(uid, f"📣 确认批量发言\n账号数：{len(f.selected)}\n目标群：{disp_group(f.group)}\n发送间隔：{f.delay} 秒\n"
                            f"内容预览：\n{preview}\n\n确认后按随机间隔逐号发送。", buttons)
 
     # ── 执行与回报 ──
     async def execute(self, uid, f):
+        if f.mode == "join":
+            await self.execute_join(uid, f)
+        else:
+            await self.execute_speak(uid, f)
+
+    async def execute_speak(self, uid, f):
         self.forms.pop(uid, None)
         try:
             job = await create_speak_job(
@@ -203,6 +293,31 @@ class SpeakBot:
         await self.say(uid, f"✅ 任务已提交：{job['total']} 个账号 → {disp_group(job['group'])}\n"
                            f"预计约 {eta // 60} 分 {eta % 60} 秒完成，结果稍后回报。")
         asyncio.create_task(self._report(uid, job["id"]))
+
+    async def execute_join(self, uid, f):
+        self.forms.pop(uid, None)
+        try:
+            job = await create_join_job(
+                user_id=0, is_admin=True,
+                account_ids=sorted(f.selected), text=f.links, delay=f.delay)
+        except JoinError as e:
+            await self.say(uid, f"❌ 提交失败：{e}")
+            return
+        except Exception:
+            log.warning("批量加群任务创建失败")
+            await self.say(uid, "❌ 提交失败，请稍后重试。")
+            return
+        await self.say(uid, f"✅ 加群任务已提交：{len(f.selected)} 个账号 × {len(job['targets'])} 个目标\n"
+                           f"共 {job['total']} 项，结果稍后回报。")
+        asyncio.create_task(self._report_join(uid, job["id"]))
+
+    async def _send_report(self, uid, head, lines):
+        body = _chunk_lines(lines)
+        for i, part in enumerate(body[:4]):
+            await self.say(uid, (head + "\n\n" + part) if i == 0 else part)
+        if len(body) > 4:
+            await self.say(uid, f"…其余 {sum(len(p.splitlines()) for p in body[4:])} 条结果略，"
+                                "可在网页控制台查看完整结果。")
 
     async def _report(self, uid, job_id):
         try:
@@ -228,19 +343,43 @@ class SpeakBot:
                 if a.get("error"):
                     line += f" — {a['error']}"
                 lines.append(line)
-            body, rest = [], lines
-            while rest:
-                chunk = []
-                while rest and len("\n".join([*chunk, rest[0]])) < 3200:
-                    chunk.append(rest.pop(0))
-                body.append("\n".join(chunk))
-            for i, part in enumerate(body[:4]):
-                await self.say(uid, (head + "\n\n" + part) if i == 0 else part)
-            if len(body) > 4:
-                await self.say(uid, f"…其余 {sum(len(p.splitlines()) for p in body[4:])} 条结果略，"
-                                    "可在控制台批量发言中查看完整结果。")
+            await self._send_report(uid, head, lines)
         except Exception:
             log.warning("批量发言结果回报失败")
+
+    async def _report_join(self, uid, job_id):
+        try:
+            while True:
+                await asyncio.sleep(2)
+                job = get_join_job(job_id, user_id=0, is_admin=True)
+                if not job or job["state"] == "done":
+                    break
+            if not job:
+                await self.say(uid, "⚠️ 任务状态已过期，请在控制台查看结果。")
+                return
+            items = [(a, it) for a in job["accounts"] for it in a.get("items", [])]
+            def count(s):
+                return sum(1 for _, it in items if it["status"] == s)
+            head = (f"👥 批量加群完成 · {len(job['targets'])} 个目标\n"
+                    f"✅ 新加入 {count('joined')}　↪ 已在群 {count('already')}　"
+                    f"⚠️ 链接无效 {count('invalid')}　❌ 失败 {count('failed')}")
+            mark = {"joined": "✅", "already": "↪", "invalid": "⚠️"}
+            lines = []
+            for a, it in items:
+                m = mark.get(it["status"], "❌")
+                title = it.get("title") or it.get("raw") or ""
+                line = f"{m} {a['account_name']} · {title}"
+                if it.get("error"):
+                    line += f" — {it['error']}"
+                lines.append(line)
+            for a in job["accounts"]:
+                if a.get("status") == "error":
+                    lines.append(f"❌ {a['account_name']} — {a.get('error', '')}")
+            if not lines:
+                lines.append("（无结果）")
+            await self._send_report(uid, head, lines)
+        except Exception:
+            log.warning("批量加群结果回报失败")
 
     # ── 更新处理 ──
     async def handle(self, update):
@@ -261,12 +400,16 @@ class SpeakBot:
                     return
                 text = (msg.get("text") or "").strip()
                 command = text.split(maxsplit=1)[0].split("@")[0] if text else ""
-                if command in ("/start", "/speak"):
-                    rows = await list_accounts()
-                    preselect = {a["id"] for a in rows if a["mine"] and a["connected"]}
-                    f = _Form(preselect)
-                    self.forms[sender] = f
-                    await self.show_accounts(sender, f)
+                if command == "/start":
+                    await self.say(sender, "👋 控制台机器人\n选择要执行的操作：", [[
+                        {"text": "📣 批量发言", "callback_data": "sp:menu:speak"},
+                        {"text": "👥 批量加群", "callback_data": "sp:menu:join"},
+                    ]])
+                    return
+                if command in ("/speak", "/join"):
+                    mode = "join" if command == "/join" else "speak"
+                    arg = text.split(maxsplit=1)[1].strip() if " " in text else ""
+                    await self._new_form(sender, mode, links=arg if mode == "join" else "")
                     return
                 if command == "/cancel":
                     self.forms.pop(sender, None)
@@ -275,36 +418,50 @@ class SpeakBot:
                 f = self._form(sender)
                 if f and text and not text.startswith("/"):
                     f.touch()
-                    if f.stage == "group":
+                    if f.mode == "join":
+                        if f.stage == "links":
+                            f.links = text
+                            await self.ask_delay(sender, f)
+                        elif f.stage == "delay":
+                            v = self._parse_delay(text, "join")
+                            if v is None:
+                                await self.say(sender, "间隔要是 0.5~10 之间的数字，请重新输入。")
+                                return
+                            f.delay = v
+                            await self.confirm(sender, f)
+                        else:
+                            await self.show_accounts(sender, f)
+                    elif f.stage == "group":
                         f.group = text
                         await self.ask_text(sender, f)
                     elif f.stage == "text":
                         f.text = text
                         await self.ask_delay(sender, f)
                     elif f.stage == "delay":
-                        try:
-                            v = float(text)
-                        except ValueError:
+                        v = self._parse_delay(text, "speak")
+                        if v is None:
                             await self.say(sender, "间隔要是 0.1~10 之间的数字，请重新输入。")
-                            return
-                        if not 0.1 <= v <= 10:
-                            await self.say(sender, "间隔范围是 0.1~10 秒，请重新输入。")
                             return
                         f.delay = v
                         await self.confirm(sender, f)
                     else:
                         await self.show_accounts(sender, f)
                 else:
-                    await self.say(sender, "发送 /speak 开始批量发言，/cancel 取消。")
+                    await self.say(sender, "发送 /speak 批量发言、/join 批量加群、"
+                                           "/start 查看菜单，/cancel 取消。")
         except Exception:
             log.warning("批量发言指令处理失败")
-            await self.say(sender, "处理失败，请发送 /speak 重新开始。")
+            await self.say(sender, "处理失败，请发送 /start 重新开始。")
 
     async def _callback(self, uid, data, message_id):
+        # 功能菜单不依赖已有向导状态
+        if data in ("sp:menu:speak", "sp:menu:join"):
+            await self._new_form(uid, "join" if data.endswith("join") else "speak")
+            return
         f = self._form(uid)
         if not f:
             if message_id:
-                await self.edit(uid, message_id, "向导已过期，请发送 /speak 重新开始。")
+                await self.edit(uid, message_id, "向导已过期，请发送 /start 重新开始。")
             return
         f.touch()
         if data == "sp:noop":
@@ -340,7 +497,13 @@ class SpeakBot:
             if not f.selected:
                 await self.say(uid, "请至少勾选一个账号。")
                 return
-            await self.ask_group(uid, f, message_id)
+            if f.mode == "join":
+                if f.links.strip():
+                    await self.ask_delay(uid, f)  # /join <链接> 带参 → 跳过链接输入
+                else:
+                    await self.ask_links(uid, f, message_id)
+            else:
+                await self.ask_group(uid, f, message_id)
             return
         if data.startswith("sp:d:") and f.stage == "delay":
             f.delay = float(data[5:])

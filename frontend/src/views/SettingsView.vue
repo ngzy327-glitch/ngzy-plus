@@ -326,11 +326,11 @@ onMounted(load)
 
     <el-card v-if="isAdmin" shadow="never">
       <template #header>
-        <div class="card-title">批量发言机器人</div>
-        <div class="card-desc">在 Telegram 私聊里远程下达批量发言指令：勾选账号 → 填目标群 → 填内容 → 确认发送。仅允许指定 Telegram 用户使用。</div>
+        <div class="card-title">发言 / 加群 控制机器人</div>
+        <div class="card-desc">在 Telegram 私聊里远程操作账号：/speak 批量发言（选账号 → 群链接 → 内容 → 间隔 → 确认），/join 批量加群（选账号 → 群链接 → 间隔 → 确认）。仅允许指定 Telegram 用户使用。</div>
       </template>
       <el-form label-position="top" class="settings-form">
-        <el-form-item label="发言机器人 Token">
+        <el-form-item label="控制机器人 Token">
           <el-input v-model="speakForm.token" type="password" placeholder="填写从官方 @BotFather 新建机器人的 Token" autocomplete="off" />
           <div class="hint">请使用独立新机器人，不与通知/营销/查询机器人共用。已保存的 Token 显示为 ***，不回传原值。</div>
         </el-form-item>
@@ -338,13 +338,13 @@ onMounted(load)
           <el-input v-model="speakForm.admins" placeholder="你的 Telegram 数字 ID；多个 ID 用逗号分隔" />
           <div class="hint">不是用户名。可通过 @userinfobot 获取自己的数字 ID。只有这些用户能操作，不允许在群里使用。</div>
         </el-form-item>
-        <el-form-item label="启用发言机器人">
+        <el-form-item label="启用控制机器人">
           <el-switch v-model="speakForm.enabled" active-value="1" inactive-value="0" />
         </el-form-item>
-        <div class="hint">启用后私聊机器人发送 /speak 开始：勾选账号（默认已勾选在线的管理员账号）→ 发送目标群链接 → 发送发言内容 → 确认。/cancel 随时取消。</div>
+        <div class="hint">启用后私聊机器人发送 /start 查看菜单。/speak 批量发言：勾选账号（默认已勾选在线的管理员账号）→ 群链接/数字 ID → 内容 → 间隔 → 确认。/join 批量加群：勾选账号 → 群链接（每行一个，支持 @用户名、t.me 公开链接、t.me/+邀请码）→ 间隔 → 确认；也可直接 /join 群链接 预填链接。加入成功的群自动进入监控列表。/cancel 随时取消。</div>
         <div class="hint">状态：{{ speakStatusText }} <span v-if="speakStatus.username">@{{ speakStatus.username }}</span></div>
         <div class="form-footer">
-          <el-button type="primary" :loading="savingSpeak" @click="saveSpeakBot">保存发言机器人</el-button>
+          <el-button type="primary" :loading="savingSpeak" @click="saveSpeakBot">保存机器人配置</el-button>
           <el-button @click="refreshSpeakStatus">刷新状态</el-button>
         </div>
       </el-form>

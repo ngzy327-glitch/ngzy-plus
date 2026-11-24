@@ -219,73 +219,100 @@ def _prune_jobs():
             _JOBS.pop(jid, None)
 
 
-@router.post("/batch")
-async def join_batch(body: JoinBatch, user: User = Depends(get_current_user)):
-    targets = _parse_targets(body.text or "")
+class JoinError(Exception):
+    """可读的业务错误（HTTP 层转 400，bot 层直接展示）。"""
+
+
+async def _run_join_job(accs, targets, delay, job):
+    """并发执行：同时最多 3 个账号在建连/加群，结束后把新群写入 monitored_groups。"""
+    sem = asyncio.Semaphore(3)  # 同时最多 3 个账号在建连/加群
+    lock = asyncio.Lock()
+    metas_by_acc: dict[int, dict] = {}
+
+    async def _one(acc, idx):
+        await asyncio.sleep(idx * 0.3)  # 轻微错峰，降低同时请求
+        async with sem:
+            entry = await _run_account(acc, targets, delay, job, lock)
+            metas_by_acc[acc.id] = {
+                it["meta"]["chat_id"]: it["meta"]
+                for it in entry["items"] if it.get("meta")
+            }
+
+    results = await asyncio.gather(
+        *(_one(a, i) for i, a in enumerate(accs)), return_exceptions=True)
+    for r in results:
+        if isinstance(r, Exception):
+            log.warning(f"批量加群异常: {r}")
+    try:
+        for aid, metas in metas_by_acc.items():
+            await _upsert_groups(metas, aid)
+    except Exception as e:
+        log.warning(f"加群结果入库失败: {e}")
+    job["state"] = "done"
+    joined = sum(1 for a in job["accounts"] for it in a["items"] if it["status"] == "joined")
+    log.info(f"👥 批量加群完成：{len(accs)} 账号 × {len(targets)} 目标，新加入 {joined} 个")
+
+
+async def create_join_job(*, user_id: int, is_admin: bool, account_ids: list[int],
+                          text: str, delay: float = 2.0) -> dict:
+    """校验并创建加群任务（控制台与 bot 共用）。参数非法抛 JoinError。
+
+    权限规则与批量发言一致：子账户仅能操作自己添加的账号，管理员可操作全部。
+    """
+    targets = _parse_targets(text or "")
     if not targets:
-        raise HTTPException(400, "没有可识别的群链接或用户名")
+        raise JoinError("没有可识别的群链接或用户名。请发 @群用户名、t.me/群用户名 或邀请链接")
     if len(targets) > _MAX_TARGETS:
-        raise HTTPException(400, f"单次最多 {_MAX_TARGETS} 个目标")
-    if not body.account_ids:
-        raise HTTPException(400, "请选择至少一个账号")
+        raise JoinError(f"单次最多 {_MAX_TARGETS} 个目标")
+    ids = [int(i) for i in dict.fromkeys(account_ids or [])]
+    if not ids:
+        raise JoinError("请选择至少一个账号")
 
     async with SessionLocal() as s:
-        q = select(Account).where(Account.id.in_(body.account_ids))
-        if not user.is_admin:
-            q = q.where(Account.owner_id == user.id)
+        q = select(Account).where(Account.id.in_(ids))
+        if not is_admin:
+            q = q.where(Account.owner_id == user_id)
         accs = (await s.execute(q)).scalars().all()
     if not accs:
-        raise HTTPException(400, "没有可操作的账号")
+        raise JoinError("没有可操作的账号（子账户只能操作自己添加的账号）")
 
-    delay = max(0.5, min(float(body.delay or 2.0), 10.0))
+    delay = max(0.5, min(float(delay or 2.0), 10.0))
     _prune_jobs()
     job_id = uuid.uuid4().hex
     job = {
         "id": job_id, "state": "running", "created_at": time.time(),
-        "owner_id": user.id, "is_admin": user.is_admin,
+        "owner_id": user_id, "is_admin": bool(is_admin), "delay": delay,
         "total": len(accs) * len(targets), "done": 0, "accounts": [],
         "targets": [raw for raw, _, _ in targets],
     }
     _JOBS[job_id] = job
+    asyncio.create_task(_run_join_job(accs, targets, delay, job))
+    return job
 
-    async def _worker():
-        sem = asyncio.Semaphore(3)  # 同时最多 3 个账号在建连/加群
-        lock = asyncio.Lock()
-        metas_by_acc: dict[int, dict] = {}
 
-        async def _one(acc, idx):
-            await asyncio.sleep(idx * 0.3)  # 轻微错峰，降低同时请求
-            async with sem:
-                entry = await _run_account(acc, targets, delay, job, lock)
-                metas_by_acc[acc.id] = {
-                    it["meta"]["chat_id"]: it["meta"]
-                    for it in entry["items"] if it.get("meta")
-                }
+def get_join_job(job_id: str, *, user_id: int, is_admin: bool) -> dict | None:
+    job = _JOBS.get(job_id)
+    if not job:
+        return None
+    if not is_admin and job.get("owner_id") != user_id:
+        return None
+    return job
 
-        results = await asyncio.gather(
-            *(_one(a, i) for i, a in enumerate(accs)), return_exceptions=True)
-        for r in results:
-            if isinstance(r, Exception):
-                log.warning(f"批量加群异常: {r}")
-        try:
-            for aid, metas in metas_by_acc.items():
-                await _upsert_groups(metas, aid)
-        except Exception as e:
-            log.warning(f"加群结果入库失败: {e}")
-        job["state"] = "done"
-        joined = sum(1 for a in job["accounts"] for it in a["items"] if it["status"] == "joined")
-        log.info(f"👥 批量加群完成：{len(accs)} 账号 × {len(targets)} 目标，新加入 {joined} 个")
 
-    asyncio.create_task(_worker())
-    return {"job_id": job_id, "total": job["total"]}
+@router.post("/batch")
+async def join_batch(body: JoinBatch, user: User = Depends(get_current_user)):
+    try:
+        job = await create_join_job(
+            user_id=user.id, is_admin=user.is_admin,
+            account_ids=body.account_ids, text=body.text, delay=body.delay)
+    except JoinError as e:
+        raise HTTPException(400, str(e)) from None
+    return {"job_id": job["id"], "total": job["total"]}
 
 
 @router.get("/jobs/{job_id}")
 async def join_job(job_id: str, user: User = Depends(get_current_user)):
-    job = _JOBS.get(job_id)
+    job = get_join_job(job_id, user_id=user.id, is_admin=user.is_admin)
     if not job:
-        raise HTTPException(404, "任务不存在或已过期")
-    # 归属校验：管理员可看所有任务，普通用户只能看自己创建的任务
-    if not user.is_admin and job.get("owner_id") != user.id:
         raise HTTPException(404, "任务不存在或已过期")
     return job
