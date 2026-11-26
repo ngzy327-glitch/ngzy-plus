@@ -141,3 +141,64 @@ async def broadcast_channel(token: str, channel_id: int, text: str,
     except Exception as e:
         log.debug(f"通信频道广播失败: {e}")
         return False
+
+
+async def emoji_issue_channel() -> tuple[str, int | None]:
+    """系统级告警渠道：管理员全局配置里的通知机器人 + 首要通知账号。
+
+    读取 Web 系统配置（DB），而不是 RunConfig —— 映射告警要固定发给管理员本人，
+    不能随某个账号的归属配置漂移。
+    """
+    try:
+        from backend.db import SessionLocal
+        from backend.settings_store import get_settings, parse_notify_primary_id
+        async with SessionLocal() as s:
+            d = await get_settings(s, None)   # owner=None = 管理员全局配置
+        token = (d.get("notify_bot_token") or "").strip()
+        uid = parse_notify_primary_id(d)
+        return token, uid
+    except Exception as e:
+        log.debug(f"读取告警通知渠道失败: {e}")
+        return "", None
+
+
+async def notify_emoji_issue(chat_id: int, msg_id: int, *, expr="", answer="",
+                             options=(), reason="", wallet="") -> bool:
+    """Emoji 映射缺失/错误 → 已放弃领取后，把红包消息链接推给管理员去补映射。
+
+    同一个红包会被多个账号同时领到，用 Redis setnx 全局去重（30 分钟），
+    避免 50+ 账号刷屏。发送失败只记日志，绝不影响领取主流程。
+    """
+    try:
+        from . import cache
+        if not await cache.setnx(f"notify:emoji:{chat_id}:{msg_id}", "1", ex=1800):
+            return False
+    except Exception as e:
+        log.debug(f"emoji 告警去重失败: {e}")
+
+    token, uid = await emoji_issue_channel()
+    if not token or not uid:
+        log.warning("未配置通知机器人 / 首要通知账号，跳过 emoji 映射告警")
+        return False
+    link = message_link(chat_id, msg_id)
+    opts = " / ".join(str(x) for x in options) if options else "（无）"
+    text = (
+        "⚠️ Emoji 映射异常 · 本次已放弃领取\n"
+        f"原因：{reason or '算式答案无法匹配按钮'}\n"
+        f"红包：{link or f'chat_id={chat_id} msg_id={msg_id}'}\n"
+        f"钱包：{wallet or '未知'}\n"
+        f"算式：{expr or '（无）'}\n"
+        f"算出答案：{answer or '（无）'}\n"
+        f"按钮选项：{opts}\n\n"
+        "请到控制台「Emoji 映射库」补齐 / 修正 doc_id → 字符，"
+        "然后发「@机器人 重领 <群>」重新领取该红包。"
+    )
+    buttons = [{"text": "🧧 直达该红包", "url": link}] if link else None
+    try:
+        ok = await broadcast_channel(token, uid, text, buttons)
+        if ok:
+            log.info(f"📨 已推送 emoji 映射异常告警：{link or (chat_id, msg_id)} 答案={answer}")
+        return ok
+    except Exception as e:
+        log.warning(f"emoji 映射告警推送失败: {e}")
+        return False

@@ -1,4 +1,4 @@
-"""批量发言 / 批量加群控制 bot：管理员在 Telegram 私聊或授权群里下达指令。
+"""批量发言 / 加群 / 退群 / 重领控制 bot：管理员在私聊或授权群里下达指令。
 
 权限双白名单：speak_bot_admin_ids（用户）+ speak_bot_group_ids（群 ID）。
 - 私聊：仅管理员本人，走逐步向导（勾选账号 → 参数 → 确认）。
@@ -16,12 +16,15 @@
   @机器人 发言 <群ID/群链接> <内容>   批量发言（内容可换行）
   @机器人 加入 <群链接…>              批量加群（可多行多个链接）
   加入指令加「静音：开」或确认卡片切换   加群成功后把群设为永久免打扰
-  /speak、/join                       旧写法兼容，等价
+  @机器人 退出 <群…>                  批量退群（可多行，支持群 ID / 链接）
+  @机器人 重领 <群>                   重领该群最近的失败红包（补完 emoji 映射后用）
+    可加「数量：3」重领最近 3 个（1~5）；对全部在线账号重新分发
+  /speak、/join、/leave、/reclaim     旧写法兼容，等价
   /id                                查看本群 ID（未授权群也对管理员开放）
   /start、/cancel                    用法说明 / 取消待确认任务
 
-发送引擎复用 routers/speak.create_speak_job 与 routers/join.create_join_job
-（与网页控制台同一套权限、任务与结果）。Bot API getUpdates 长轮询。
+发送引擎复用 routers/speak、routers/join、routers/leave 的任务函数，
+重领复用 runner.reclaim_latest。Bot API getUpdates 长轮询。
 配置（系统设置）：speak_bot_enabled / speak_bot_token /
                   speak_bot_admin_ids / speak_bot_group_ids
 """
@@ -39,6 +42,8 @@ from core.config import config
 from .db import SessionLocal
 from .models import Account, User
 from .routers.join import JoinError, _parse_targets, create_join_job, get_join_job
+from .routers.leave import (create_leave_job, get_leave_job, parse_leave_targets,
+                            resolve_chat_id)
 from .routers.speak import SpeakError, create_speak_job, get_speak_job, parse_group_target
 from .runner import runner
 from .settings_store import get_settings
@@ -98,10 +103,11 @@ def _link_lines(raw):
 
 # ── 群内单行指令解析 ──────────────────────────────────────────────
 _KV_RE = re.compile(
-    r"^\s*(群|目标群|目标|间隔|内容|静音|group|delay|text|mute)\s*[:：]\s*(.*)$", re.I)
+    r"^\s*(群|目标群|目标|间隔|内容|静音|数量|范围|group|delay|text|mute|count|limit)\s*[:：]\s*(.*)$", re.I)
 _KV_ALIAS = {"群": "group", "目标群": "group", "目标": "group", "group": "group",
              "间隔": "delay", "delay": "delay", "内容": "text", "text": "text",
-             "静音": "mute", "mute": "mute"}
+             "静音": "mute", "mute": "mute",
+             "数量": "count", "count": "count", "范围": "limit", "limit": "limit"}
 _MUTE_ON = {"1", "on", "true", "yes", "y", "开", "开启", "是", "要", "静音", "免打扰"}
 _MUTE_OFF = {"0", "off", "false", "no", "n", "关", "关闭", "否", "不", "不静音"}
 
@@ -131,7 +137,10 @@ def parse_delay_value(raw, mode="speak"):
 
 
 _VERB_ALIAS = {"发言": "speak", "发送": "speak", "说话": "speak",
-               "加入": "join", "加群": "join", "进群": "join", "入群": "join"}
+               "加入": "join", "加群": "join", "进群": "join", "入群": "join",
+               "退出": "leave", "退群": "leave", "离开": "leave",
+               "重领": "reclaim", "重新领取": "reclaim", "补领": "reclaim",
+               "重抢": "reclaim"}
 _MENTION_RE = re.compile(r"^@([A-Za-z0-9_]{3,40})\b\s*(.*)$")
 
 
@@ -173,9 +182,13 @@ def group_help(username=""):
         f"· {who} 加入 <群链接>              批量加群，可多行多个链接\n"
         f"  例：{who} 加入 t.me/+邀请码 @group_b\n"
         "  加一行「静音：开」可让加入的群自动免打扰，也可在确认卡片上切换\n"
+        f"· {who} 退出 <群>                  批量退群，可多行（群 ID / @用户名 / 链接）\n"
+        f"  例：{who} 退出 -1001234567890 @group_b\n"
+        f"· {who} 重领 <群>                  重领该群最近的红包（补完 emoji 映射后用）\n"
+        "  加「数量：3」可重领最近 3 个（1~5）；对全部在线账号重新分发\n"
         "· /id 查看本群 ID（配白名单用）· /cancel 取消 · /start 看本说明\n"
-        "· 兼容旧写法 /speak、/join\n\n"
-        "默认使用「我的在线账号」。发出后弹出确认卡片，可改选账号、改间隔、切换静音，再点确认执行。\n"
+        "· 兼容旧写法 /speak、/join、/leave、/reclaim\n\n"
+        "默认使用「我的在线账号」。发出后弹出确认卡片，可改选账号、改间隔、切换静音/数量，再点确认执行。\n"
         "只有 @ 本机器人或明确的 / 指令才会有回复；普通聊天一律静默，不打扰群。"
     )
 
@@ -250,6 +263,58 @@ def parse_join_directive(payload):
             "count": len(targets), "error": ""}
 
 
+def parse_leave_directive(payload):
+    """群里「@机器人 退出 …」→ {links, delay, count, error}。"""
+    rest, kv = _split_kv(payload, {"delay"})
+    delay = 2.0
+    if kv.get("delay"):
+        v = parse_delay_value(kv["delay"], "join")
+        if v is None:
+            return {"error": "间隔要是 0.5~10 之间的数字。"}
+        delay = v
+    links = rest.strip()
+    targets = parse_leave_targets(links)
+    if not targets:
+        return {"error": "没有可识别的群。\n"
+                         "例：@机器人 退出 @group_a\n"
+                         "或：@机器人 退出 -1001234567890（可多行多个）"}
+    return {"links": links, "delay": delay, "count": len(targets), "error": ""}
+
+
+def parse_reclaim_directive(payload):
+    """群里「@机器人 重领 …」→ {group, count, limit, error}。"""
+    rest, kv = _split_kv(payload, {"count", "limit"})
+    count = 1
+    if kv.get("count"):
+        try:
+            count = int(kv["count"])
+        except (ValueError, TypeError):
+            return {"error": "数量要是 1~5 的整数。"}
+        if not 1 <= count <= 5:
+            return {"error": "数量只能是 1~5。"}
+    limit = 40
+    if kv.get("limit"):
+        try:
+            limit = int(kv["limit"])
+        except (ValueError, TypeError):
+            return {"error": "范围要是 10~200 的整数。"}
+        if not 10 <= limit <= 200:
+            return {"error": "范围只能是 10~200 条消息。"}
+    lines = [l.strip() for l in rest.splitlines() if l.strip()]
+    group = lines[0] if lines else ""
+    if not group:
+        return {"error": "重领指令必须写明群。\n"
+                         "例：@机器人 重领 @group_a\n"
+                         "或：@机器人 重领 -1001234567890（可加 数量：3）"}
+    # 红包消息链接 t.me/c/<id>/<msg> → 直接还原成 -100 群 ID
+    m = re.search(r"t\.me/c/(\d+)", group)
+    if m:
+        group = "-100" + m.group(1)
+    elif group.startswith("@"):
+        group = group[1:]
+    return {"group": group, "count": count, "limit": limit, "error": ""}
+
+
 class _Form:
     """单个会话的向导状态。mode: speak（发言）/ join（加群）。
 
@@ -257,23 +322,26 @@ class _Form:
     is_group=True 表示群内快捷指令生成：参数已齐，交互只靠按钮。
     """
     __slots__ = ("expiry", "stage", "mode", "selected", "page",
-                 "group", "text", "delay", "links", "chat_id", "is_group", "mute")
+                 "group", "text", "delay", "links", "chat_id", "is_group",
+                 "mute", "count", "limit")
 
     def __init__(self, mode, selected, *, links="", chat_id=0, is_group=False,
-                 mute=False):
+                 mute=False, count=1, limit=40):
         self.expiry = time.monotonic() + _FORM_TTL
-        self.mode = mode
-        self.stage = "accounts"      # speak: accounts→group→text→delay→confirm
-                                     # join : accounts→links→delay→confirm
+        self.mode = mode             # speak / join / leave / reclaim
+        self.stage = "accounts"      # 私聊向导: accounts→…→confirm
+                                     # 群内快捷指令直接落到 confirm
         self.selected = set(selected)
         self.page = 0
-        self.group = ""              # speak: 目标群
+        self.group = ""              # speak: 目标群；reclaim: 要重领的群
         self.text = ""               # speak: 发言内容
-        self.links = links           # join : 群链接文本（可多行）
+        self.links = links           # join/leave: 群链接文本（可多行）
         self.delay = 3.0 if mode == "speak" else 2.0
         self.chat_id = chat_id
         self.is_group = is_group
         self.mute = bool(mute)           # join: 加入成功后设为免打扰
+        self.count = int(count)          # reclaim: 重领最近几个红包
+        self.limit = int(limit)          # reclaim: 扫描最近多少条消息
 
     def touch(self):
         self.expiry = time.monotonic() + _FORM_TTL
@@ -338,12 +406,12 @@ class SpeakBot:
         return f
 
     async def _new_quick_form(self, chat_id, mode, *, group="", text="", links="",
-                              delay=None, mute=False):
+                              delay=None, mute=False, count=1, limit=40):
         """群内快捷指令：参数已齐，直接落到确认卡片。"""
         rows = await list_accounts()
         preselect = {a["id"] for a in rows if a["mine"] and a["connected"]}
         f = _Form(mode, preselect, links=links, chat_id=chat_id, is_group=True,
-                  mute=mute)
+                  mute=mute, count=count, limit=limit)
         f.group = group
         f.text = text
         f.delay = delay if delay is not None else (3.0 if mode == "speak" else 2.0)
@@ -355,7 +423,7 @@ class SpeakBot:
     async def _quick(self, chat_id, mode, payload):
         """快捷指令统一入口：解析参数 → 报错或落确认卡片。
 
-        /speak、/join 以及「@机器人 发言/加入」都走这里。
+        /speak、/join、/leave、/reclaim 以及「@机器人 发言/加入/退出/重领」都走这里。
         """
         if mode == "speak":
             r = parse_speak_directive(payload)
@@ -364,7 +432,8 @@ class SpeakBot:
                 return
             await self._new_quick_form(chat_id, "speak", group=r["group"],
                                        text=r["text"], delay=r["delay"])
-        else:
+            return
+        if mode == "join":
             r = parse_join_directive(payload)
             if r.get("error"):
                 await self.say(chat_id, "❌ " + r["error"])
@@ -372,6 +441,23 @@ class SpeakBot:
             await self._new_quick_form(chat_id, "join",
                                        links=r["links"], delay=r["delay"],
                                        mute=r.get("mute", False))
+            return
+        if mode == "leave":
+            r = parse_leave_directive(payload)
+            if r.get("error"):
+                await self.say(chat_id, "❌ " + r["error"])
+                return
+            await self._new_quick_form(chat_id, "leave",
+                                       links=r["links"], delay=r["delay"])
+            return
+        if mode == "reclaim":
+            r = parse_reclaim_directive(payload)
+            if r.get("error"):
+                await self.say(chat_id, "❌ " + r["error"])
+                return
+            await self._new_quick_form(chat_id, "reclaim", group=r["group"],
+                                       count=r["count"], limit=r["limit"])
+            return
 
     # ── 向导各阶段渲染 ──
     @staticmethod
@@ -380,6 +466,10 @@ class SpeakBot:
             return (f"👥 批量加群 · 第 1/3 步：勾选账号（已选 {len(f.selected)} 个）\n"
                     "🟢=在线 ⚪=离线（离线账号将临时建连）｜名字后带「·子」=子账户账号\n"
                     "点账号名切换勾选，完成后点底部「下一步」。/cancel 取消")
+        if f.mode == "leave":
+            return (f"🚪 批量退群 · 勾选要退群的账号（已选 {len(f.selected)} 个）\n"
+                    "🟢=在线 ⚪=离线（离线账号将临时建连）\n"
+                    "点账号名切换勾选，完成后点「下一步」回到确认卡片。/cancel 取消")
         return (f"📣 批量发言 · 第 1/3 步：勾选账号（已选 {len(f.selected)} 个）\n"
                 "🟢=在线 ⚪=离线（离线账号将临时建连）｜「我的」=管理员账号\n"
                 "点账号名切换勾选，完成后点底部「下一步」。/cancel 取消")
@@ -505,33 +595,61 @@ class SpeakBot:
     async def group_confirm(self, uid, f, message_id=None):
         """群内快捷指令的确认卡片：参数已齐，靠按钮改选账号 / 改间隔 / 执行。"""
         f.stage = "confirm"
-        buttons = [
-            [{"text": "🚀 确认执行", "callback_data": "sp:go"},
-             {"text": "❌ 取消", "callback_data": "sp:x"}],
-            [{"text": "👥 改选账号", "callback_data": "sp:ga"},
-             {"text": f"⏱ 间隔 {f.delay}s", "callback_data": "sp:gd"}],
-        ]
-        if f.mode == "join":
-            buttons.append([{"text": f"🔇 加入后静音：{'开' if f.mute else '关'}",
-                             "callback_data": "sp:gm"}])
-            lines = _link_lines(f.links)
-            preview = "\n".join(lines[:8])
-            if len(lines) > 8:
-                preview += f"\n…共 {len(lines)} 个目标"
-            text = (f"👥 群指令 · 批量加群（待确认）\n"
-                    f"账号：{len(f.selected)} 个（默认我的在线号）\n"
-                    f"目标（{len(lines)} 个）：\n{preview}\n"
-                    f"入群间隔：{f.delay} 秒\n"
-                    f"加入后静音：{'开' if f.mute else '关'}\n\n"
-                    "点「确认执行」提交，或先改选账号 / 改间隔 / 切换静音。")
-        else:
-            preview = f.text if len(f.text) <= 300 else f.text[:300] + "…"
-            text = (f"📣 群指令 · 批量发言（待确认）\n"
-                    f"账号：{len(f.selected)} 个（默认我的在线号）\n"
+        go = {"text": "🚀 确认执行", "callback_data": "sp:go"}
+        cancel = {"text": "❌ 取消", "callback_data": "sp:x"}
+
+        if f.mode == "reclaim":
+            # 重领由 runner 对全部在线账号重新分发，不能按 selected 过滤，
+            # 所以不显示「改选账号」，改成数量切换。
+            buttons = [
+                [go, cancel],
+                [{"text": f"🔢 重领数量 {f.count}（点击切换 1→5）",
+                  "callback_data": "sp:rc"}],
+            ]
+            text = (f"🔁 群指令 · 重领红包（待确认）\n"
                     f"目标群：{disp_group(f.group)}\n"
-                    f"发送间隔：{f.delay} 秒\n"
-                    f"内容预览：\n{preview}\n\n"
-                    "点「确认执行」提交，或先改选账号 / 改间隔。")
+                    f"重领数量：最近 {f.count} 个红包\n"
+                    f"扫描范围：最近 {f.limit} 条消息\n\n"
+                    "会清掉去重记录，对全部在线账号重新识别并领取；"
+                    "算式 / 答案 / 逐账号结果稍后回报。")
+        else:
+            buttons = [
+                [go, cancel],
+                [{"text": "👥 改选账号", "callback_data": "sp:ga"},
+                 {"text": f"⏱ 间隔 {f.delay}s", "callback_data": "sp:gd"}],
+            ]
+            if f.mode == "join":
+                buttons.append([{"text": f"🔇 加入后静音：{'开' if f.mute else '关'}",
+                                 "callback_data": "sp:gm"}])
+                lines = _link_lines(f.links)
+                preview = "\n".join(lines[:8])
+                if len(lines) > 8:
+                    preview += f"\n…共 {len(lines)} 个目标"
+                text = (f"👥 群指令 · 批量加群（待确认）\n"
+                        f"账号：{len(f.selected)} 个（默认我的在线号）\n"
+                        f"目标（{len(lines)} 个）：\n{preview}\n"
+                        f"入群间隔：{f.delay} 秒\n"
+                        f"加入后静音：{'开' if f.mute else '关'}\n\n"
+                        "点「确认执行」提交，或先改选账号 / 改间隔 / 切换静音。")
+            elif f.mode == "leave":
+                lines = _link_lines(f.links)
+                preview = "\n".join(lines[:8])
+                if len(lines) > 8:
+                    preview += f"\n…共 {len(lines)} 个目标"
+                text = (f"🚪 群指令 · 批量退群（待确认）\n"
+                        f"账号：{len(f.selected)} 个（默认我的在线号）\n"
+                        f"目标（{len(lines)} 个）：\n{preview}\n"
+                        f"退群间隔：{f.delay} 秒\n\n"
+                        "点「确认执行」提交，或先改选账号 / 改间隔。"
+                        "退群成功后会把该账号从监控列表的来源里移除。")
+            else:
+                preview = f.text if len(f.text) <= 300 else f.text[:300] + "…"
+                text = (f"📣 群指令 · 批量发言（待确认）\n"
+                        f"账号：{len(f.selected)} 个（默认我的在线号）\n"
+                        f"目标群：{disp_group(f.group)}\n"
+                        f"发送间隔：{f.delay} 秒\n"
+                        f"内容预览：\n{preview}\n\n"
+                        "点「确认执行」提交，或先改选账号 / 改间隔。")
         if message_id:
             await self.edit(uid, message_id, text, buttons)
         else:
@@ -541,6 +659,10 @@ class SpeakBot:
     async def execute(self, uid, f):
         if f.mode == "join":
             await self.execute_join(uid, f)
+        elif f.mode == "leave":
+            await self.execute_leave(uid, f)
+        elif f.mode == "reclaim":
+            await self.execute_reclaim(uid, f)
         else:
             await self.execute_speak(uid, f)
 
@@ -580,6 +702,99 @@ class SpeakBot:
         await self.say(uid, f"✅ 加群任务已提交：{len(f.selected)} 个账号 × {len(job['targets'])} 个目标\n"
                            f"共 {job['total']} 项{extra}，结果稍后回报。")
         asyncio.create_task(self._report_join(uid, job["id"]))
+
+    async def execute_leave(self, uid, f):
+        self.forms.pop(uid, None)
+        try:
+            job = await create_leave_job(
+                user_id=0, is_admin=True,
+                account_ids=sorted(f.selected), text=f.links, delay=f.delay)
+        except JoinError as e:
+            await self.say(uid, f"❌ 提交失败：{e}")
+            return
+        except Exception:
+            log.warning("批量退群任务创建失败")
+            await self.say(uid, "❌ 提交失败，请稍后重试。")
+            return
+        await self.say(uid, f"✅ 退群任务已提交：{len(f.selected)} 个账号 × {len(job['targets'])} 个目标\n"
+                           f"共 {job['total']} 项，结果稍后回报。")
+        asyncio.create_task(self._report_leave(uid, job["id"]))
+
+    async def _report_leave(self, uid, job_id):
+        try:
+            while True:
+                await asyncio.sleep(2)
+                job = get_leave_job(job_id, user_id=0, is_admin=True)
+                if not job or job["state"] == "done":
+                    break
+            if not job:
+                await self.say(uid, "⚠️ 任务状态已过期，请在控制台查看结果。")
+                return
+            items = [(a, it) for a in job["accounts"] for it in a.get("items", [])]
+            def count(s):
+                return sum(1 for _, it in items if it["status"] == s)
+            head = (f"🚪 批量退群完成 · {len(job['targets'])} 个目标\n"
+                    f"✅ 已退出 {count('left')}　↪ 不在群 {count('not_member')}　"
+                    f"⚠️ 链接无效 {count('invalid')}　❌ 失败 {count('failed')}")
+            mark = {"left": "✅", "not_member": "↪", "invalid": "⚠️"}
+            lines = []
+            for a, it in items:
+                m = mark.get(it["status"], "❌")
+                title = it.get("title") or it.get("raw") or ""
+                line = f"{m} {a['account_name']} · {title}"
+                if it.get("error"):
+                    line += f" — {it['error']}"
+                lines.append(line)
+            for a in job["accounts"]:
+                if a.get("status") == "error":
+                    lines.append(f"❌ {a['account_name']} — {a.get('error', '')}")
+            if not lines:
+                lines.append("（无结果）")
+            await self._send_report(uid, head, lines)
+        except Exception:
+            log.warning("批量退群结果回报失败")
+
+    async def execute_reclaim(self, uid, f):
+        self.forms.pop(uid, None)
+        group, count, limit = f.group, f.count, f.limit
+        await self.say(uid, f"🔁 正在重领 {disp_group(group)} 最近 {count} 个红包…\n"
+                           "会清掉去重记录并对全部在线账号重新分发，结果稍后回报。")
+        # 扫描历史 + 并发领取可能超过 handle 的 40s 超时，独立任务执行
+        asyncio.create_task(self._run_reclaim(uid, group, count, limit))
+
+    async def _run_reclaim(self, uid, group, count, limit):
+        try:
+            chat_id = await asyncio.wait_for(resolve_chat_id(group), 25)
+            packets = await asyncio.wait_for(
+                runner.reclaim_latest(chat_id, limit=limit, max_packets=count), 180)
+        except asyncio.TimeoutError:
+            await self.say(uid, "❌ 重领超时，请用「数量：1」再试一次。")
+            return
+        except Exception as e:
+            await self.say(uid, f"❌ 重领失败：{e}")
+            return
+        if not packets:
+            await self.say(uid, f"⚠️ 在 {disp_group(group)} 最近 {limit} 条消息里"
+                                "没有找到可重领的红包（可能已过期或被删除）。")
+            return
+        lines = []
+        for p in packets:
+            lines.append(f"— #{p.get('msg_id')} · {p.get('wallet') or p.get('kind')} —")
+            if p.get("expr"):
+                lines.append(f"  算式：{p['expr']} → {p.get('answer') or '?'}")
+            if p.get("options"):
+                lines.append(f"  选项：{' / '.join(str(x) for x in p['options'])}")
+            if p.get("conditions"):
+                lines.append(f"  条件：{'、'.join(str(x) for x in p['conditions'])}")
+            if p.get("note"):
+                lines.append(f"  ⚠️ {p['note']}")
+            for a in p.get("accounts", []):
+                mark = "✅" if a.get("ok") else "❌"
+                extra = a.get("amount") or a.get("error_reason") or ""
+                lines.append(f"  {mark} {a.get('account')} {extra}")
+        head = (f"🔁 重领完成 · {packets[0].get('chat') or disp_group(group)}"
+                f" · {len(packets)} 个红包")
+        await self._send_report(uid, head, lines)
 
     async def _send_report(self, uid, head, lines):
         body = _chunk_lines(lines)
@@ -746,6 +961,11 @@ class SpeakBot:
                     else:
                         await self._new_form(chat_id, "join", links=payload)
                     return
+                if command in ("/leave", "/reclaim"):
+                    # 退群 / 重领是一次性指令（群内与私聊都用确认卡片）
+                    await self._quick(chat_id, "leave" if command == "/leave"
+                                      else "reclaim", payload)
+                    return
                 f = self._form(chat_id)
                 # 群内收不到普通文本（隐私模式），只认 @ 提及 / / 指令和卡片按钮
                 if f and text and not text.startswith("/") and not is_group:
@@ -783,7 +1003,10 @@ class SpeakBot:
                     return
                 else:
                     await self.say(chat_id, "发送 /speak 批量发言、/join 批量加群、"
-                                            "/start 查看菜单，/cancel 取消。")
+                                            "/leave 批量退群、/reclaim 重领红包，"
+                                            "/start 查看菜单，/cancel 取消。\n"
+                                            "也可直接发「@机器人 退出 <群>」或"
+                                            "「@机器人 重领 <群>」。")
         except Exception:
             log.exception("批量发言指令处理失败")
             # 群里即使内部异常也不弹消息；私聊才提示，便于排查
@@ -817,11 +1040,16 @@ class SpeakBot:
             return
         if data == "sp:gd" and f.is_group and f.stage == "confirm":
             f.stage = "delay"
-            lo, opts = ((0.5, ["0.5", "1", "2", "5", "10"]) if f.mode == "join"
+            lo, opts = ((0.5, ["0.5", "1", "2", "5", "10"])
+                        if f.mode in ("join", "leave")
                         else (0.1, ["0.5", "1", "3", "5", "10"]))
             kb = [[{"text": f"{x}秒", "callback_data": f"sp:d:{x}"} for x in opts]]
             await self.edit(uid, message_id,
                             f"⏱ 设置间隔（{lo}~10 秒）\n点按钮选择后回到确认卡片。/cancel 取消", kb)
+            return
+        if data == "sp:rc" and f.mode == "reclaim" and f.stage == "confirm":
+            f.count = f.count % 5 + 1
+            await self.group_confirm(uid, f, message_id)
             return
         if data == "sp:gm" and f.mode == "join" and f.stage == "confirm":
             # 切换「加入后静音」，原地刷新卡片，不新增消息

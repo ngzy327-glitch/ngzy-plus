@@ -329,7 +329,7 @@ onMounted(load)
     <el-card v-if="isAdmin" shadow="never">
       <template #header>
         <div class="card-title">发言 / 加群 控制机器人</div>
-        <div class="card-desc">在 Telegram 私聊或授权群里远程操作账号：群里 @机器人 发言 / 加入，私聊走逐步向导。发出后弹确认卡片，可改选账号、改间隔。仅允许指定用户在指定群内使用。</div>
+        <div class="card-desc">在 Telegram 私聊或授权群里远程操作账号：群里 @机器人 发言 / 加入 / 退出 / 重领，私聊走逐步向导。发出后弹确认卡片，可改选账号、改间隔。仅允许指定用户在指定群内使用。</div>
       </template>
       <el-form label-position="top" class="settings-form">
         <el-form-item label="控制机器人 Token">
@@ -347,8 +347,9 @@ onMounted(load)
         <el-form-item label="启用控制机器人">
           <el-switch v-model="speakForm.enabled" active-value="1" inactive-value="0" />
         </el-form-item>
-        <div class="hint"><b>私聊</b>：发 /start 看菜单。/speak 批量发言（勾选账号 → 群链接/数字 ID → 内容 → 间隔 → 确认）；/join 批量加群（勾选账号 → 群链接，每行一个，支持 @用户名、t.me 公开链接、t.me/+邀请码 → 间隔 → 确认），也可直接 /join 群链接 预填；确认卡片上可切换「加入后静音」，开启后成功加入的群自动设为免打扰。/cancel 随时取消。</div>
+        <div class="hint"><b>私聊</b>：发 /start 看菜单。/speak 批量发言（勾选账号 → 群链接/数字 ID → 内容 → 间隔 → 确认）；/join 批量加群（勾选账号 → 群链接，每行一个，支持 @用户名、t.me 公开链接、t.me/+邀请码 → 间隔 → 确认），也可直接 /join 群链接 预填；确认卡片上可切换「加入后静音」，开启后成功加入的群自动设为免打扰。/cancel 随时取消。/leave 批量退群、/reclaim 重领红包也可在私聊直接一次给全参数使用。</div>
         <div class="hint"><b>群里</b>：@机器人 发言 &lt;群ID/群链接&gt; &lt;内容&gt;（例：@机器人 发言 @group_a 大家好，内容可换行）、@机器人 加入 &lt;群链接&gt;（可多行多个）、/id 查本群 ID、/start 看说明、/cancel 取消。发出后机器人回一张确认卡片，可改选账号、改间隔，再点「确认执行」。旧写法 /speak、/join 仍然可用；群内只有 @ 本机器人或明确的 / 指令才会有回复，普通聊天一律静默、不会打扰群。加群指令可加一行「静音：开」，或在确认卡片上切换「加入后静音」，成功加入的群会在对应账号里设为永久免打扰（不影响机器人收消息、抢红包）。加入成功的群自动进入监控列表。</div>
+        <div class="hint"><b>退群 / 重领</b>：@机器人 退出 &lt;群&gt;（可多行多个，支持 -100 群 ID、@用户名、t.me 链接）批量退群，确认卡片可改选账号 / 改间隔，成功后把该账号从监控列表来源中移除。@机器人 重领 &lt;群&gt; 重领该群最近 1 个红包（补完 Emoji 映射后用），可加一行「数量：3」重领最近 3 个（1~5）；会清掉去重记录并对全部在线账号重新识别领取，回报算式 / 答案 / 逐账号结果。旧写法 /leave、/reclaim 同样可用。</div>
         <div class="hint">状态：{{ speakStatusText }} <span v-if="speakStatus.username">@{{ speakStatus.username }}</span> <span v-if="speakStatus.group_count">· 已授权 {{ speakStatus.group_count }} 个群</span></div>
         <div class="form-footer">
           <el-button type="primary" :loading="savingSpeak" @click="saveSpeakBot">保存机器人配置</el-button>

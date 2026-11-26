@@ -18,8 +18,19 @@ from core.charset import (
     normalize_operand,
     solve_expr_with_buttons,
 )
+from core.notifier import notify_emoji_issue
 from .base import (BLOCKED_KW, EMPTY_KW, PENDING_KW, SUCCESS_KW, WRONG_KW,
                    ClaimResult, extract_amount, is_already_claimed, is_fail_marked)
+
+
+async def _alert_emoji_issue(chat_id, msg_id, expr, answer, buttons, reason):
+    """映射异常告警：只记日志，任何失败都不影响领取主流程。"""
+    try:
+        await notify_emoji_issue(
+            chat_id, msg_id, expr=expr, answer=answer,
+            options=[l for l, _ in buttons], reason=reason)
+    except Exception as e:
+        log.debug(f"emoji 映射告警失败: {e}")
 
 log = logging.getLogger("core.captcha")
 
@@ -136,9 +147,15 @@ class CaptchaClaimer:
                             break
 
         if target_data is None:
+            # 算出了答案，但按钮里没有它 —— 通常是 emoji 映射库缺字符/映射错误，
+            # 导致解码出的算式操作数不对。绝不盲点、不交给 AI 乱猜，直接弃领并
+            # 把红包链接推给管理员补映射，补完用「重领」指令再领。
             log.warning(f"答案 {answer} 不在选项中: {[l for l, _ in buttons]}")
-            tm["feedback"] = f"答案 {answer} 不在选项中"
-            return ClaimResult(False, retryable=False)
+            tm["feedback"] = f"答案 {answer} 不在选项中（疑似 emoji 映射缺失/错误）"
+            await _alert_emoji_issue(
+                chat_id, msg_id, expr, answer, buttons,
+                f"算出的答案「{answer}」不在按钮选项中（emoji 映射缺失或错误）")
+            return ClaimResult(False, retryable=False, error_reason="emoji_map_missing")
 
         # 防御：设置类回调（币种切换/改参数）不是红包，绝不点击。
         # 这类按钮的短字母标签易被当成验证码答案，点下去只会「✅ 更改成功」。
@@ -165,15 +182,20 @@ class CaptchaClaimer:
         amount = extract_amount(text)
 
         if any(k in text for k in WRONG_KW):
-            # 验证码答错 = emoji 识别错误，清掉错误答案缓存 + 标记重新识别
-            log.warning(f"❌ 验证码错误，答案 {answer} 有误，将重新识别")
+            # 回执明确答错 = emoji 映射多半有误。按用户要求不再重识别/重试：
+            # 弃领 + 推红包链接，等人工补完映射后用「重领」指令再领。
+            log.warning(f"❌ 验证码错误，答案 {answer} 有误，放弃领取并通知补映射")
             try:
                 from core import cache
                 await cache.delete(ans_key)
             except Exception:
                 pass
-            tm["wrong_captcha"] = True
-            return ClaimResult(False, amount, retryable=True)
+            await _alert_emoji_issue(
+                chat_id, msg_id, expr, answer, buttons,
+                f"点按钮后回执提示验证错误（答案 {answer}，emoji 映射可能错误）")
+            # 不设置 tm["wrong_captcha"]，避免检测账号重新识别后空转重试
+            return ClaimResult(False, amount, retryable=False,
+                               error_reason="emoji_map_missing")
         # 设置/更改类回执（改币种、改参数）不是红包到账：不能因含「成功」判成功
         if any(k in text for k in _NOT_REDPACKET_KW):
             log.info(f"⛔ 非红包回执: {text.strip()}")
