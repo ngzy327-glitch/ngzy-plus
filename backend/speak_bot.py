@@ -18,7 +18,7 @@
   加入指令加「静音：开」或确认卡片切换   加群成功后把群设为永久免打扰
   @机器人 退出 <群…>                  批量退群（可多行，支持群 ID / 链接）
   @机器人 重领 <群>                   重领该群最近的失败红包（补完 emoji 映射后用）
-    可加「数量：3」重领最近 3 个（1~5）；对全部在线账号重新分发
+    可加「数量：3」重领最近 3 个（1~5）；默认只对当前登录的在线账号重新分发，不操作子账户账号
   /speak、/join、/leave、/reclaim     旧写法兼容，等价
   /id                                查看本群 ID（未授权群也对管理员开放）
   /start、/cancel                    用法说明 / 取消待确认任务
@@ -185,7 +185,7 @@ def group_help(username=""):
         f"· {who} 退出 <群>                  批量退群，可多行（群 ID / @用户名 / 链接）\n"
         f"  例：{who} 退出 -1001234567890 @group_b\n"
         f"· {who} 重领 <群>                  重领该群最近的红包（补完 emoji 映射后用）\n"
-        "  加「数量：3」可重领最近 3 个（1~5）；对全部在线账号重新分发\n"
+        "  加「数量：3」可重领最近 3 个（1~5）；默认只对当前登录的在线账号重领，不含子账户账号\n"
         "· /id 查看本群 ID（配白名单用）· /cancel 取消 · /start 看本说明\n"
         "· 兼容旧写法 /speak、/join、/leave、/reclaim\n\n"
         "默认使用「我的在线账号」。发出后弹出确认卡片，可改选账号、改间隔、切换静音/数量，再点确认执行。\n"
@@ -361,6 +361,14 @@ async def list_accounts():
     } for a in rows]
 
 
+async def selectable_accounts(f):
+    """勾选账号列表。重领只允许「自己登录的账号」，子账户账号不列出也不可选。"""
+    rows = await list_accounts()
+    if f.mode == "reclaim":
+        return [a for a in rows if a["mine"]]
+    return rows
+
+
 class SpeakBot:
     def __init__(self, send, allowed, authorize=None, groups=None,
                  username="", bot_id=0):
@@ -462,6 +470,11 @@ class SpeakBot:
     # ── 向导各阶段渲染 ──
     @staticmethod
     def _accounts_text(f):
+        if f.mode == "reclaim":
+            return (f"🔁 重领红包 · 勾选账号（已选 {len(f.selected)} 个）\n"
+                    "🟢=在线 ⚪=离线（只有在线且已启动监听的账号会参与重领）\n"
+                    "只列出默认登录的账号，子账户账号不会被控制。\n"
+                    "点账号名切换勾选，完成后点「下一步」。/cancel 取消")
         if f.mode == "join":
             return (f"👥 批量加群 · 第 1/3 步：勾选账号（已选 {len(f.selected)} 个）\n"
                     "🟢=在线 ⚪=离线（离线账号将临时建连）｜名字后带「·子」=子账户账号\n"
@@ -475,7 +488,7 @@ class SpeakBot:
                 "点账号名切换勾选，完成后点底部「下一步」。/cancel 取消")
 
     async def show_accounts(self, uid, f, message_id=None):
-        rows = await list_accounts()
+        rows = await selectable_accounts(f)
         total_pages = max(1, (len(rows) + _PAGE - 1) // _PAGE)
         f.page = max(0, min(f.page, total_pages - 1))
         start = f.page * _PAGE
@@ -599,19 +612,20 @@ class SpeakBot:
         cancel = {"text": "❌ 取消", "callback_data": "sp:x"}
 
         if f.mode == "reclaim":
-            # 重领由 runner 对全部在线账号重新分发，不能按 selected 过滤，
-            # 所以不显示「改选账号」，改成数量切换。
+            # 重领只对所选账号（默认自己登录的在线号）分发，可改选、可切数量
             buttons = [
                 [go, cancel],
-                [{"text": f"🔢 重领数量 {f.count}（点击切换 1→5）",
+                [{"text": "👥 改选账号", "callback_data": "sp:ga"},
+                 {"text": f"🔢 重领数量 {f.count}（点击切换 1→5）",
                   "callback_data": "sp:rc"}],
             ]
             text = (f"🔁 群指令 · 重领红包（待确认）\n"
                     f"目标群：{disp_group(f.group)}\n"
+                    f"账号：{len(f.selected)} 个（默认我的在线号，仅自己登录的账号）\n"
                     f"重领数量：最近 {f.count} 个红包\n"
                     f"扫描范围：最近 {f.limit} 条消息\n\n"
-                    "会清掉去重记录，对全部在线账号重新识别并领取；"
-                    "算式 / 答案 / 逐账号结果稍后回报。")
+                    "会清掉去重记录，只对所选的自己账号重新识别并领取，"
+                    "不会操作子账户账号；算式 / 答案 / 逐账号结果稍后回报。")
         else:
             buttons = [
                 [go, cancel],
@@ -757,16 +771,31 @@ class SpeakBot:
     async def execute_reclaim(self, uid, f):
         self.forms.pop(uid, None)
         group, count, limit = f.group, f.count, f.limit
+        # 二次校验：重领只允许「默认登录的账号」，即使误勾子账户账号也会被过滤掉
+        rows = await list_accounts()
+        mine = {a["id"] for a in rows if a["mine"]}
+        ids = sorted(i for i in f.selected if i in mine)
+        if not ids:
+            await self.say(uid, "❌ 没有可重领的账号：重领只对默认登录的账号生效，"
+                                "请先点「改选账号」勾选自己在线的账号。")
+            return
+        online = {a["id"] for a in rows if a["connected"]}
+        active = [i for i in ids if i in online]
+        if not active:
+            await self.say(uid, "❌ 所选账号均未在线，请先在控制台启动账号监听再重领。")
+            return
         await self.say(uid, f"🔁 正在重领 {disp_group(group)} 最近 {count} 个红包…\n"
-                           "会清掉去重记录并对全部在线账号重新分发，结果稍后回报。")
+                           f"参与账号：{len(active)} 个自己登录的在线账号（不含子账户账号），"
+                           "结果稍后回报。")
         # 扫描历史 + 并发领取可能超过 handle 的 40s 超时，独立任务执行
-        asyncio.create_task(self._run_reclaim(uid, group, count, limit))
+        asyncio.create_task(self._run_reclaim(uid, group, count, limit, active))
 
-    async def _run_reclaim(self, uid, group, count, limit):
+    async def _run_reclaim(self, uid, group, count, limit, account_ids=None):
         try:
             chat_id = await asyncio.wait_for(resolve_chat_id(group), 25)
             packets = await asyncio.wait_for(
-                runner.reclaim_latest(chat_id, limit=limit, max_packets=count), 180)
+                runner.reclaim_latest(chat_id, limit=limit, max_packets=count,
+                                      account_ids=account_ids), 180)
         except asyncio.TimeoutError:
             await self.say(uid, "❌ 重领超时，请用「数量：1」再试一次。")
             return
@@ -1072,7 +1101,7 @@ class SpeakBot:
             await self.show_accounts(uid, f, message_id)
             return
         if data == "sp:all" and f.stage == "accounts":
-            rows = await list_accounts()
+            rows = await selectable_accounts(f)
             start = f.page * _PAGE
             for a in rows[start:start + _PAGE]:
                 f.selected.add(a["id"])

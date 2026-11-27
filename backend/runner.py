@@ -470,8 +470,12 @@ class Runner:
         log.info(f"账号 {aid} 已启动监听")
 
     async def _on_redpacket(self, detector_aid, chat_id, msg_id, rp, chat_title, msg,
-                            force: bool = False):
-        """红包统一调度：Redis 去重 → 广播通信频道 → 分发所有账号并发领取。"""
+                            force: bool = False, account_ids=None):
+        """红包统一调度：Redis 去重 → 广播通信频道 → 分发账号并发领取。
+
+        account_ids 非空时只分发给这些账号（人工重领：默认登录的账号），
+        None 表示正常监控流程，分发给全部运行中账号。
+        """
         # Redis 去重：同一红包+同种分类 只处理一次（key 含 kind，消息编辑切换类型后可重新触发）。
         # TTL 必须覆盖红包整个生命周期（每次被领取都触发编辑事件）：曾用 300s，
         # 过期后旧红包的编辑事件会被当新红包重复调度（叠加重启丢内存 _done），故拉长到 24h。
@@ -496,6 +500,10 @@ class Runner:
         grabbers = [(aid, info["grabber"]) for aid, info in self._runs.items()
                     if not info["task"].done()
                     and getattr(info["grabber"].run, "claim_enabled", True)]
+        # 人工重领：只对指令所选账号（默认登录的账号）分发，不碰子账户账号
+        if account_ids is not None:
+            allow = {int(x) for x in account_ids}
+            grabbers = [(aid, g) for aid, g in grabbers if aid in allow]
         if not grabbers:
             return []
 
@@ -570,17 +578,22 @@ class Runner:
         return summary
 
     async def reclaim_latest(self, chat_id: int, limit: int = 40,
-                            max_packets: int = 2) -> list[dict]:
-        """人工重领：扫描群/频道最近消息，把最新红包重新分发给所有运行中账号。
+                            max_packets: int = 2, account_ids=None) -> list[dict]:
+        """人工重领：扫描群/频道最近消息，把最新红包重新分发给指定账号。
 
         用于「映射库更新后立刻验证」：绕过 Redis 与本地去重，返回识别结果（算式/答案）
-        和逐账号领取结果。不向通知频道播报检测消息。"""
+        和逐账号领取结果。不向通知频道播报检测消息。
+        account_ids 非空时只让这些账号参与（控制 bot 传「默认登录的账号」），
+        None 时沿用旧行为：全部运行中账号。
+        """
+        allow = None if account_ids is None else {int(x) for x in account_ids}
         runs = [(aid, info["grabber"]) for aid, info in self._runs.items()
                 if not info["task"].done()
                 and getattr(info["grabber"], "client", None)
-                and info["grabber"].client.is_connected()]
+                and info["grabber"].client.is_connected()
+                and (allow is None or aid in allow)]
         if not runs:
-            raise RuntimeError("没有正在运行的账号")
+            raise RuntimeError("没有正在运行的所选账号（重领只对已启动监听的账号生效）")
 
         # 选一个成员账号做检测/解码（非成员账号读不到历史消息）
         det_aid, det_g = runs[0]
@@ -647,7 +660,7 @@ class Runner:
                 g.forget_claim(chat_id, m.id)
 
             summary = await self._on_redpacket(det_aid, chat_id, m.id, rp, chat_title, m,
-                                               force=True)
+                                               force=True, account_ids=allow)
 
             answer = None
             try:

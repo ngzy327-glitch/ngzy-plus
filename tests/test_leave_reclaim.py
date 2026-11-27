@@ -224,10 +224,14 @@ class GroupCommands(_Harness):
         self.assertEqual(f.mode, "reclaim")
         self.assertEqual(f.group, "group_a")
         self.assertEqual(f.count, 3)
+        # 默认只勾选自己登录的在线账号，不含子账户账号
+        self.assertEqual(f.selected, {1})
         self.assertIn("重领红包", sent[-1][1]["text"])
+        self.assertIn("仅自己登录的账号", sent[-1][1]["text"])
         kb = sent[-1][1]["reply_markup"]["inline_keyboard"]
-        self.assertIn("sp:rc", [b["callback_data"] for row in kb for b in row])
-        self.assertNotIn("sp:ga", [b["callback_data"] for row in kb for b in row])
+        cbs = [b["callback_data"] for row in kb for b in row]
+        self.assertIn("sp:rc", cbs)
+        self.assertIn("sp:ga", cbs)
 
     async def test_reclaim_count_toggle(self):
         bot, sent = self._bot()
@@ -259,9 +263,9 @@ class GroupCommands(_Harness):
 
     async def test_reclaim_go_dispatches(self):
         bot, sent = self._bot()
-        with patch.object(speak_bot, "list_accounts", new=fake_accounts):
+        with patch.object(speak_bot, "list_accounts", new=fake_accounts), \
+             patch.object(speak_bot.SpeakBot, "_run_reclaim", new=AsyncMock()):
             await bot.handle(self.msg("@kongzhitai1bot 重领 -1001234567890"))
-        with patch.object(speak_bot.SpeakBot, "_run_reclaim", new=AsyncMock()):
             await bot.handle(self.cb("sp:go"))
         self.assertNotIn(G1, bot.forms)
         self.assertTrue(any("正在重领" in m[1].get("text", "")
@@ -298,6 +302,57 @@ class GroupCommands(_Harness):
                           new=AsyncMock(return_value=[])):
             await bot._run_reclaim(G1, "-1001234567890", 1, 40)
         self.assertIn("没有找到可重领", sent[-1][1]["text"])
+
+    # ── 重领只控制自己登录的账号 ──────────────────────────────
+    async def test_reclaim_accounts_list_only_mine(self):
+        bot, sent = self._bot()
+        with patch.object(speak_bot, "list_accounts", new=fake_accounts):
+            await bot.handle(self.msg("@kongzhitai1bot 重领 @group_a"))
+            await bot.handle(self.cb("sp:ga"))
+        kb = sent[-1][1]["reply_markup"]["inline_keyboard"]
+        labels = " ".join(b["text"] for row in kb for b in row)
+        self.assertIn("#1", labels)
+        self.assertNotIn("#2", labels)
+        self.assertIn("子账户账号不会被控制", sent[-1][1]["text"])
+
+    async def test_reclaim_go_filters_subaccounts(self):
+        bot, sent = self._bot()
+        with patch.object(speak_bot, "list_accounts", new=fake_accounts), \
+             patch.object(speak_bot.SpeakBot, "_run_reclaim",
+                          new=AsyncMock()) as run:
+            await bot.handle(self.msg("@kongzhitai1bot 重领 @group_a"))
+            f = bot.forms[G1]
+            f.selected = {1, 2}          # 模拟误勾了子账户账号
+            await bot.execute_reclaim(G1, f)
+        self.assertEqual(run.call_args.args[-1], [1])
+        self.assertIn("不含子账户账号", sent[-1][1]["text"])
+
+    async def test_reclaim_rejects_subaccount_only(self):
+        bot, sent = self._bot()
+        with patch.object(speak_bot, "list_accounts", new=fake_accounts):
+            f = speak_bot._Form("reclaim", {2}, chat_id=G1, is_group=True)
+            f.group = "group_a"
+            await bot.execute_reclaim(G1, f)
+        self.assertIn("没有可重领的账号", sent[-1][1]["text"])
+
+    async def test_reclaim_rejects_offline_only(self):
+        async def offline_accounts():
+            return [{"id": 1, "name": "甲", "mine": True, "connected": False}]
+        bot, sent = self._bot()
+        with patch.object(speak_bot, "list_accounts", new=offline_accounts):
+            f = speak_bot._Form("reclaim", {1}, chat_id=G1, is_group=True)
+            f.group = "group_a"
+            await bot.execute_reclaim(G1, f)
+        self.assertIn("均未在线", sent[-1][1]["text"])
+
+    async def test_run_reclaim_forwards_account_ids(self):
+        bot, sent = self._bot()
+        with patch.object(speak_bot, "resolve_chat_id",
+                          new=AsyncMock(return_value=G1)), \
+             patch.object(speak_bot.runner, "reclaim_latest",
+                          new=AsyncMock(return_value=[])) as rec:
+            await bot._run_reclaim(G1, "-1001234567890", 1, 40, [1, 3])
+        self.assertEqual(rec.call_args.kwargs.get("account_ids"), [1, 3])
 
 
 if __name__ == "__main__":
