@@ -1472,9 +1472,11 @@ class OKPayGrabber:
                 result = (r, tm)
                 break
             # red 解不出 captcha → 试 AI 路径（只在第一次失败时试一次）
-            # emoji 映射异常已判定弃领，绝不能再让 AI 盲选按钮点下去
+            # 算式映射异常 / 固定验证码不匹配都已判定弃领，
+            # 绝不能再让 AI 盲选按钮点下去
             if (rp.kind == "captcha" and not r.retryable and n == 1
-                    and r.error_reason != "emoji_map_missing"):
+                    and r.error_reason not in ("emoji_map_missing",
+                                               "plain_captcha_mismatch")):
                 ai_ok = await self._try_ai_fallback(chat_id, msg_id, rp, key, chat_title)
                 if ai_ok:
                     result = (ClaimResult(True, amount=None), tm)
