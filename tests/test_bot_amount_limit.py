@@ -71,10 +71,30 @@ class BotAmountLimit(unittest.TestCase):
         text = "🧧恭喜发财🧧\n总金额：100.00 ，剩余：5/666\n\n@wuer\n8964592069"
         self.assertIsNotNone(self._check(fake_msg(), fake_rp("100"), text))
 
-    def test_unknown_amount_skipped(self):
+    def test_unknown_amount_allowed(self):
+        """编辑/回执消息没有金额行：识别不出就不拦，避免误杀。"""
+        self.assertIsNone(self._check(fake_msg(via=BOT_ID), fake_rp(None)))
+
+    def test_on_unknown_skip_switch(self):
+        self.path.write_text(json.dumps({"rules": [
+            {"bot_id": BOT_ID, "username": "wuer", "min_total": 3000,
+             "on_unknown": "skip"}]}))
         r = self._check(fake_msg(via=BOT_ID), fake_rp(None))
         self.assertIsNotNone(r)
         self.assertIn("无法识别总金额", r)
+
+    def test_text_amount_fallback(self):
+        """rp.amount_text 为空时从原文「总金额：X」兜底解析。"""
+        low = "🧧恭喜发财🧧\n红包雨活动 00:00-23:59\n总金额：2,999.00 ，剩余：5/666"
+        high = low.replace("2,999.00", "8,888.00")
+        m = fake_msg(via=BOT_ID, text=low)
+        self.assertIn("低于 3000", self._check(m, fake_rp(None), low))
+        self.assertIsNone(self._check(m, fake_rp(None), high))
+
+    def test_zero_width_anti_crawl(self):
+        text = "总金\u200b额：2,999.00 ，剩余：5/666"
+        self.assertIn("低于 3000",
+                      self._check(fake_msg(via=BOT_ID), fake_rp(None), text))
 
     def test_real_template_metadata(self):
         """用户给的真实文案能被解析出总金额，并正确触发门槛。"""
