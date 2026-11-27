@@ -27,6 +27,7 @@ from .claimers.fulilai import FulilaiClaimer
 from .claimers.webapp import WebappClaimer
 from .claimers.vbipay import VbipayClaimer
 from .claimers.ppay import PPayClaimer
+from .claimers.snapex import SnapexClaimer
 from .config import RunConfig
 from .detector import KIND_LABELS, claim_link, classify, detect_state, is_red_packet
 from .emoji_decoder import decode_custom_emoji, extract_custom_emoji_ids
@@ -354,6 +355,7 @@ class OKPayGrabber:
         self._captcha = CaptchaClaimer(self.client)
         self._kpay = KpayClaimer(self.client, self.run)
         self._dm_captcha = DmCaptchaClaimer(self.client)
+        self._snapex = SnapexClaimer(self.client)
         self._ppay = PPayClaimer(self.client, chrome_path=self.run.chrome_path)
         if self.run.capmonster_key:
             fulilai_cfg = self.run.module_configs.get("fulilai", {})
@@ -1174,6 +1176,16 @@ class OKPayGrabber:
         except Exception:
             pass
 
+        # SnapEX「抢红包」：/start hb_xxx → bot 私聊「抢到了…$X」，
+        # 到账文案含「还差」会被通用 dm_captcha 误判成 BLOCKED，故走专用领取器
+        if (rp.kind == "dm_captcha" and getattr(rp, "wallet", "") == "snapex"
+                and rp.start_param and rp.webapp_bot):
+            self._inflight.add(key)
+            try:
+                return await self._run_snapex_direct(rp, key, chat_title)
+            finally:
+                self._inflight.discard(key)
+
         # dm_captcha 快路径：不需要群消息对象，直接走 /start → 私聊解题
         if rp.kind == "dm_captcha" and rp.start_param and rp.webapp_bot:
             self._inflight.add(key)
@@ -1363,6 +1375,35 @@ class OKPayGrabber:
             r = ClaimResult(False, retryable=False)
         tm["done"] = time.time()
 
+        if r.ok:
+            self._done.add(key)
+            self.stats["success"] += 1
+        elif not r.retryable:
+            self._done.add(key)
+        else:
+            self.stats["failed"] += 1
+        r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
+        self._bg(self._report_simple(chat_title, rp, r, tm, chat_id=key[0], msg_id=key[1]))
+        return r
+
+    async def _run_snapex_direct(self, rp, key, chat_title):
+        """SnapEX 快路径：/start hb_xxx → 私聊回执「🧧 抢到了…$X」。"""
+        tm = {"detect": time.time(), "msg_date": time.time()}
+        self._attempts[key] = self._attempts.get(key, 0) + 1
+        self.stats["detected"] += 1
+        log.info(f"🧧 检测到红包(SnapEX红包) [{chat_title}]")
+        claimer = getattr(self, "_snapex", None)
+        if claimer is None:
+            claimer = SnapexClaimer(self.client)
+            self._snapex = claimer
+        try:
+            r = await claimer.claim(rp.webapp_bot, rp.start_param, tm)
+        except Exception as e:
+            # 异常不能静默吞掉（runner 的 gather 会吞），兜成有反馈的失败结果
+            log.warning(f"SnapEX 领取异常 [{chat_title}]: {e}")
+            tm["feedback"] = f"领取异常: {e}"
+            r = ClaimResult(False, retryable=False, error_reason="claim_error")
+        tm["done"] = time.time()
         if r.ok:
             self._done.add(key)
             self.stats["success"] += 1

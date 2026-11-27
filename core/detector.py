@@ -61,6 +61,7 @@ WALLET_BOTS: dict[int, str] = {
     5495837487: "fllqb",    # @fllqb 福利来
     8721454389: "tcqb",     # 汤臣钱包
     6998002275: "ppay",     # @ppay
+    8909006119: "snapex",   # @snapex_game（「抢红包」URL 按钮 → /start hb_...）
 }
 
 # bot username（小写）→ 钱包标识；用于无 via_bot/from 时从 URL 按钮兜底识别
@@ -73,6 +74,7 @@ WALLET_USERNAMES: dict[str, str] = {
     "tcqb": "tcqb",       # 汤臣钱包
     "vbipaybot": "vbipay",  # VBiPay（@vbqb 群发的 rpl_ 跳转链接红包）
     "ppay": "ppay",        # PPay（@ppay）
+    "snapex_game": "snapex",  # SnapEX（群内「抢红包」URL 按钮）
 }
 
 # callback data 前缀 → 钱包（bot_id 识别失败时的回退；kkpay/dlqb 前缀相同，靠 bot_id 区分）
@@ -94,6 +96,7 @@ WALLET_LABELS: dict[str, str] = {
     "okpay": "OKPay钱包", "kkpay": "KKPay钱包", "wlqb": "未来钱包",
     "dlqb": "达利钱包", "fllqb": "福利来钱包", "tcqb": "汤臣钱包",
     "kpay": "KPay钱包", "vbipay": "VBiPay钱包", "ppay": "PPay钱包",
+    "snapex": "SnapEX红包",
     "unknown": "未知钱包",
 }
 
@@ -592,6 +595,62 @@ def extract_start(msg, keywords: list[str] | None = None) -> tuple[str, str] | N
     return None
 
 
+# ── SnapEX 红包 ───────────────────────────────────────────────────
+# 群内消息只带一个 inline URL 按钮「🧧 抢红包」，长按可复制领取链接：
+#   https://t.me/snapex_game?start=hb_qzuwsggf_eratxw4d
+# 点击后跳转 @snapex_game 私聊，bot 回「🧧 抢到了！…的红包：$1.15，已存入奖金余额」。
+# 同群里还有 start=grp_welcome / vip、startapp=grp_zh 等导航链接，那些不是红包，
+# 绝不能触发领取（否则会给导航 bot 批量发 /start，属 spam 风控）。
+_SNAPEX_BOTS = {"snapex_game"}
+_SNAPEX_NAV_PARAMS = {"home", "start", "help", "menu", "settings", "about",
+                      "wallet", "vip", "grp_welcome", "grp_zh", "ch_zh"}
+_SNAPEX_LINK_RE = re.compile(
+    r"(?:https?://)?(?:t\.me|telegram\.me)/(snapex_game)\?start=([A-Za-z0-9_\-]+)",
+    re.IGNORECASE)
+_SNAPEX_CLAIM_LABELS = ("抢红包", "立即抢红包", "领取红包")
+
+
+def _snapex_from_url(url: str, label: str = "") -> tuple[str, str] | None:
+    """单条 URL → (bot_username, start_param)；只认红包 deep link，排除导航链接。"""
+    if not url:
+        return None
+    m = _SNAPEX_LINK_RE.search(url)
+    if not m:
+        return None
+    bot, start = m.group(1), m.group(2)
+    if not start or start.lower() in _SNAPEX_NAV_PARAMS:
+        return None
+    # hb_ 前缀是红包参数；否则要求按钮文字明确是「抢红包」，避免导航链接误入
+    if not start.lower().startswith("hb_") and not any(
+            k in clean(label) for k in _SNAPEX_CLAIM_LABELS):
+        return None
+    return (bot, start)
+
+
+def find_snapex(msg) -> tuple[str, str] | None:
+    """识别 SnapEX「抢红包」URL 按钮，或纯文本粘贴的领取链接。
+
+    来源三处：inline URL 按钮、消息内嵌链接实体（MessageEntityTextUrl）、正文文本。
+    返回 (bot_username, start_param)，供 classify 走 dm_captcha 私聊回执链路。
+    """
+    for row in _rows(msg):
+        for btn in row.buttons:
+            hit = _snapex_from_url(btn_url(btn), btn_text(btn))
+            if hit:
+                return hit
+    for e in (getattr(msg, "entities", None) or []):
+        hit = _snapex_from_url(getattr(e, "url", None))
+        if hit:
+            return hit
+    text = _raw(msg)
+    if "snapex_game" in text.lower() or "start=hb_" in text.lower():
+        for m in _SNAPEX_LINK_RE.finditer(text):
+            hit = _snapex_from_url(m.group(0))
+            if hit:
+                return hit
+    return None
+
+
 # VBiPay 红包链接：t.me/VbiPayBot?start=rp_RP...（@vbqb 群发，跳转私聊网页领取）
 # 两个按钮：「立即抢红包」start=rp_XXX（领取）、「领取详情」start=rpl_XXX（详情页），
 # 优先取 rp_ 领取链接。
@@ -816,6 +875,11 @@ def claim_link(msg, rp=None, keywords: list[str] | None = None) -> str | None:
                             return url
     if msg is None:
         return None
+    # SnapEX「抢红包」按钮长按可复制领取链接；纯文本粘贴时也能还原成直连
+    sn = find_snapex(msg)
+    if sn:
+        bot, start = sn
+        return f"https://t.me/{bot}?start={start}"
 
     kws = keywords or ["领取"]
     wv = find_webview_button(msg, kws)
@@ -1166,9 +1230,10 @@ def classify(msg, direct_keywords: list[str] | None = None,
       按钮文字特殊时看 🔍 未识别日志里的 buttons= 再补充关键词。
     领取分类优先级：direct > captcha > fulilai > webapp(vweb--) > dm_captcha(其余 URL)。"""
     text = decoded_text or getattr(msg, "text", None) or getattr(msg, "raw_text", None) or ""
-    # 纯文本链接没有 reply_markup：把 VBiPay 红包按钮的 link 复制出来发到群里时
-    # 就是这种形态，同样要领取 —— 先用链接识别兜底，不能被「无按钮」门控吃掉
-    if not getattr(msg, "reply_markup", None) and not find_vbipay(msg):
+    sn = find_snapex(msg)
+    # 纯文本链接没有 reply_markup：把 VBiPay / SnapEX 红包按钮的 link 复制出来
+    # 发到群里时就是这种形态，同样要领取 —— 先用链接识别兜底，不能被「无按钮」门控吃掉
+    if not getattr(msg, "reply_markup", None) and not find_vbipay(msg) and not sn:
         return None
 
     # 最高规格：陷阱词（测挂/真人勿抢）直接跳过，凌驾所有规则，不领取/不通知/不广播
@@ -1184,7 +1249,7 @@ def classify(msg, direct_keywords: list[str] | None = None,
     # 验证码选项特征（≥3 个短字母数字按钮）也放行进识别——识别失败只会打
     # 🔍 日志、不会点击，无广告误点风险；纯验证码文案（正文无红包关键词）靠它进流程。
     if not (is_red_packet(text) or has_direct_keyword_button(msg, direct_keywords)
-            or _has_quiz_button_set(msg) or find_vbipay(msg)):
+            or _has_quiz_button_set(msg) or find_vbipay(msg) or sn):
         return None
 
     # 识别维度：钱包 / 状态 / 条件 / 元数据（与具体领取方式无关，全 kind 共用）
@@ -1207,6 +1272,17 @@ def classify(msg, direct_keywords: list[str] | None = None,
     # 已领完 → 无事可做
     if state == "exhausted":
         return None
+
+    # 3.65) SnapEX「抢红包」URL 按钮：此前 wallet=unknown + 按钮不含「领取」→
+    #    classify 返回 None，grabber 把「rp is None + 正文含红包 + 有按钮」一律
+    #    当成「未解锁红包」只广播不领取。这里在 locked 判定之前拦截，
+    #    走 dm_captcha 私聊回执链路（/start hb_xxx → bot 回「抢到了…$X」）。
+    if sn:
+        bot, start = sn
+        rp = _wrap(RedPacket("dm_captcha", start_param=start, webapp_bot=bot))
+        rp.wallet = "snapex"
+        rp.state = "claimable"
+        return rp
 
     # 未解锁 → 只通知不领取（等解锁后的编辑事件再领）
     if state == "locked":

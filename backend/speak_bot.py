@@ -19,11 +19,12 @@
   @机器人 退出 <群…>                  批量退群（可多行，支持群 ID / 链接）
   @机器人 重领 <群>                   重领该群最近的失败红包（补完 emoji 映射后用）
     可加「数量：3」重领最近 3 个（1~5）；默认只对当前登录的在线账号重新分发，不操作子账户账号
-  /speak、/join、/leave、/reclaim     旧写法兼容，等价
+  @机器人 注册 <@机器人/邀请链接>     批量给账号发 /start 完成注册/开户（可多行多个）
+  /speak、/join、/leave、/reclaim、/register   旧写法兼容，等价
   /id                                查看本群 ID（未授权群也对管理员开放）
   /start、/cancel                    用法说明 / 取消待确认任务
 
-发送引擎复用 routers/speak、routers/join、routers/leave 的任务函数，
+发送引擎复用 routers/speak、routers/join、routers/leave、routers/register 的任务函数，
 重领复用 runner.reclaim_latest。Bot API getUpdates 长轮询。
 配置（系统设置）：speak_bot_enabled / speak_bot_token /
                   speak_bot_admin_ids / speak_bot_group_ids
@@ -44,6 +45,8 @@ from .models import Account, User
 from .routers.join import JoinError, _parse_targets, create_join_job, get_join_job
 from .routers.leave import (create_leave_job, get_leave_job, parse_leave_targets,
                             resolve_chat_id)
+from .routers.register import (RegisterError, create_register_job,
+                               get_register_job, parse_register_targets)
 from .routers.speak import SpeakError, create_speak_job, get_speak_job, parse_group_target
 from .runner import runner
 from .settings_store import get_settings
@@ -140,7 +143,8 @@ _VERB_ALIAS = {"发言": "speak", "发送": "speak", "说话": "speak",
                "加入": "join", "加群": "join", "进群": "join", "入群": "join",
                "退出": "leave", "退群": "leave", "离开": "leave",
                "重领": "reclaim", "重新领取": "reclaim", "补领": "reclaim",
-               "重抢": "reclaim"}
+               "重抢": "reclaim",
+               "注册": "register", "开户": "register", "开通": "register"}
 _MENTION_RE = re.compile(r"^@([A-Za-z0-9_]{3,40})\b\s*(.*)$")
 
 
@@ -186,8 +190,11 @@ def group_help(username=""):
         f"  例：{who} 退出 -1001234567890 @group_b\n"
         f"· {who} 重领 <群>                  重领该群最近的红包（补完 emoji 映射后用）\n"
         "  加「数量：3」可重领最近 3 个（1~5）；默认只对当前登录的在线账号重领，不含子账户账号\n"
+        f"· {who} 注册 <@机器人 / 邀请链接>   批量给账号发 /start 完成注册/开户\n"
+        f"  例：{who} 注册 @snapex_game\n"
+        "  例：@机器人 注册 https://t.me/snapex_game?start=邀请码（可多行多个）\n"
         "· /id 查看本群 ID（配白名单用）· /cancel 取消 · /start 看本说明\n"
-        "· 兼容旧写法 /speak、/join、/leave、/reclaim\n\n"
+        "· 兼容旧写法 /speak、/join、/leave、/reclaim、/register\n\n"
         "默认使用「我的在线账号」。发出后弹出确认卡片，可改选账号、改间隔、切换静音/数量，再点确认执行。\n"
         "只有 @ 本机器人或明确的 / 指令才会有回复；普通聊天一律静默，不打扰群。"
     )
@@ -315,8 +322,30 @@ def parse_reclaim_directive(payload):
     return {"group": group, "count": count, "limit": limit, "error": ""}
 
 
+def parse_register_directive(payload):
+    """群里「@机器人 注册 …」→ {links, delay, count, error}。
+
+    每行一个目标：@机器人用户名 或 t.me/机器人?start=邀请码。
+    可加「间隔：2」控制同一账号注册多个目标之间的间隔（0.5~10 秒）。
+    """
+    rest, kv = _split_kv(payload, {"delay"})
+    delay = 2.0
+    if kv.get("delay"):
+        v = parse_delay_value(kv["delay"], "join")
+        if v is None:
+            return {"error": "间隔要是 0.5~10 之间的数字。"}
+        delay = v
+    links = rest.strip()
+    targets = parse_register_targets(links)
+    if not targets:
+        return {"error": "没有可识别的机器人。\n"
+                         "例：@机器人 注册 @snapex_game\n"
+                         "或：@机器人 注册 https://t.me/snapex_game?start=邀请码（可多行多个）"}
+    return {"links": links, "delay": delay, "count": len(targets), "error": ""}
+
+
 class _Form:
-    """单个会话的向导状态。mode: speak（发言）/ join（加群）。
+    """单个会话的向导状态。mode: speak（发言）/ join（加群）/ register（注册）等。
 
     chat_id 是 forms 的键（私聊=用户 ID 正数，群=负数群 ID），两者不会冲突。
     is_group=True 表示群内快捷指令生成：参数已齐，交互只靠按钮。
@@ -328,7 +357,7 @@ class _Form:
     def __init__(self, mode, selected, *, links="", chat_id=0, is_group=False,
                  mute=False, count=1, limit=40):
         self.expiry = time.monotonic() + _FORM_TTL
-        self.mode = mode             # speak / join / leave / reclaim
+        self.mode = mode             # speak / join / leave / reclaim / register
         self.stage = "accounts"      # 私聊向导: accounts→…→confirm
                                      # 群内快捷指令直接落到 confirm
         self.selected = set(selected)
@@ -466,6 +495,14 @@ class SpeakBot:
             await self._new_quick_form(chat_id, "reclaim", group=r["group"],
                                        count=r["count"], limit=r["limit"])
             return
+        if mode == "register":
+            r = parse_register_directive(payload)
+            if r.get("error"):
+                await self.say(chat_id, "❌ " + r["error"])
+                return
+            await self._new_quick_form(chat_id, "register",
+                                       links=r["links"], delay=r["delay"])
+            return
 
     # ── 向导各阶段渲染 ──
     @staticmethod
@@ -482,6 +519,10 @@ class SpeakBot:
         if f.mode == "leave":
             return (f"🚪 批量退群 · 勾选要退群的账号（已选 {len(f.selected)} 个）\n"
                     "🟢=在线 ⚪=离线（离线账号将临时建连）\n"
+                    "点账号名切换勾选，完成后点「下一步」回到确认卡片。/cancel 取消")
+        if f.mode == "register":
+            return (f"📝 批量注册 · 勾选账号（已选 {len(f.selected)} 个）\n"
+                    "🟢=在线 ⚪=离线（离线账号将临时建连）｜名字后带「·子」=子账户账号\n"
                     "点账号名切换勾选，完成后点「下一步」回到确认卡片。/cancel 取消")
         return (f"📣 批量发言 · 第 1/3 步：勾选账号（已选 {len(f.selected)} 个）\n"
                 "🟢=在线 ⚪=离线（离线账号将临时建连）｜「我的」=管理员账号\n"
@@ -656,6 +697,18 @@ class SpeakBot:
                         f"退群间隔：{f.delay} 秒\n\n"
                         "点「确认执行」提交，或先改选账号 / 改间隔。"
                         "退群成功后会把该账号从监控列表的来源里移除。")
+            elif f.mode == "register":
+                lines = _link_lines(f.links)
+                preview = "\n".join(lines[:8])
+                if len(lines) > 8:
+                    preview += f"\n…共 {len(lines)} 个目标"
+                text = (f"📝 群指令 · 批量注册（待确认）\n"
+                        f"账号：{len(f.selected)} 个（默认我的在线号）\n"
+                        f"目标机器人（{len(lines)} 个）：\n{preview}\n"
+                        f"注册间隔：{f.delay} 秒\n\n"
+                        "会给每个账号对这些机器人发送 /start（邀请码跟随链接），"
+                        "并回报机器人首条回执。\n"
+                        "点「确认执行」提交，或先改选账号 / 改间隔。")
             else:
                 preview = f.text if len(f.text) <= 300 else f.text[:300] + "…"
                 text = (f"📣 群指令 · 批量发言（待确认）\n"
@@ -677,6 +730,8 @@ class SpeakBot:
             await self.execute_leave(uid, f)
         elif f.mode == "reclaim":
             await self.execute_reclaim(uid, f)
+        elif f.mode == "register":
+            await self.execute_register(uid, f)
         else:
             await self.execute_speak(uid, f)
 
@@ -733,6 +788,60 @@ class SpeakBot:
         await self.say(uid, f"✅ 退群任务已提交：{len(f.selected)} 个账号 × {len(job['targets'])} 个目标\n"
                            f"共 {job['total']} 项，结果稍后回报。")
         asyncio.create_task(self._report_leave(uid, job["id"]))
+
+    async def execute_register(self, uid, f):
+        self.forms.pop(uid, None)
+        try:
+            job = await create_register_job(
+                user_id=0, is_admin=True,
+                account_ids=sorted(f.selected), text=f.links, delay=f.delay)
+        except RegisterError as e:
+            await self.say(uid, f"❌ 提交失败：{e}")
+            return
+        except Exception:
+            log.warning("批量注册任务创建失败")
+            await self.say(uid, "❌ 提交失败，请稍后重试。")
+            return
+        await self.say(uid, f"✅ 注册任务已提交：{len(f.selected)} 个账号 × {len(job['targets'])} 个目标\n"
+                           f"共 {job['total']} 项，结果稍后回报。")
+        asyncio.create_task(self._report_register(uid, job["id"]))
+
+    async def _report_register(self, uid, job_id):
+        try:
+            while True:
+                await asyncio.sleep(2)
+                job = get_register_job(job_id, user_id=0, is_admin=True)
+                if not job or job["state"] == "done":
+                    break
+            if not job:
+                await self.say(uid, "⚠️ 任务状态已过期，请在控制台查看结果。")
+                return
+            items = [(a, it) for a in job["accounts"] for it in a.get("items", [])]
+            def count(s):
+                return sum(1 for _, it in items if it["status"] == s)
+            head = (f"📝 批量注册完成 · {len(job['targets'])} 个目标\n"
+                    f"✅ 已发送 {count('sent')}　⚠️ 机器人无效 {count('invalid')}　"
+                    f"❌ 失败 {count('failed')}")
+            mark = {"sent": "✅", "invalid": "⚠️"}
+            lines = []
+            for a, it in items:
+                m = mark.get(it["status"], "❌")
+                line = f"{m} {a['account_name']} · @{it['bot']}"
+                if it.get("start"):
+                    line += f" ({it['start'][:24]})"
+                if it.get("reply"):
+                    line += f" — 回执：{it['reply'][:60]}"
+                if it.get("error"):
+                    line += f" — {it['error']}"
+                lines.append(line)
+            for a in job["accounts"]:
+                if a.get("status") == "error":
+                    lines.append(f"❌ {a['account_name']} — {a.get('error', '')}")
+            if not lines:
+                lines.append("（无结果）")
+            await self._send_report(uid, head, lines)
+        except Exception:
+            log.warning("批量注册结果回报失败")
 
     async def _report_leave(self, uid, job_id):
         try:
@@ -990,10 +1099,11 @@ class SpeakBot:
                     else:
                         await self._new_form(chat_id, "join", links=payload)
                     return
-                if command in ("/leave", "/reclaim"):
-                    # 退群 / 重领是一次性指令（群内与私聊都用确认卡片）
-                    await self._quick(chat_id, "leave" if command == "/leave"
-                                      else "reclaim", payload)
+                if command in ("/leave", "/reclaim", "/register"):
+                    # 退群 / 重领 / 注册是一次性指令（群内与私聊都用确认卡片）
+                    mode = {"/leave": "leave", "/reclaim": "reclaim",
+                            "/register": "register"}[command]
+                    await self._quick(chat_id, mode, payload)
                     return
                 f = self._form(chat_id)
                 # 群内收不到普通文本（隐私模式），只认 @ 提及 / / 指令和卡片按钮
@@ -1032,10 +1142,12 @@ class SpeakBot:
                     return
                 else:
                     await self.say(chat_id, "发送 /speak 批量发言、/join 批量加群、"
-                                            "/leave 批量退群、/reclaim 重领红包，"
+                                            "/leave 批量退群、/reclaim 重领红包、"
+                                            "/register 批量注册，"
                                             "/start 查看菜单，/cancel 取消。\n"
-                                            "也可直接发「@机器人 退出 <群>」或"
-                                            "「@机器人 重领 <群>」。")
+                                            "也可直接发「@机器人 退出 <群>」、"
+                                            "「@机器人 重领 <群>」或"
+                                            "「@机器人 注册 @某机器人」。")
         except Exception:
             log.exception("批量发言指令处理失败")
             # 群里即使内部异常也不弹消息；私聊才提示，便于排查
@@ -1070,7 +1182,7 @@ class SpeakBot:
         if data == "sp:gd" and f.is_group and f.stage == "confirm":
             f.stage = "delay"
             lo, opts = ((0.5, ["0.5", "1", "2", "5", "10"])
-                        if f.mode in ("join", "leave")
+                        if f.mode in ("join", "leave", "register")
                         else (0.1, ["0.5", "1", "3", "5", "10"]))
             kb = [[{"text": f"{x}秒", "callback_data": f"sp:d:{x}"} for x in opts]]
             await self.edit(uid, message_id,
