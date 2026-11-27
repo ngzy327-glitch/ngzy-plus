@@ -169,6 +169,15 @@ class ClaimSnapex(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(r.retryable)
         self.assertEqual(c.handlers, [])
 
+    async def test_already_claimed_real_reply(self):
+        # 实盘真实回执：同一红包重复进入时 bot 回这一句，不算本次到账
+        c = FakeClient(["你已经抢过这个红包了：**$1.15**。"])
+        r = await SnapexClaimer(c).claim("snapex_game", START, {})
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error_reason, "already_claimed")
+        self.assertIsNone(r.amount)
+        self.assertFalse(r.retryable)
+
     async def test_unknown_reply(self):
         c = FakeClient(["👋 欢迎来到 SnapEX"])
         r = await SnapexClaimer(c).claim("snapex_game", START, {})

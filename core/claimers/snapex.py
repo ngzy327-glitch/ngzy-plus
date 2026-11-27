@@ -37,6 +37,10 @@ _EMPTY_KW = ("未抢到", "沒搶到", "没抢到", "未搶到", "手慢", "已�
 _BLOCKED_KW = ("条件不满足", "條件不滿足", "流水不足", "需要注册", "请先注册",
                "請先註冊", "不在群组", "不在群組", "次数不足", "次數不足",
                "無權限", "无权限", "被限制", "未达标", "未達標", "未开通")
+# 同一红包重复进入时 bot 回「你已经抢过这个红包了：$X」——不是本次到账，
+# 也不能算未知回执（红包雨里多数账号会收到这条），单独归类。
+_ALREADY_KW = ("已经抢过", "已抢过", "抢过了", "已經搶過", "已经领取",
+               "已领取过", "已領取過", "你已领取", "已领取了该红包")
 _CASH_RE = re.compile(r"[$￥¥]\s*([\d,]+(?:\.\d+)?)")
 _NUM_UNIT_RE = re.compile(r"([\d,]+(?:\.\d+)?)\s*(USDT|CNY|TRX|U|元|币)", re.I)
 
@@ -108,6 +112,10 @@ class SnapexClaimer:
             log.info(f"🈳 SnapEX 红包已空: {text[:80]!r}")
             return ClaimResult(False, amount, retryable=False,
                                error_reason="exhausted")
+        if any(k in text for k in _ALREADY_KW):
+            log.info(f"↪ SnapEX 该账号已抢过: {text[:80]!r}")
+            return ClaimResult(False, None, retryable=False,
+                               error_reason="already_claimed")
         if any(k in text for k in _BLOCKED_KW):
             log.info(f"🚫 SnapEX 条件不足: {text[:80]!r}")
             return ClaimResult(False, amount, retryable=False,
