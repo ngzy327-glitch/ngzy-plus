@@ -36,11 +36,15 @@ class BotAmountLimit(unittest.TestCase):
         self.path = Path(self.tmp.name) / "bot-amount-limits.json"
         self.path.write_text(json.dumps(RULES))
         self.p = patch.object(BL, "CONFIG_PATH", str(self.path))
+        self.pm = patch.object(BL, "MEMORY_PATH",
+                               str(Path(self.tmp.name) / "memory.json"))
         self.p.start()
+        self.pm.start()
         BL.reset_memory()
 
     def tearDown(self):
         self.p.stop()
+        self.pm.stop()
         BL.reset_memory()
         self.tmp.cleanup()
 
@@ -117,6 +121,17 @@ class BotAmountLimit(unittest.TestCase):
         text = "总金\u200b额：2,999.00 ，剩余：5/666"
         self.assertIn("低于 3000",
                       self._check(fake_msg(via=BOT_ID), fake_rp(None), text))
+
+    def test_single_packet_amount_format(self):
+        """@wuer 真实文案「单个红包金额：0.10」也要能识别并拦下。"""
+        text = ("🧧恭喜发财，大吉大利🧧\n红包雨活动 00:00-23:59\n"
+                "单个红包金额：0.10 ，剩余：379/500 ，点击抢红包领取")
+        r = self._check(fake_msg(via=BOT_ID), fake_rp(None), text)
+        self.assertIn("低于 3000", r)
+
+    def test_high_amount_with_currency(self):
+        text = "💵总金额: 8,888.00 USDT💎剩余: 0/666"
+        self.assertIsNone(self._check(fake_msg(via=BOT_ID), fake_rp(None), text))
 
     def test_real_template_metadata(self):
         """用户给的真实文案能被解析出总金额，并正确触发门槛。"""

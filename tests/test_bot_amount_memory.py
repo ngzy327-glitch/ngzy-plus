@@ -6,6 +6,7 @@
 """
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,12 +41,16 @@ class BotAmountMemory(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = Path(self.tmp.name) / "bot-amount-limits.json"
         self.path.write_text(json.dumps(CONF))
+        self.mem_path = Path(self.tmp.name) / "memory.json"
         self.p = patch.object(BL, "CONFIG_PATH", str(self.path))
+        self.pm = patch.object(BL, "MEMORY_PATH", str(self.mem_path))
         self.p.start()
+        self.pm.start()
         BL.reset_memory()
 
     def tearDown(self):
         self.p.stop()
+        self.pm.stop()
         BL.reset_memory()
         self.tmp.cleanup()
 
@@ -130,6 +135,43 @@ class BotAmountMemory(unittest.TestCase):
     def test_zero_width_amount_remembered(self):
         text = FIRST_LOW.replace("总金额", "总金\u200b额")
         BL.remember_amount(GROUP_ID, 1001, text)
+        self.assertIn("低于 3000", self.check(msg(GROUP_ID, 1001, EDITED), EDITED))
+
+    # ── 落盘持久化：服务重启后首波红包仍能判定 ──────────────────────────
+    def test_memory_persists_across_restart(self):
+        BL.remember_amount(GROUP_ID, 1001, FIRST_LOW)
+        self.assertTrue(self.mem_path.exists())
+        # 模拟进程重启：清空内存、重置加载标记
+        BL._by_chat.clear()
+        BL._by_msg.clear()
+        BL._loaded = False
+        r = self.check(msg(GROUP_ID, 2050, EDITED), EDITED)
+        self.assertIn("低于 3000", r)
+
+    def test_persisted_high_amount_allows_after_restart(self):
+        BL.remember_amount(GROUP_ID, 1001, FIRST_HIGH)
+        BL._by_chat.clear()
+        BL._by_msg.clear()
+        BL._loaded = False
+        self.assertIsNone(self.check(msg(GROUP_ID, 2050, EDITED), EDITED))
+
+    def test_expired_persisted_memory_ignored(self):
+        """落盘记录过期后不再沿用，退回保守跳过。"""
+        BL.remember_amount(GROUP_ID, 1001, FIRST_HIGH)
+        data = json.loads(self.mem_path.read_text())
+        for v in data["by_chat"].values():
+            v[1] = time.time() - BL._AMOUNT_MEM_TTL - 10
+        self.mem_path.write_text(json.dumps(data))
+        BL._by_chat.clear()
+        BL._by_msg.clear()
+        BL._loaded = False
+        r = self.check(msg(GROUP_ID, 2050, EDITED, via=BOT_ID), EDITED)
+        self.assertIn("无法识别总金额", r)
+
+    def test_single_packet_amount_format_remembered(self):
+        single = ("🧧恭喜发财，大吉大利🧧\n红包雨活动 00:00-23:59\n"
+                  "单个红包金额：0.10 ，剩余：379/500 ，点击抢红包领取")
+        BL.remember_amount(GROUP_ID, 1001, single)
         self.assertIn("低于 3000", self.check(msg(GROUP_ID, 1001, EDITED), EDITED))
 
 

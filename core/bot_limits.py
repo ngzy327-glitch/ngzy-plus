@@ -15,32 +15,75 @@ sender、via_bot、from_id 全为空，只能靠群 ID 定位来源。
 
 金额来源（按优先级）：
   1. rp.amount_text（detector 解析出的「总金额」）
-  2. 当前消息原文「总金额：X」兜底解析（去零宽反爬字符）
-  3. 本群最近一次「总金额：X」记忆缓存
+  2. 当前消息原文「总金额：X」/「单个红包金额：X」兜底解析
+  3. 本群最近一次总金额记忆（按 msg_id 精确关联编辑消息，按 chat_id 兜底）
 
 第 3 步是关键：红包雨 bot 把金额写在**首发消息**里，随后把消息编辑成
 「点击抢红包 / 窗口验证码」形态再触发领取，编辑后的消息不含金额行，
 首发消息本身又常因 rp=None 在过滤链之前就 return。因此 grabber 在拿到
 任何消息正文时都会调用 remember_amount() 记住金额，后续消息（即使正文
-无金额）沿用同一 (chat_id, msg_id) 或同群最近金额判定。
+无金额）沿用。记忆按 chat_id 落盘持久化，服务重启后首波红包仍能判定。
 """
 import json
+import os
 import re
 import time
 from pathlib import Path
 
 from core.filters import parse_amount
 
-# 「总金额：8,888.00」：rp.amount_text 为空时从原文兜底提取（先去零宽反爬字符）
+# 「总金额：8,888.00」/「单个红包金额：0.10」：rp.amount_text 为空时从原文兜底
+# 提取（先去零宽反爬字符）。@wuer 红包雨两种写法都出现过，必须都认。
+# 只认这几种明确前缀，不用泛化「金额」，避免误取「充值金额」「最低金额」等。
 _ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u2060\ufeff]")
-_TOTAL_TEXT_RE = re.compile(r"总金额[:：]?\s*([\d,]+(?:\.\d+)?)")
+_TOTAL_TEXT_RE = re.compile(
+    r"(?:总金额|单个红包金额|单个金额|红包金额)[:：]?\s*([\d,]+(?:\.\d+)?)")
 
 CONFIG_PATH = "/opt/ngzy-plus-config/bot-amount-limits.json"
+MEMORY_PATH = "/opt/ngzy-plus-config/.bot-amount-memory.json"
 
 # 金额记忆：按 (chat_id, msg_id) 精确关联编辑消息，按 chat_id 兜底同群最近一波
-_AMOUNT_MEM_TTL = 600.0
+_AMOUNT_MEM_TTL = 1800.0
 _by_msg: dict[tuple[int, int], tuple[float, float]] = {}
 _by_chat: dict[int, tuple[float, float]] = {}
+_last_save = 0.0
+_loaded = False
+
+
+def _load_memory() -> None:
+    """进程启动时恢复上次落盘的群金额记忆（过滤已过期的）。"""
+    global _loaded
+    if _loaded:
+        return
+    _loaded = True
+    try:
+        data = json.loads(Path(MEMORY_PATH).read_text())
+        now = time.time()
+        for k, v in (data.get("by_chat") or {}).items():
+            try:
+                val, ts = float(v[0]), float(v[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if now - ts <= _AMOUNT_MEM_TTL:
+                _by_chat[int(k)] = (val, ts)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+
+
+def _save_memory(force: bool = False) -> None:
+    """原子落盘，按 2 秒节流（该群消息量极大，不能每条都写）。"""
+    global _last_save
+    now = time.time()
+    if not force and now - _last_save < 2.0:
+        return
+    _last_save = now
+    try:
+        payload = {"by_chat": {str(k): list(v) for k, v in _by_chat.items()}}
+        tmp = MEMORY_PATH + ".tmp"
+        Path(tmp).write_text(json.dumps(payload))
+        os.replace(tmp, MEMORY_PATH)
+    except OSError:
+        pass
 
 
 def _source_ids(msg) -> set[int]:
@@ -87,7 +130,7 @@ def _matches(rule: dict, ids: set[int], names: set[str], text_l: str,
 
 
 def _amount_from_text(text: str):
-    """原文兜底：去零宽字符后按「总金额：X」提取，返回 (数值, 币种) 或 (None, None)。"""
+    """原文兜底：去零宽字符后提取红包金额，返回 (数值, 币种) 或 (None, None)。"""
     m = _TOTAL_TEXT_RE.search(_ZERO_WIDTH_RE.sub("", text or ""))
     if not m:
         return None, None
@@ -105,7 +148,7 @@ def _gc(now: float, force: bool = False) -> None:
 
 
 def remember_amount(chat_id, msg_id, text: str) -> None:
-    """红包首发消息含「总金额：X」就记住，供后续编辑/回执消息沿用。
+    """红包首发消息含金额就记住，供后续编辑/回执消息沿用。
 
     由 grabber 在 classify 之前调用：首发红包消息即使被判「未识别红包」
     提前 return，金额也已经入缓存，不会丢。
@@ -120,23 +163,29 @@ def remember_amount(chat_id, msg_id, text: str) -> None:
         cid = int(chat_id)
     except (TypeError, ValueError):
         return
-    now = time.monotonic()
+    now = time.time()
+    _load_memory()
     _by_chat[cid] = (value, now)
     try:
         _by_msg[(cid, int(msg_id))] = (value, now)
     except (TypeError, ValueError):
         pass
     _gc(now)
+    _save_memory()
 
 
 def reset_memory() -> None:
-    """测试用：清空金额记忆。"""
+    """测试用：清空金额记忆并重置落盘状态。"""
+    global _loaded, _last_save
     _by_msg.clear()
     _by_chat.clear()
+    _loaded = False
+    _last_save = 0.0
 
 
 def _mem_amount(chat_id, msg_id):
-    now = time.monotonic()
+    _load_memory()
+    now = time.time()
     try:
         cid = int(chat_id)
     except (TypeError, ValueError):
