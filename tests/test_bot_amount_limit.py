@@ -14,13 +14,15 @@ BOT_ID = 8964592069
 RULES = {"rules": [{"bot_id": BOT_ID, "username": "wuer", "min_total": 3000}]}
 
 
-def fake_msg(via=None, sender_id=None, uname=None, text=""):
+def fake_msg(via=None, sender_id=None, uname=None, text="", chat_id=None, msg_id=None):
     return SimpleNamespace(
         via_bot_id=via,
         from_id=SimpleNamespace(user_id=sender_id) if sender_id else None,
         via_bot=SimpleNamespace(username=uname) if uname else None,
         sender=None,
         raw_text=text,
+        chat_id=chat_id,
+        id=msg_id,
     )
 
 
@@ -35,9 +37,11 @@ class BotAmountLimit(unittest.TestCase):
         self.path.write_text(json.dumps(RULES))
         self.p = patch.object(BL, "CONFIG_PATH", str(self.path))
         self.p.start()
+        BL.reset_memory()
 
     def tearDown(self):
         self.p.stop()
+        BL.reset_memory()
         self.tmp.cleanup()
 
     def _check(self, m, r, text=""):
@@ -71,8 +75,26 @@ class BotAmountLimit(unittest.TestCase):
         text = "🧧恭喜发财🧧\n总金额：100.00 ，剩余：5/666\n\n@wuer\n8964592069"
         self.assertIsNotNone(self._check(fake_msg(), fake_rp("100"), text))
 
-    def test_unknown_amount_allowed(self):
-        """编辑/回执消息没有金额行：识别不出就不拦，避免误杀。"""
+    def test_match_by_chat_id_fallback(self):
+        """群里红包由匿名/频道身份发出，sender、via_bot、from_id 全空，按群 ID 兜底。"""
+        self.path.write_text(json.dumps({"rules": [
+            {"bot_id": BOT_ID, "username": "wuer", "chat_ids": [-1003943399267],
+             "min_total": 3000}]}))
+        m = fake_msg(chat_id=-1003943399267, msg_id=777)
+        self.assertIn("低于 3000", self._check(m, fake_rp("100")))
+        # 别的群不受影响
+        self.assertIsNone(self._check(fake_msg(chat_id=-100999), fake_rp("100")))
+
+    def test_unknown_amount_skipped_by_default(self):
+        """保守默认：完全拿不到金额时跳过，不再无条件放行。"""
+        r = self._check(fake_msg(via=BOT_ID), fake_rp(None))
+        self.assertIsNotNone(r)
+        self.assertIn("无法识别总金额", r)
+
+    def test_on_unknown_allow_switch(self):
+        self.path.write_text(json.dumps({"rules": [
+            {"bot_id": BOT_ID, "username": "wuer", "min_total": 3000,
+             "on_unknown": "allow"}]}))
         self.assertIsNone(self._check(fake_msg(via=BOT_ID), fake_rp(None)))
 
     def test_on_unknown_skip_switch(self):
@@ -126,6 +148,7 @@ class BotAmountLimit(unittest.TestCase):
         from core import grabber
         src = inspect.getsource(grabber)
         self.assertGreaterEqual(src.count("check_bot_limit("), 2)
+        self.assertIn("remember_amount(", src)
 
 
 if __name__ == "__main__":

@@ -1,16 +1,32 @@
 """按「来源 bot」设置红包总金额下限（server-local 配置，全局生效）。
 
 配置文件 /opt/ngzy-plus-config/bot-amount-limits.json，格式：
-{"rules": [{"bot_id": 8964592069, "username": "wuer", "min_total": 3000}]}
+{"rules": [{"bot_id": 8964592069, "username": "wuer",
+            "chat_ids": [-1003943399267], "min_total": 3000,
+            "on_unknown": "skip"}]}
 
-命中规则后：总金额 < min_total → 跳过；总金额解析不出 → 放行（沿用系统
-「识别不出不拦」原则，红包 bot 的编辑/回执消息常不带金额行，不能因此误杀）；
-未命中任何规则 → 放行，不影响其他 bot、其他群、其他钱包。
-识别来源用三条线索（任一命中即可）：via_bot_id / 发送者 user_id /
-via_bot 或 sender 的 username，以及消息正文里的 @username。
+命中规则后：总金额 < min_total → 跳过；总金额 ≥ min_total → 放行；
+完全拿不到金额 → 由 on_unknown（allow/skip）决定；未命中任何规则 → 放行。
+
+来源识别（任一命中即可）：via_bot_id / 发送者 user_id / via_bot 或
+sender 的 username / 正文里的 @username / 规则显式配置的 chat_ids。
+chat_ids 是必要兜底：群里首发红包常由 bot 以匿名/频道身份发出，
+sender、via_bot、from_id 全为空，只能靠群 ID 定位来源。
+
+金额来源（按优先级）：
+  1. rp.amount_text（detector 解析出的「总金额」）
+  2. 当前消息原文「总金额：X」兜底解析（去零宽反爬字符）
+  3. 本群最近一次「总金额：X」记忆缓存
+
+第 3 步是关键：红包雨 bot 把金额写在**首发消息**里，随后把消息编辑成
+「点击抢红包 / 窗口验证码」形态再触发领取，编辑后的消息不含金额行，
+首发消息本身又常因 rp=None 在过滤链之前就 return。因此 grabber 在拿到
+任何消息正文时都会调用 remember_amount() 记住金额，后续消息（即使正文
+无金额）沿用同一 (chat_id, msg_id) 或同群最近金额判定。
 """
 import json
 import re
+import time
 from pathlib import Path
 
 from core.filters import parse_amount
@@ -20,6 +36,11 @@ _ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u2060\ufeff]")
 _TOTAL_TEXT_RE = re.compile(r"总金额[:：]?\s*([\d,]+(?:\.\d+)?)")
 
 CONFIG_PATH = "/opt/ngzy-plus-config/bot-amount-limits.json"
+
+# 金额记忆：按 (chat_id, msg_id) 精确关联编辑消息，按 chat_id 兜底同群最近一波
+_AMOUNT_MEM_TTL = 600.0
+_by_msg: dict[tuple[int, int], tuple[float, float]] = {}
+_by_chat: dict[int, tuple[float, float]] = {}
 
 
 def _source_ids(msg) -> set[int]:
@@ -47,7 +68,8 @@ def _source_names(msg, rp) -> set[str]:
     return names
 
 
-def _matches(rule: dict, ids: set[int], names: set[str], text_l: str) -> bool:
+def _matches(rule: dict, ids: set[int], names: set[str], text_l: str,
+             chat_id=None) -> bool:
     try:
         bid = int(rule.get("bot_id") or 0)
     except (TypeError, ValueError):
@@ -55,9 +77,13 @@ def _matches(rule: dict, ids: set[int], names: set[str], text_l: str) -> bool:
     if bid and bid in ids:
         return True
     uname = str(rule.get("username") or "").lstrip("@").lower()
-    if not uname:
-        return False
-    return uname in names or ("@" + uname) in text_l
+    if uname and (uname in names or ("@" + uname) in text_l):
+        return True
+    # 群 ID 兜底：频道/匿名消息常常 sender、via_bot、from_id 全为空
+    cids = rule.get("chat_ids") or []
+    if chat_id is not None and any(str(c) == str(chat_id) for c in cids):
+        return True
+    return False
 
 
 def _amount_from_text(text: str):
@@ -66,6 +92,67 @@ def _amount_from_text(text: str):
     if not m:
         return None, None
     return parse_amount(m.group(1))
+
+
+def _gc(now: float, force: bool = False) -> None:
+    """清理过期记忆，避免长跑进程无限增长；消息量大，按阈值节流。"""
+    if not force and len(_by_msg) < 512:
+        return
+    for store in (_by_msg, _by_chat):
+        for k in [k for k, (_, ts) in store.items()
+                  if now - ts > _AMOUNT_MEM_TTL]:
+            store.pop(k, None)
+
+
+def remember_amount(chat_id, msg_id, text: str) -> None:
+    """红包首发消息含「总金额：X」就记住，供后续编辑/回执消息沿用。
+
+    由 grabber 在 classify 之前调用：首发红包消息即使被判「未识别红包」
+    提前 return，金额也已经入缓存，不会丢。
+    只在文本同时带红包特征时才记，避免群聊里随口一句「总金额：100」污染缓存。
+    """
+    if not text or not any(k in text for k in ("红包", "剩余", "点击抢", "领取")):
+        return
+    value, _ = _amount_from_text(text)
+    if value is None:
+        return
+    try:
+        cid = int(chat_id)
+    except (TypeError, ValueError):
+        return
+    now = time.monotonic()
+    _by_chat[cid] = (value, now)
+    try:
+        _by_msg[(cid, int(msg_id))] = (value, now)
+    except (TypeError, ValueError):
+        pass
+    _gc(now)
+
+
+def reset_memory() -> None:
+    """测试用：清空金额记忆。"""
+    _by_msg.clear()
+    _by_chat.clear()
+
+
+def _mem_amount(chat_id, msg_id):
+    now = time.monotonic()
+    try:
+        cid = int(chat_id)
+    except (TypeError, ValueError):
+        return None
+    hit = None
+    if msg_id is not None:
+        try:
+            hit = _by_msg.get((cid, int(msg_id)))
+        except (TypeError, ValueError):
+            hit = None
+    if hit and now - hit[1] <= _AMOUNT_MEM_TTL:
+        return hit[0]
+    hit = _by_chat.get(cid)
+    if hit and now - hit[1] <= _AMOUNT_MEM_TTL:
+        return hit[0]
+    return None
 
 
 def check_bot_limit(msg, rp, run, text: str = ""):
@@ -80,11 +167,12 @@ def check_bot_limit(msg, rp, run, text: str = ""):
     if not rules:
         return None
 
+    chat_id = getattr(msg, "chat_id", None)
     ids = _source_ids(msg)
     names = _source_names(msg, rp)
     text_l = (text or "").lower()
     hit = next((r for r in rules if isinstance(r, dict)
-                and _matches(r, ids, names, text_l)), None)
+                and _matches(r, ids, names, text_l, chat_id)), None)
     if hit is None:
         return None
 
@@ -99,10 +187,16 @@ def check_bot_limit(msg, rp, run, text: str = ""):
     if value is None:
         value, currency = _amount_from_text(text)
     if value is None:
-        # 编辑/回执/入口消息常无金额行：默认不拦（可配 on_unknown=skip 改保守）
-        if str(hit.get("on_unknown", "allow")).lower() == "skip":
-            return f"来源 bot 金额策略：无法识别总金额，跳过（下限 {limit:g}）"
-        return None
+        # 编辑/回执消息常无金额行 → 沿用本群首发消息记住的总金额
+        value = _mem_amount(chat_id, getattr(msg, "id", None))
+        currency = None
+    if value is None:
+        # 完全拿不到金额：默认保守跳过（宁可不抢也不放过小包），
+        # 可配 on_unknown=allow 放行。正常流程下首发消息已把金额写入缓存，
+        # 不会走到这里。
+        if str(hit.get("on_unknown", "skip")).lower() == "allow":
+            return None
+        return f"来源 bot 金额策略：无法识别总金额，跳过（下限 {limit:g}）"
     if value < limit:
         return (f"来源 bot 金额策略：总金额 {value:g}{currency or ''} "
                 f"低于 {limit:g}")

@@ -937,6 +937,13 @@ class OKPayGrabber:
         msg = event.message
         text = getattr(msg, "text", None) or getattr(msg, "raw_text", None) or ""
 
+        # 来源 bot 金额策略：先把首发消息里的「总金额：X」记进缓存。
+        # 红包雨 bot 常把带金额的首发消息编辑成「点击抢红包 / 验证码」形态，
+        # 编辑后的消息不含金额行；首发消息本身也可能 rp=None 在过滤链前 return。
+        # 这里在 classify 之前无条件记忆，后续消息即可沿用该总金额判定。
+        from .bot_limits import remember_amount
+        remember_amount(getattr(msg, "chat_id", None), getattr(msg, "id", None), text)
+
         # 最高规格：陷阱词（测挂/真人勿抢）无条件忽略，凌驾所有规则，
         # 不领取/不通知/不广播/不打日志（连 debug 都不打，避免刷屏）
         from .detector import is_trap
