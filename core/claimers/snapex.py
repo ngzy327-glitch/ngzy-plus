@@ -11,6 +11,11 @@
           d) "请点出 **和别的不一样** 的那个"              → 5 同 1 异，点唯一的那个
           e) "下面有几个 🧧？\n\n🐱 🧧 ⚽ ⚽ 🐱 🧧"       → 数字按钮，点目标 emoji 个数
         按钮 data 形如 b'hb:hc:<token>:<idx>'，只从按钮自身取，绝不猜。
+        a/e 的答案选项也可能写成汉字/大写数字（六、陸、贰拾），按数值等价匹配。
+    → 另一种验证（无按钮，需直接发文字答案）：
+        "九减三等于几？请直接回复答案（阿拉伯数字或汉字）"
+        → 算出结果后 send_message 发 "6"；若 bot 要求汉字则发 "六"；
+          答错/超时提示再试时，自动换另一种格式重发（最多 2 次）。
     → "✅ 验证通过，正在抢……"                     （进行中，忽略，继续等）
     → "🧧 **抢到了！** … **$1.15**，已存入奖金余额。…"  （正式回执）
       或 "你已经抢过这个红包了：**$1.15**。"
@@ -124,11 +129,39 @@ _EMOJI_BY_WORD = {
 # 中文数字 / 运算符
 _CN_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "兩": 2,
               "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+# 大写/繁体数字 → 简体，供 _cn_number 统一解析（答案按钮可能是「陆」「贰拾」）
+_CN_ALIAS = str.maketrans({
+    "壹": "一", "貮": "二", "贰": "二", "貳": "二", "叁": "三", "參": "三",
+    "肆": "四", "伍": "五", "陆": "六", "陸": "六", "柒": "七", "捌": "八",
+    "玖": "九", "拾": "十", "佰": "百", "兩": "两", "兩": "两",
+})
+_CN_DIGITS_SIMPLE = "零一二三四五六七八九"
 _OP_WORDS = (("加上", "+"), ("减去", "-"), ("乘以", "*"), ("除以", "/"),
              ("加", "+"), ("减", "-"), ("乘", "*"), ("除", "/"),
              ("＋", "+"), ("－", "-"), ("×", "*"), ("✖", "*"),
              ("÷", "/"), ("−", "-"))
 _CN_NUM_RE = re.compile(r"[零〇一二两兩三四五六七八九十百]+")
+# 题目行里只保留「数字/中文数字/运算符/空白」，其余说明文字（等于几、
+# 请用汉字回答、答案格式…）全部剔除，避免污染算式求解。
+_MATH_KEEP_RE = re.compile(
+    r"[^0-9零〇一二两兩三四五六七八九十百廿卅壹贰叁肆伍陆柒捌玖拾佰"
+    r"加减去乘除以減＋－＊／+\-*/×✖÷\s]")
+_MATH_TOKEN = (r"[0-9零〇一二两兩三四五六七八九十百廿卅壹贰叁肆伍陆柒捌玖拾佰]+")
+_MATH_OP = (r"(?:乘以|除以|加上|减去|乘以|加|减|減|乘|除|"
+            r"＋|－|×|✖|÷|−|\+|\-|\*|/)")
+_MATH_PAIR_RE = re.compile(rf"({_MATH_TOKEN})\s*({_MATH_OP})\s*({_MATH_TOKEN})")
+# 明确要求「用汉字/中文」作答时，文字答案优先发汉字，答错再换阿拉伯数字。
+# 注意「阿拉伯数字或汉字」只是说明两者皆可，不算明确要求，仍默认发阿拉伯数字。
+_CN_ANSWER_HINT = ("请用汉字", "請用漢字", "用汉字回答", "用漢字回答",
+                   "汉字作答", "漢字作答", "请用中文", "請用中文",
+                   "用中文回答", "中文数字作答", "中文數字作答",
+                   "大写数字", "大寫數字")
+# 文字作答型验证的提示词（配合算式/计数关键词才认定为验证题）
+_TEXT_VERIFY_KW = ("请输入", "請輸入", "输入答案", "輸入答案", "直接回复",
+                   "直接回覆", "回复答案", "回覆答案", "发送答案", "發送答案",
+                   "请回答", "請回答", "打字", "汉字", "漢字", "阿拉伯",
+                   "输入消息", "輸入消息")
+_QUESTION_KW = ("等于几", "等于多少", "是多少", "下面有几个", "请回答", "請回答")
 
 
 def parse_amount(text: str) -> str | None:
@@ -173,9 +206,18 @@ def _word_to_emoji(word: str) -> str | None:
 
 
 def _cn_number(s: str) -> int | None:
-    """中文数字串 → int：二 / 十 / 十一 / 二十 / 二十五 / 一百零五。"""
+    """中文数字串 → int：二 / 十 / 十一 / 二十 / 二十五 / 一百零五 / 陆 / 廿。
+
+    兼容繁体与大写数字（壹贰叁…拾佰）、廿/卅/卌。
+    """
     if s.isdigit():
         return int(s)
+    s = str(s or "").translate(_CN_ALIAS)
+    # 廿 20 / 卅 30 / 卌 40（可带个位：廿三 = 23）
+    for ch, base in (("廿", 20), ("卅", 30), ("卌", 40)):
+        if s.startswith(ch):
+            rest = s[1:]
+            return base + (_cn_number(rest) if rest else 0) if rest else base
     if "百" in s:
         left, _, right = s.partition("百")
         hundreds = _CN_DIGITS.get(left, 1) if left else 1
@@ -198,6 +240,44 @@ def _cn_number(s: str) -> int | None:
     return None
 
 
+def to_cn_number(n: int) -> str:
+    """阿拉伯数字 → 汉字数字：6 → '六'，11 → '十一'，25 → '二十五'。
+
+    文字作答型验证里，bot 可能要求用汉字回答；大数直接退回阿拉伯数字。
+    """
+    if n < 0:
+        return "负" + to_cn_number(-n)
+    if n < 10:
+        return _CN_DIGITS_SIMPLE[n]
+    if n < 20:
+        return "十" + (_CN_DIGITS_SIMPLE[n - 10] if n > 10 else "")
+    if n < 100:
+        tens, ones = divmod(n, 10)
+        return _CN_DIGITS_SIMPLE[tens] + "十" + (_CN_DIGITS_SIMPLE[ones] if ones else "")
+    if n < 1000:
+        hundreds, rest = divmod(n, 100)
+        head = _CN_DIGITS_SIMPLE[hundreds] + "百"
+        if not rest:
+            return head
+        if rest < 10:
+            return head + "零" + _CN_DIGITS_SIMPLE[rest]
+        return head + to_cn_number(rest)
+    return str(n)
+
+
+def _button_number(label: str) -> int | None:
+    """按钮文字 → 数值：'6' / '06' / '六' / '陸' / '贰拾' 都认。"""
+    s = _ZERO_WIDTH_RE.sub("", str(label or "")).strip()
+    if not s:
+        return None
+    if re.fullmatch(r"-?\d+", s):
+        return int(s)
+    if re.fullmatch(r"[零〇一二两兩三四五六七八九十百廿卅"
+                    r"壹贰貳叁參肆伍陆陸柒捌玖拾佰]+", s):
+        return _cn_number(s)
+    return None
+
+
 def _normalize_math(expr: str) -> str:
     """中文/阿拉伯混排算式 → ASCII 算式：'二减二 等于几？' → '2 - 2'。"""
     s = expr.replace("**", "").strip()
@@ -209,6 +289,44 @@ def _normalize_math(expr: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+def _op_norm(op: str) -> str | None:
+    """运算符（含中文词）→ ASCII 运算符。"""
+    for w, sym in _OP_WORDS:
+        if op == w:
+            return sym
+    return op if op in ("+", "-", "*", "/") else None
+
+
+def _is_int_answer(v) -> bool:
+    return v is not None and re.fullmatch(r"-?\d+", str(v)) is not None
+
+
+def _quiz_answer(question: str) -> str | None:
+    """从题目行解出算式答案（阿拉伯数字字符串）。
+
+    兼容三类写法：
+      "**九减三** 等于几？"                      → 6
+      "**9 − 3** 等于几？"                       → 6
+      "请回答：九减三等于几？答案用阿拉伯数字或汉字" → 6（说明文字被剔除）
+    先按整行归一化走链式算式（支持 a+b+c），失败再精确抠二元算式。
+    """
+    cleaned = _MATH_KEEP_RE.sub("", (question or "").replace("**", ""))
+    norm = _normalize_math(cleaned)
+    ans = solve_expr(f"{norm} = ?") if norm else None
+    if _is_int_answer(ans):
+        return str(ans)
+    for m in _MATH_PAIR_RE.finditer(question or ""):
+        a = _cn_number(m.group(1))
+        b = _cn_number(m.group(3))
+        op = _op_norm(m.group(2))
+        if a is None or b is None or op is None:
+            continue
+        v = solve_expr(f"{a} {op} {b} = ?")
+        if _is_int_answer(v):
+            return str(v)
+    return None
+
+
 def _quiz_line(text: str) -> str:
     """取出题目行（去掉 **Markdown** 星号）。"""
     for line in (text or "").splitlines():
@@ -217,6 +335,52 @@ def _quiz_line(text: str) -> str:
                                 "是多少", "不一样")):
             return s
     return ""
+
+
+def _text_quiz_line(text: str) -> str:
+    """文字作答验证的题目行：优先问句行，其次含算式/计数关键词的行。"""
+    lines = [(ln or "").replace("**", "").strip() for ln in (text or "").splitlines()]
+    for s in lines:
+        if any(k in s for k in _QUESTION_KW):
+            return s
+    for s in lines:
+        if _MATH_PAIR_RE.search(s) or "下面有几个" in s:
+            return s
+    return ""
+
+
+def solve_text_verify(text: str) -> tuple[str | None, str | None, str, str]:
+    """解「直接发文字答案」型验证题。
+
+    返回 (阿拉伯数字答案, 汉字答案, 原因, 题型)。
+    解不出返回 (None, None, reason, kind) —— 调用方绝不盲发。
+    支持算式题（中文/阿拉伯数字）与计数题；点选/找不同题无法文字作答。
+    """
+    q = _text_quiz_line(text)
+    if not q:
+        return None, None, "未提取到文字验证题目行", "unknown"
+
+    # 计数题：下面有几个 X？ + 一行 emoji
+    if "下面有几个" in q:
+        m = re.search(r"下面有几个\s*(\S+?)\s*[?？]", q)
+        row = _emoji_row(text)
+        if not m or not row:
+            return None, None, f"计数题无法提取目标/emoji 串: {q!r}", "count"
+        target = m.group(1)
+        count = sum(1 for p in row if _emoji_key(p) == _emoji_key(target))
+        if count <= 0:
+            return None, None, f"计数题目标 {target!r} 在 {row} 中出现 0 次", "count"
+        return str(count), to_cn_number(count), "", "count"
+
+    # 算式题：等于几 / 等于多少 / 是多少 / 请回答
+    if _MATH_PAIR_RE.search(q):
+        ans = _quiz_answer(q)
+        if ans is None:
+            return None, None, f"文字算式无法求解: {q!r}", "math"
+        n = int(ans)
+        return str(n), to_cn_number(n), "", "math"
+
+    return None, None, f"未知文字验证题型: {q!r}", "unknown"
 
 
 def _emoji_row(text: str) -> list[str] | None:
@@ -244,13 +408,18 @@ def _callback_buttons(buttons) -> list[tuple[str, bytes]]:
 
 
 def _match_button(cbs: list[tuple[str, bytes]], want: str):
-    """按文字找按钮：emoji 用归一化比较，数字允许去前导零。"""
+    """按文字找按钮：emoji 用归一化比较；数字支持阿拉伯/汉字/大写等价。
+
+    '6' == '06' == '六' == '陸'，即答案选项写成汉字数字时也能点中。
+    """
     wk = _emoji_key(want)
+    wn = _button_number(wk)
     for label, data in cbs:
         lk = _emoji_key(label)
         if lk == wk:
             return data, label
-        if lk.isdigit() and wk.isdigit() and int(lk) == int(wk):
+        ln = _button_number(lk)
+        if ln is not None and wn is not None and ln == wn:
             return data, label
     return None, None
 
@@ -294,12 +463,11 @@ def solve_verify(text: str, buttons) -> tuple[bytes | None, str, str, str]:
         return None, "", (f"计数答案 {count} 不在按钮选项中: "
                           f"{[l for l, _ in cbs]}"), "count"
 
-    # a) 算式题：等于几 / 等于多少 / 是多少
+    # a) 算式题：等于几 / 等于多少 / 是多少（含中文数字、带说明文字）
     if "等于几" in q or "等于多少" in q or "是多少" in q:
-        norm = _normalize_math(q)
-        answer = solve_expr(f"{norm} = ?") if norm else None
+        answer = _quiz_answer(q)
         if answer is None:
-            return None, "", f"算式无法求解: {q!r} → {norm!r}", "math"
+            return None, "", f"算式无法求解: {q!r}", "math"
         data, label = _match_button(cbs, answer)
         if data:
             return data, label, "", "math"
@@ -325,8 +493,25 @@ def solve_verify(text: str, buttons) -> tuple[bytes | None, str, str, str]:
 
 
 def is_verify_message(text: str) -> bool:
-    """是否为「抢之前，先做个小验证」题（不是到账/进行中回执）。"""
-    return "先做个小验证" in (text or "") or "抢之前" in (text or "")
+    """是否为验证题（不是到账/进行中回执）。
+
+    两类：① 「抢之前，先做个小验证」按钮题；② 要求直接发文字答案的
+    新题型（提示词 + 算式/计数问句同时出现），例如
+    「请回答：九减三等于几？答案用阿拉伯数字或汉字」。
+    """
+    t = text or ""
+    if "先做个小验证" in t or "抢之前" in t:
+        return True
+    if any(k in t for k in _TEXT_VERIFY_KW) and any(k in t for k in _QUESTION_KW):
+        return True
+    # 兜底：带问句且不是明确回执 → 按验证题处理，覆盖 bot 换了提示文案的情况。
+    # （解不出时不会盲发答案，只会告警放弃，所以宁可多认不可漏认。）
+    if any(k in t for k in _QUESTION_KW) and not any(
+            k in t for k in ("抢到了", "已存入", "到账", "到帳", "还差",
+                             "未抢到", "没抢到", "答错", "答錯", "验证通过",
+                             "驗證通過", "已经抢过", "手慢", "已抢完")):
+        return True
+    return False
 
 
 class SnapexClaimer:
@@ -356,7 +541,7 @@ class SnapexClaimer:
             opts = " / ".join(str(btn_text(b)) for b in buttons) or "（无）"
             body = (
                 "⚠️ SnapEX 私聊验证未覆盖 · 本次已放弃领取\n"
-                f"题型：{kind}\n原因：{reason}\n\n"
+                f"题型：{kind}（按钮题 / 文字作答题均可能）\n原因：{reason}\n\n"
                 f"题目原文：\n{(text or '')[:400]}\n\n"
                 f"按钮选项：{opts}\n\n"
                 "请把这条消息转发给开发，补齐中文词→emoji 映射或新题型规则；"
@@ -392,6 +577,23 @@ class SnapexClaimer:
         retry_seen: set[tuple[int, str]] = set()
         retries = [0]
         tasks: list[asyncio.Task] = []
+        # 文字作答型验证：没有 inline 按钮，需把答案当普通消息发给 bot。
+        # 题目可能接受阿拉伯数字或汉字，答错时按未试过的格式再发一次。
+        text_state: dict = {"active": False, "answers": [], "tried": set()}
+
+        async def _send_text_answer(msg, text: str, answer: str | None = None) -> None:
+            """把算式/计数答案以纯文本发给 bot（绝不盲发，只发已解出的答案）。"""
+            if answer is None:
+                answer = next((a for a in text_state["answers"]
+                               if a not in text_state["tried"]), None)
+            if not answer:
+                return
+            text_state["tried"].add(answer)
+            try:
+                await self.client.send_message(entity, answer)
+                log.info(f"🧩 SnapEX 文字验证已答 → {answer!r}")
+            except Exception as e:
+                log.warning(f"SnapEX 文字验证答案发送失败: {e}")
 
         async def _click_retry(msg, text: str) -> None:
             """答错可重试：点 bot 给的「🧧 抢红包」按钮，重新进入流程。"""
@@ -413,6 +615,27 @@ class SnapexClaimer:
 
         async def _solve_and_click(msg, text: str) -> None:
             buttons = list(iter_buttons(msg))
+            # 新题型：消息不带可点 callback 按钮 → 直接把答案发成文字消息。
+            # 题目「九减三等于几」，答案可用阿拉伯数字或汉字，两种都备好。
+            if not _callback_buttons(buttons):
+                ar, cn, reason, kind = solve_text_verify(text)
+                if ar is None:
+                    log.warning(f"🧩 SnapEX 文字验证未解出 [{kind}]: {reason}")
+                    tm["feedback"] = f"文字验证未解出（{kind}）：{reason}"
+                    await self._notify_verify_issue(text, buttons, reason, kind)
+                    if not fut.done():
+                        fut.set_result(("verify_fail", reason))
+                    return
+                prefer_cn = any(k in text for k in _CN_ANSWER_HINT)
+                order: list[str] = []
+                for a in ((cn, ar) if prefer_cn else (ar, cn)):
+                    if a and a not in order:
+                        order.append(a)
+                text_state.update({"active": True, "answers": order,
+                                   "tried": set()})
+                await _send_text_answer(msg, text)
+                return
+
             data, label, reason, kind = solve_verify(text, buttons)
             if data is None:
                 log.warning(f"🧩 SnapEX 验证未解出 [{kind}]: {reason}")
@@ -455,14 +678,23 @@ class SnapexClaimer:
                                   time.time() + min(18.0, base_window))
                 tasks.append(asyncio.create_task(_solve_and_click(msg, text)))
                 return
-            # 2) 答错可重试 → 点「抢红包」按钮，继续等（最多 2 次）
-            if (any(k in text for k in _RETRY_KW) and retries[0] < 2
-                    and key not in retry_seen):
+            # 2) 答错/可重试：文字验证先换另一种答案格式，否则点「抢红包」
+            retry_like = (any(k in text for k in _RETRY_KW)
+                          or (text_state["active"]
+                              and any(k in text for k in _FAIL_KW)))
+            if (retry_like and retries[0] < 2 and key not in retry_seen):
                 retry_seen.add(key)
                 retries[0] += 1
                 deadline[0] = max(deadline[0],
                                   time.time() + min(18.0, base_window))
-                tasks.append(asyncio.create_task(_click_retry(msg, text)))
+                nxt = next((a for a in text_state["answers"]
+                            if a not in text_state["tried"]), None)
+                if text_state["active"] and nxt:
+                    log.info("🔁 SnapEX 文字验证答错，换答案格式重试")
+                    tasks.append(asyncio.create_task(
+                        _send_text_answer(msg, text, nxt)))
+                else:
+                    tasks.append(asyncio.create_task(_click_retry(msg, text)))
                 return
             # 3) 菜单/欢迎/「验证通过，正在抢……」都不是结果，继续等
             if any(k in text for k in _IGNORE_KW):
