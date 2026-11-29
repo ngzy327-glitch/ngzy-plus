@@ -29,10 +29,15 @@
 与按钮选项推给通知机器人，便于补中文词→emoji 映射；按题目文本做 30 分钟去重。
 """
 import asyncio
+import base64
 import hashlib
+import io
+import json
 import logging
+import os
 import re
 import time
+import weakref
 from collections import Counter
 
 from telethon import events
@@ -514,6 +519,226 @@ def is_verify_message(text: str) -> bool:
     return False
 
 
+# ── 千问视觉答题：AI 主答，规则兜底 ──────────────────────────────────
+# 规则表解「请点：XX」这类题时会因中文词→emoji 映射不全/误命中而答错，
+# 且 bot 会累计「今天答错太多次」。改为把整道题（文本 + 按钮选项）连同
+# 渲染出的题面图一起交给千问视觉，让模型只给【答案内容】。
+# 关键：不让模型猜「第几个按钮」——实盘回放里模型猜编号只有 7/11
+# （乱序数字按钮、汉字数字「六」、计数题极易点错）；改成模型只出答案值、
+# 由 _resolve_answer 用确定性规则映射到按钮后，同一批题 11/11。
+# 复用 webapp/vbipay 那套 VISION_* 配置（dashscope 兼容模式，qwen vl）。
+_AI_PROMPT = """你是 Telegram 红包机器人的「人机验证」解题器。请解题，只给出【答案内容】，不要选按钮编号、不要解释。
+
+题目原文：
+{quiz}
+
+按钮选项（仅供参考，不需要你数编号）：
+{options}
+
+按题型给出答案：
+- 算式题（"X 加/减/乘/除 Y 等于几"，数字可能是汉字或阿拉伯数字）：算出结果，只输出结果的阿拉伯数字，如 6
+- 计数题（"下面有几个 X？" 后跟一行 emoji）：数出目标 emoji 出现的次数，只输出次数的阿拉伯数字
+- 点选图标（"请点：老虎" / "请点出 红包"）：输出该物体对应的单个 emoji，如 🐯
+- 找不同（"请点出和别的不一样的那个"）：输出那个唯一与其他选项不同的 emoji
+- 没有按钮、要求直接回复文字答案：输出答案数值
+
+严格只输出一行 JSON，不要解释、不要 markdown 代码块、不要按钮编号：
+{{"answer": "答案"}}"""
+
+_FONT_PATHS = (
+    "/usr/share/fonts/noto-cjk/NotoSansCJKsc-Regular.otf",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+)
+_ai_client = None
+_ai_client_tried = False
+_AI_SEM: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+_AI_CACHE: dict[str, tuple[float, dict]] = {}
+_AI_TTL = 20.0
+
+
+def _ai_enabled() -> bool:
+    return os.getenv("SNAPEX_AI_VERIFY", "1") != "0"
+
+
+def _ai_model() -> str:
+    try:
+        from core.config import config
+        return config.vision_model or "qwen3.8-flash"
+    except Exception:
+        return "qwen3.8-flash"
+
+
+def _get_ai_client():
+    """懒加载 AsyncOpenAI（复用 VISION_* 配置），失败返回 None。"""
+    global _ai_client, _ai_client_tried
+    if _ai_client is not None or _ai_client_tried:
+        return _ai_client
+    _ai_client_tried = True
+    try:
+        from openai import AsyncOpenAI
+        from core.config import config
+        if not getattr(config, "vision_api_key", ""):
+            log.info("🤖 未配置 VISION_API_KEY，AI 答题不可用")
+            return None
+        _ai_client = AsyncOpenAI(api_key=config.vision_api_key,
+                                 base_url=config.vision_base_url, timeout=10.0)
+        log.info(f"🤖 千问视觉答题已启用: {_ai_model()} @ {config.vision_base_url}")
+    except Exception as e:
+        log.info(f"🤖 千问视觉客户端初始化失败: {type(e).__name__}: {e}")
+    return _ai_client
+
+
+def _ai_semaphore() -> asyncio.Semaphore:
+    """按事件循环隔离的并发闸（红包雨时限制同时请求数，避免打爆 API）。"""
+    loop = asyncio.get_running_loop()
+    sem = _AI_SEM.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(6)
+        _AI_SEM[loop] = sem
+    return sem
+
+
+def _font(size: int):
+    from PIL import ImageFont
+    for p in _FONT_PATHS:
+        try:
+            return ImageFont.truetype(p, size)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+def render_verify_image(text: str, labels: list[str]) -> bytes:
+    """把验证消息渲染成题面图：题目文字 + 带编号的按钮网格。
+
+    图片只作辅助（emoji 可能受字体限制显示成方框），精确的题目与按钮
+    文字同时在文本 prompt 里给一份，模型两端信息都有。
+    """
+    from PIL import Image, ImageDraw
+    lines = [(ln or "").replace("**", "").strip()
+             for ln in (text or "").splitlines()]
+    lines = [ln for ln in lines if ln][:8]
+    f_text = _font(30)
+    f_num = _font(36)
+    top, line_h = 24, 44
+    grid_top = top + max(1, len(lines)) * line_h + 18
+    rows = (len(labels) + 2) // 3 if labels else 0
+    width, cell_w, cell_h = 720, 214, 62
+    height = grid_top + rows * (cell_h + 12) + 24
+    img = Image.new("RGB", (width, max(height, 180)), "#17212b")
+    d = ImageDraw.Draw(img)
+    for i, ln in enumerate(lines):
+        try:
+            d.text((26, top + i * line_h), ln[:42], font=f_text, fill="#e8f1ff")
+        except Exception:
+            pass
+    for i, lab in enumerate(labels):
+        r, c = divmod(i, 3)
+        x, y = 26 + c * (cell_w + 14), grid_top + r * (cell_h + 12)
+        d.rounded_rectangle([x, y, x + cell_w, y + cell_h], radius=10,
+                            fill="#2b3a4a")
+        try:
+            d.text((x + 12, y + 10), str(i + 1), font=f_num, fill="#ffd166")
+            d.text((x + 58, y + 13), str(lab)[:6], font=f_text, fill="#ffffff")
+        except Exception:
+            pass
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _parse_ai_reply(raw: str, n_buttons: int) -> dict | None:
+    """解析模型输出 → {'index': 1..N} / {'answer': ...} / {'label': ...}。"""
+    s = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.DOTALL).strip()
+    s = re.sub(r"^```(?:json)?\s*|\s*```$", "", s, flags=re.M).strip()
+    m = re.search(r"\{.*\}", s, re.DOTALL)
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group())
+    except (ValueError, TypeError):
+        return None
+    idx = data.get("index")
+    if isinstance(idx, str) and idx.isdigit():
+        idx = int(idx)
+    if isinstance(idx, int) and n_buttons and 1 <= idx <= n_buttons:
+        return {"index": idx}
+    for key in ("answer", "label"):
+        v = data.get(key)
+        if v is not None:
+            a = str(v).strip().strip("`’'\" ")
+            if a and len(a) <= 16:
+                return {key: a}
+    return None
+
+
+def _resolve_answer(value: str, cbs: list[tuple[str, bytes]]):
+    """AI 给的「答案值」→ 真实按钮 (data, label)。
+
+    AI 只负责看懂题、给出答案内容；按钮定位一律由此确定性完成，避免模型
+    在乱序按钮上数错编号。依次尝试：数值等价（6 == 06 == 六 == 陸）、
+    emoji 归一化（❤️ == ❤）、中文词→emoji（桃子 → 🍑）。
+    """
+    if not value:
+        return None, None
+    d, label = _match_button(cbs, value)
+    if d:
+        return d, label
+    emo = _word_to_emoji(value)
+    if emo and emo != value:
+        d, label = _match_button(cbs, emo)
+        if d:
+            return d, label
+    return None, None
+
+
+async def ask_ai_verify(text: str, labels: list[str]) -> dict | None:
+    """调千问视觉解一道验证题；失败/超时/无法解析返回 None（调用方回退规则）。"""
+    if not _ai_enabled():
+        return None
+    client = _get_ai_client()
+    if client is None:
+        return None
+    key = hashlib.md5(
+        ((text or "") + "|" + "|".join(labels)).encode("utf-8")).hexdigest()
+    now = time.time()
+    hit = _AI_CACHE.get(key)
+    if hit and now - hit[0] < _AI_TTL:
+        return hit[1]
+    # 选项只给文字、不给编号，避免诱导模型去数「第几个按钮」
+    opts = " / ".join(str(l) for l in labels) or "（本题没有按钮，需要直接回复文字答案）"
+    prompt = _AI_PROMPT.format(quiz=(text or "")[:600], options=opts)
+    content = []
+    try:
+        png = render_verify_image(text, labels)
+        content.append({"type": "image_url", "image_url": {
+            "url": "data:image/png;base64," + base64.b64encode(png).decode()}})
+    except Exception as e:
+        log.info(f"🤖 题面渲染失败，改为纯文本提问: {e}")
+    content.append({"type": "text", "text": prompt})
+    try:
+        async with _ai_semaphore():
+            resp = await asyncio.wait_for(
+                client.chat.completions.create(
+                    model=_ai_model(),
+                    messages=[{"role": "user", "content": content}],
+                    max_tokens=120, temperature=0.0,
+                    extra_body={"enable_thinking": False}),
+                timeout=8.0)
+        raw = (resp.choices[0].message.content or "").strip()
+    except Exception as e:
+        log.info(f"🤖 千问视觉调用失败: {type(e).__name__}: {str(e)[:120]}")
+        return None
+    parsed = _parse_ai_reply(raw, len(labels))
+    if parsed:
+        _AI_CACHE[key] = (now, parsed)
+        log.info(f"🤖 千问视觉解题 → {parsed} ｜ 原始 {raw[:80]!r}")
+    else:
+        log.info(f"🤖 千问视觉返回无法解析: {raw[:100]!r}")
+    return parsed
+
+
 class SnapexClaimer:
     """给 SnapEX bot 发 /start <红包参数>，解私聊人机验证后监听到账回执。"""
 
@@ -613,42 +838,14 @@ class SnapexClaimer:
             if not fut.done():
                 fut.set_result(("reply", text))
 
-        async def _solve_and_click(msg, text: str) -> None:
-            buttons = list(iter_buttons(msg))
-            # 新题型：消息不带可点 callback 按钮 → 直接把答案发成文字消息。
-            # 题目「九减三等于几」，答案可用阿拉伯数字或汉字，两种都备好。
-            if not _callback_buttons(buttons):
-                ar, cn, reason, kind = solve_text_verify(text)
-                if ar is None:
-                    log.warning(f"🧩 SnapEX 文字验证未解出 [{kind}]: {reason}")
-                    tm["feedback"] = f"文字验证未解出（{kind}）：{reason}"
-                    await self._notify_verify_issue(text, buttons, reason, kind)
-                    if not fut.done():
-                        fut.set_result(("verify_fail", reason))
-                    return
-                prefer_cn = any(k in text for k in _CN_ANSWER_HINT)
-                order: list[str] = []
-                for a in ((cn, ar) if prefer_cn else (ar, cn)):
-                    if a and a not in order:
-                        order.append(a)
-                text_state.update({"active": True, "answers": order,
-                                   "tried": set()})
-                await _send_text_answer(msg, text)
-                return
-
-            data, label, reason, kind = solve_verify(text, buttons)
-            if data is None:
-                log.warning(f"🧩 SnapEX 验证未解出 [{kind}]: {reason}")
-                tm["feedback"] = f"验证未解出（{kind}）：{reason}"
-                await self._notify_verify_issue(text, buttons, reason, kind)
-                if not fut.done():
-                    fut.set_result(("verify_fail", reason))
-                return
+        async def _click(msg_id: int, data: bytes, label: str,
+                         source: str) -> None:
+            """执行按钮点击并处理 callback 回执（AI / 规则共用）。"""
             try:
                 res = await self.client(functions.messages.GetBotCallbackAnswerRequest(
-                    peer=entity, msg_id=msg.id, data=data))
+                    peer=entity, msg_id=msg_id, data=data))
                 tm["verify_click"] = time.time()
-                log.info(f"🧩 SnapEX 验证已答 [{kind}] → {label!r}")
+                log.info(f"{source} SnapEX 验证已答 → {label!r}")
                 # bot 也可能把结果直接放在 callback answer 里，而不另发消息
                 reply = (getattr(res, "message", None) or "").strip()
                 if reply:
@@ -660,7 +857,84 @@ class SnapexClaimer:
                         fut.set_result(("reply", reply))
             except Exception as e:
                 # 点击失败不立刻判死：bot 可能仍会发到账回执（回调无文本也常见）
-                log.warning(f"SnapEX 验证点击异常 [{kind}]: {e}")
+                log.warning(f"SnapEX 验证点击异常 [{source}]: {e}")
+
+        async def _solve_and_click(msg, text: str) -> None:
+            buttons = list(iter_buttons(msg))
+            cbs = _callback_buttons(buttons)
+            labels = [str(btn_text(b)).strip() for b, _ in cbs]
+            # ① 千问视觉优先：规则表解「请点：XX」曾因中文词→emoji 映射
+            #    误命中/缺词而答错，bot 会累计「今天答错太多次」。
+            ai = await ask_ai_verify(text, labels)
+
+            if cbs:
+                # 规则同步算一份：纯本地零延迟，既作 AI 不可用时的兜底，
+                # 也用于记录 AI/规则分歧，便于实盘排查。
+                rule_data, rule_label, reason, kind = solve_verify(text, buttons)
+                # ① AI 主答：只取「答案值」，按钮定位交给 _resolve_answer。
+                #    兼容模型仍返回编号的旧格式：转成该按钮文字再走同一映射。
+                ai_value = ""
+                if ai:
+                    if ai.get("answer") or ai.get("label"):
+                        ai_value = str(ai.get("answer") or ai.get("label"))
+                    elif (isinstance(ai.get("index"), int)
+                          and 1 <= ai["index"] <= len(cbs)):
+                        ai_value = cbs[ai["index"] - 1][0]
+                if ai_value:
+                    d, lab = _resolve_answer(ai_value, cbs)
+                    if d:
+                        if rule_data and rule_label != lab:
+                            log.info("⚠️ SnapEX AI/规则分歧："
+                                     f"AI={lab!r} 规则={rule_label!r}，采用 AI")
+                        log.info(f"🤖 SnapEX 千问视觉 → 答案 {ai_value!r} "
+                                 f"→ 按钮 {lab!r}")
+                        await _click(msg.id, d, lab, "🤖")
+                        return
+                    log.info(f"🤖 千问视觉答案 {ai_value!r} 无法对应按钮，回退规则")
+                elif ai:
+                    log.info("🤖 千问视觉未给出有效答案，回退规则解题")
+                # ② 规则兜底（AI 未配置/超时/答案落不到按钮时仍能领）
+                if rule_data is None:
+                    log.warning(f"🧩 SnapEX 验证未解出 [{kind}]: {reason}")
+                    tm["feedback"] = f"验证未解出（{kind}）：{reason}"
+                    await self._notify_verify_issue(text, buttons, reason, kind)
+                    if not fut.done():
+                        fut.set_result(("verify_fail", reason))
+                    return
+                await _click(msg.id, rule_data, rule_label, "🧩")
+                return
+
+            # 无 inline 按钮 → 直接发文字答案
+            if ai and (ai.get("answer") or ai.get("label")):
+                ans = str(ai.get("answer") or ai.get("label")).strip()
+                alt = None
+                n = _button_number(ans)
+                if n is not None:
+                    cn = to_cn_number(n)
+                    alt = cn if ans != cn else str(n)
+                order = [a for a in (ans, alt) if a]
+                text_state.update({"active": True, "answers": order,
+                                   "tried": set()})
+                log.info(f"🤖 SnapEX 千问视觉文字答案 → {ans!r}")
+                await _send_text_answer(msg, text, ans)
+                return
+            # 规则兜底
+            ar, cn, reason, kind = solve_text_verify(text)
+            if ar is None:
+                log.warning(f"🧩 SnapEX 文字验证未解出 [{kind}]: {reason}")
+                tm["feedback"] = f"文字验证未解出（{kind}）：{reason}"
+                await self._notify_verify_issue(text, buttons, reason, kind)
+                if not fut.done():
+                    fut.set_result(("verify_fail", reason))
+                return
+            prefer_cn = any(k in text for k in _CN_ANSWER_HINT)
+            order: list[str] = []
+            for a in ((cn, ar) if prefer_cn else (ar, cn)):
+                if a and a not in order:
+                    order.append(a)
+            text_state.update({"active": True, "answers": order,
+                               "tried": set()})
+            await _send_text_answer(msg, text)
 
         async def _on_dm(ev):
             msg = ev.message

@@ -274,6 +274,13 @@ def retry_msg(text=RETRY, msg_id=100):
 
 class ClaimWithVerify(unittest.IsolatedAsyncioTestCase):
 
+    def setUp(self):
+        # AI 答题默认开启；单测里隔离掉，避免真调千问 API，
+        # 让这些用例继续验证「规则兜底」路径的原有行为。
+        p = patch.object(S, "ask_ai_verify", new=AsyncMock(return_value=None))
+        p.start()
+        self.addCleanup(p.stop)
+
     async def test_verify_then_success(self):
         c = VerifyClient([
             verify_msg(V_PICK, ["🎸", "🐯", "🌙", "✈️", "🍓", "🍎"]),

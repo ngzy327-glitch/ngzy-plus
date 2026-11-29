@@ -231,6 +231,12 @@ class TextClient:
 class ClaimTextVerify(unittest.IsolatedAsyncioTestCase):
     """完整链路：文字验证 → 发答案 → 到账回执。"""
 
+    def setUp(self):
+        # 单测隔离 AI，保持规则路径可测（生产环境 AI 默认开启）
+        p = patch.object(S, "ask_ai_verify", new=AsyncMock(return_value=None))
+        p.start()
+        self.addCleanup(p.stop)
+
     async def test_send_arabic_answer_then_success(self):
         c = TextClient([plain(V_TEXT_CN, 100), plain(REAL_REPLY, 101)])
         r = await SnapexClaimer(c).claim("snapex_game", "hb_abc", {})
@@ -298,6 +304,205 @@ class ClaimTextVerify(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(r.ok)
         self.assertEqual(c.sent, ["/start hb_abc"])
         self.assertEqual(len(c.clicks), 1)
+        self.assertEqual(c.clicks[0].data, expected_data(4))
+
+
+class AiParsing(unittest.TestCase):
+    """千问视觉输出解析 + 题面渲染（不联网）。"""
+
+    def test_parse_index(self):
+        self.assertEqual(S._parse_ai_reply('{"index": 2}', 6), {"index": 2})
+
+    def test_parse_index_as_string(self):
+        self.assertEqual(S._parse_ai_reply('{"index": "3"}', 6), {"index": 3})
+
+    def test_parse_with_think_and_code_fence(self):
+        raw = '<think>9-3=6，第2个按钮</think>\n```json\n{"index": 2}\n```'
+        self.assertEqual(S._parse_ai_reply(raw, 6), {"index": 2})
+
+    def test_parse_out_of_range_index(self):
+        self.assertIsNone(S._parse_ai_reply('{"index": 0}', 6))
+        self.assertIsNone(S._parse_ai_reply('{"index": 9}', 6))
+
+    def test_parse_text_answer(self):
+        self.assertEqual(S._parse_ai_reply('{"answer": "6"}', 0), {"answer": "6"})
+        self.assertEqual(S._parse_ai_reply('{"answer": "六"}', 0), {"answer": "六"})
+
+    def test_parse_label(self):
+        self.assertEqual(S._parse_ai_reply('{"label": "🍑"}', 6), {"label": "🍑"})
+
+    def test_parse_garbage(self):
+        self.assertIsNone(S._parse_ai_reply("我觉得应该选第二个", 6))
+        self.assertIsNone(S._parse_ai_reply("", 6))
+
+    def test_render_verify_image(self):
+        png = S.render_verify_image(V_TEXT_CN, ["3", "六", "9", "1", "12", "5"])
+        self.assertTrue(png.startswith(b"\x89PNG"))
+        self.assertGreater(len(png), 1000)
+
+
+class ClaimAiVerify(unittest.IsolatedAsyncioTestCase):
+    """AI 优先于规则；AI 不可用或结果非法时自动回退规则。"""
+
+    async def test_ai_index_rescues_rule_failure(self):
+        # 规则解不出「独角兽」（映射表缺词），AI 直接报按钮编号 → 成功
+        text = f"🧧 **抢之前，先做个小验证**\n\n请点：**独角兽**\n\n{TAIL}"
+        c = TextClient([
+            verify_msg(text, ["🍎", "🦄", "⚽", "⭐", "🍇", "🐼"], 100),
+            plain(REAL_REPLY, 101),
+        ])
+        with patch.object(S, "ask_ai_verify",
+                          new=AsyncMock(return_value={"index": 2})):
+            r = await SnapexClaimer(c).claim("snapex_game", "hb_abc", {})
+        self.assertTrue(r.ok)
+        self.assertEqual(len(c.clicks), 1)
+        self.assertEqual(c.clicks[0].data, expected_data(1))
+
+    async def test_ai_answer_matches_hanzi_button(self):
+        text = f"🧧 **抢之前，先做个小验证**\n\n**九减三** 等于几？\n\n{TAIL}"
+        c = TextClient([
+            verify_msg(text, ["三", "九", "一", "十二", "六", "五"], 100),
+            plain(REAL_REPLY, 101),
+        ])
+        with patch.object(S, "ask_ai_verify",
+                          new=AsyncMock(return_value={"answer": "6"})):
+            r = await SnapexClaimer(c).claim("snapex_game", "hb_abc", {})
+        self.assertTrue(r.ok)
+        self.assertEqual(c.clicks[0].data, expected_data(4))
+
+    async def test_ai_label_matches_emoji_button(self):
+        text = f"🧧 **抢之前，先做个小验证**\n\n请点：**桃子**\n\n{TAIL}"
+        c = TextClient([
+            verify_msg(text, ["🍇", "🍌", "🥕", "🍉", "🍑", "🌙"], 100),
+            plain(REAL_REPLY, 101),
+        ])
+        with patch.object(S, "ask_ai_verify",
+                          new=AsyncMock(return_value={"label": "🍑"})):
+            r = await SnapexClaimer(c).claim("snapex_game", "hb_abc", {})
+        self.assertTrue(r.ok)
+        self.assertEqual(c.clicks[0].data, expected_data(4))
+
+    async def test_ai_text_answer(self):
+        c = TextClient([plain(V_TEXT_CN, 100), plain(REAL_REPLY, 101)])
+        with patch.object(S, "ask_ai_verify",
+                          new=AsyncMock(return_value={"answer": "6"})):
+            r = await SnapexClaimer(c).claim("snapex_game", "hb_abc", {})
+        self.assertTrue(r.ok)
+        self.assertEqual(c.sent, ["/start hb_abc", "6"])
+
+    async def test_ai_text_answer_switches_format_on_wrong(self):
+        # AI 给阿拉伯数字，答错后自动补发汉字答案
+        c = TextClient([plain(V_TEXT_CN, 100), plain(WRONG, 101),
+                        plain(REAL_REPLY, 102)])
+        with patch.object(S, "ask_ai_verify",
+                          new=AsyncMock(return_value={"answer": "6"})):
+            r = await SnapexClaimer(c).claim("snapex_game", "hb_abc", {})
+        self.assertTrue(r.ok)
+        self.assertEqual(c.sent, ["/start hb_abc", "6", "六"])
+
+    async def test_ai_failure_falls_back_to_rule(self):
+        text = f"🧧 **抢之前，先做个小验证**\n\n**2 + 4** 等于几？\n\n{TAIL}"
+        c = TextClient([
+            verify_msg(text, ["0", "5", "2", "9", "6", "4"], 100),
+            plain(REAL_REPLY, 101),
+        ])
+        with patch.object(S, "ask_ai_verify", new=AsyncMock(return_value=None)):
+            r = await SnapexClaimer(c).claim("snapex_game", "hb_abc", {})
+        self.assertTrue(r.ok)
+        self.assertEqual(len(c.clicks), 1)
+        self.assertEqual(c.clicks[0].data, expected_data(4))
+
+    async def test_ai_invalid_index_falls_back_to_rule(self):
+        text = f"🧧 **抢之前，先做个小验证**\n\n**2 + 4** 等于几？\n\n{TAIL}"
+        c = TextClient([
+            verify_msg(text, ["0", "5", "2", "9", "6", "4"], 100),
+            plain(REAL_REPLY, 101),
+        ])
+        with patch.object(S, "ask_ai_verify",
+                          new=AsyncMock(return_value={"index": 99})):
+            r = await SnapexClaimer(c).claim("snapex_game", "hb_abc", {})
+        self.assertTrue(r.ok)
+        self.assertEqual(c.clicks[0].data, expected_data(4))
+
+
+class ResolveAnswer(unittest.TestCase):
+    """AI 答案值 → 按钮的确定性映射：数值等价 / emoji / 中文词。"""
+
+    def test_numeric_equivalence(self):
+        cbs = [(l, str(i).encode()) for i, l in
+               enumerate(["3", "六", "9", "1", "12", "5"])]
+        d, lab = S._resolve_answer("6", cbs)
+        self.assertEqual(lab, "六")
+        self.assertEqual(d, b"1")
+
+    def test_emoji_normalization(self):
+        cbs = [(l, str(i).encode()) for i, l in
+               enumerate(["🍇", "🔑", "🌸", "🐟", "🍑", "🐯"])]
+        self.assertEqual(S._resolve_answer("🍑", cbs)[1], "🍑")
+
+    def test_chinese_word_to_emoji(self):
+        cbs = [(l, str(i).encode()) for i, l in
+               enumerate(["🍇", "🔑", "🌸", "🐟", "🍑", "🐯"])]
+        self.assertEqual(S._resolve_answer("桃子", cbs)[1], "🍑")
+
+    def test_value_not_in_buttons(self):
+        cbs = [(l, str(i).encode()) for i, l in
+               enumerate(["0", "5", "2", "9", "6", "4"])]
+        self.assertEqual(S._resolve_answer("999", cbs), (None, None))
+
+
+class ClaimAiAnswerValue(unittest.IsolatedAsyncioTestCase):
+    """AI 只给答案值时的完整链路：映射按钮 / 覆盖规则盲区 / 幻觉回退。"""
+
+    async def test_numeric_answer_picks_matching_button(self):
+        text = f"🧧 **抢之前，先做个小验证**\n\n**四加七** 等于几？\n\n{TAIL}"
+        c = TextClient([
+            verify_msg(text, ["15", "17", "16", "8", "13", "11"], 100),
+            plain(REAL_REPLY, 101),
+        ])
+        with patch.object(S, "ask_ai_verify",
+                          new=AsyncMock(return_value={"answer": "11"})):
+            r = await SnapexClaimer(c).claim("snapex_game", "hb_abc", {})
+        self.assertTrue(r.ok)
+        self.assertEqual(len(c.clicks), 1)
+        self.assertEqual(c.clicks[0].data, expected_data(5))
+
+    async def test_chinese_word_answer_picks_emoji_button(self):
+        text = f"🧧 **抢之前，先做个小验证**\n\n请点：**桃子**\n\n{TAIL}"
+        c = TextClient([
+            verify_msg(text, ["🍇", "🔑", "🌸", "🐟", "🍑", "🐯"], 100),
+            plain(REAL_REPLY, 101),
+        ])
+        with patch.object(S, "ask_ai_verify",
+                          new=AsyncMock(return_value={"answer": "桃子"})):
+            r = await SnapexClaimer(c).claim("snapex_game", "hb_abc", {})
+        self.assertTrue(r.ok)
+        self.assertEqual(c.clicks[0].data, expected_data(4))
+
+    async def test_ai_answer_rescues_rule_blind_spot(self):
+        # 规则映射表没有「独角兽」，AI 直接给 emoji 答案值 → 命中
+        text = f"🧧 **抢之前，先做个小验证**\n\n请点：**独角兽**\n\n{TAIL}"
+        c = TextClient([
+            verify_msg(text, ["🍎", "🦄", "⚽", "⭐", "🍇", "🐼"], 100),
+            plain(REAL_REPLY, 101),
+        ])
+        with patch.object(S, "ask_ai_verify",
+                          new=AsyncMock(return_value={"answer": "🦄"})):
+            r = await SnapexClaimer(c).claim("snapex_game", "hb_abc", {})
+        self.assertTrue(r.ok)
+        self.assertEqual(c.clicks[0].data, expected_data(1))
+
+    async def test_hallucinated_answer_falls_back_to_rule(self):
+        # AI 给了按钮里根本不存在的答案值 → 不盲点，改用规则结果
+        text = f"🧧 **抢之前，先做个小验证**\n\n**2 + 4** 等于几？\n\n{TAIL}"
+        c = TextClient([
+            verify_msg(text, ["0", "5", "2", "9", "6", "4"], 100),
+            plain(REAL_REPLY, 101),
+        ])
+        with patch.object(S, "ask_ai_verify",
+                          new=AsyncMock(return_value={"answer": "999"})):
+            r = await SnapexClaimer(c).claim("snapex_game", "hb_abc", {})
+        self.assertTrue(r.ok)
         self.assertEqual(c.clicks[0].data, expected_data(4))
 
 
