@@ -4,7 +4,8 @@
 
     /start hb_xxx
     → "🧧 **抢之前，先做个小验证**…" + 2×3 inline callback 按钮（30 秒限时）
-        题型共 5 类（同一模板随机出一种）：
+        题型共 5 类（同一模板随机出一种，均为固定模板，全部由本地规则表
+        纯 CPU 直解、零网络零渲染；AI 视觉只在规则未覆盖时兜底）：
           a) "**二减二** 等于几？" / "**2 + 4** 等于几？"  → 数字按钮，点算式结果
           b) "请点：**老虎**"                             → emoji 按钮，点 🐯
           c) "请点出 **红包**"                            → emoji 按钮，点 🧧
@@ -519,14 +520,17 @@ def is_verify_message(text: str) -> bool:
     return False
 
 
-# ── 千问视觉答题：AI 主答，规则兜底 ──────────────────────────────────
-# 规则表解「请点：XX」这类题时会因中文词→emoji 映射不全/误命中而答错，
-# 且 bot 会累计「今天答错太多次」。改为把整道题（文本 + 按钮选项）连同
-# 渲染出的题面图一起交给千问视觉，让模型只给【答案内容】。
+# ── 千问视觉：仅作规则表未覆盖题型时的兜底 ──────────────────────────
+# 2026-12-01：用户明确「三种验证都是固定模板，直接用脚本针对，否则太慢」。
+# 主流程改为 solve_verify / solve_text_verify 纯本地直出（零网络、零渲染），
+# 只有规则解不出（映射缺词 / 新题型 / 答案不在按钮中）才走到这里。
+# 历史过渡：此前因「请点：XX」映射误命中答错而改成 AI 主答；现在规则表
+# 已补齐实盘词表，且解不出绝不盲点，故 AI 降级为兜底、正常路径永不触发。
 # 关键：不让模型猜「第几个按钮」——实盘回放里模型猜编号只有 7/11
-# （乱序数字按钮、汉字数字「六」、计数题极易点错）；改成模型只出答案值、
-# 由 _resolve_answer 用确定性规则映射到按钮后，同一批题 11/11。
+# （乱序数字按钮、汉字数字「六」、计数题极易点错）；模型只出答案值、
+# 由 _resolve_answer 用确定性规则映射到按钮。
 # 复用 webapp/vbipay 那套 VISION_* 配置（dashscope 兼容模式，qwen vl）。
+# SNAPEX_AI_VERIFY=0 可彻底关闭（连兜底也不走，速度最快）。
 _AI_PROMPT = """你是 Telegram 红包机器人的「人机验证」解题器。请解题，只给出【答案内容】，不要选按钮编号、不要解释。
 
 题目原文：
@@ -863,16 +867,25 @@ class SnapexClaimer:
             buttons = list(iter_buttons(msg))
             cbs = _callback_buttons(buttons)
             labels = [str(btn_text(b)).strip() for b, _ in cbs]
-            # ① 千问视觉优先：规则表解「请点：XX」曾因中文词→emoji 映射
-            #    误命中/缺词而答错，bot 会累计「今天答错太多次」。
-            ai = await ask_ai_verify(text, labels)
+            t_solve = time.time()
 
+            # ── 固定模板直出（用户要求「绝对速度」）──────────────────────
+            # SnapEX 验证题是固定模板：① 选 🧧 ② 汉字/阿拉伯算式
+            # 「七减三 等于几」③ 6 个 emoji 找不同（外加计数题）。
+            # solve_verify / solve_text_verify 是纯本地规则表，零网络、零渲染，
+            # 解出立即点击/发送，绝不先等千问视觉。规则解不出时**不盲点**，
+            # 才降级到 AI 兜底（覆盖映射表缺词、新题型），兼顾速度与容错。
             if cbs:
-                # 规则同步算一份：纯本地零延迟，既作 AI 不可用时的兜底，
-                # 也用于记录 AI/规则分歧，便于实盘排查。
                 rule_data, rule_label, reason, kind = solve_verify(text, buttons)
-                # ① AI 主答：只取「答案值」，按钮定位交给 _resolve_answer。
-                #    兼容模型仍返回编号的旧格式：转成该按钮文字再走同一映射。
+                if rule_data:
+                    log.info(f"🧩 SnapEX 固定模板直解 [{kind}] → {rule_label!r}"
+                             f"（本地 {(time.time() - t_solve) * 1000:.1f}ms，未调 AI）")
+                    await _click(msg.id, rule_data, rule_label, "🧩")
+                    return
+
+                # 规则未覆盖 → 才动用千问视觉（慢路径，极少数）。
+                # 兼容模型仍返回按钮编号的旧格式：转成按钮文字再走确定性映射。
+                ai = await ask_ai_verify(text, labels)
                 ai_value = ""
                 if ai:
                     if ai.get("answer") or ai.get("label"):
@@ -883,58 +896,52 @@ class SnapexClaimer:
                 if ai_value:
                     d, lab = _resolve_answer(ai_value, cbs)
                     if d:
-                        if rule_data and rule_label != lab:
-                            log.info("⚠️ SnapEX AI/规则分歧："
-                                     f"AI={lab!r} 规则={rule_label!r}，采用 AI")
-                        log.info(f"🤖 SnapEX 千问视觉 → 答案 {ai_value!r} "
-                                 f"→ 按钮 {lab!r}")
+                        log.info(f"🤖 SnapEX 千问视觉兜底 → 答案 {ai_value!r} "
+                                 f"→ 按钮 {lab!r}（规则未解出: {reason[:60]}）")
                         await _click(msg.id, d, lab, "🤖")
                         return
-                    log.info(f"🤖 千问视觉答案 {ai_value!r} 无法对应按钮，回退规则")
-                elif ai:
-                    log.info("🤖 千问视觉未给出有效答案，回退规则解题")
-                # ② 规则兜底（AI 未配置/超时/答案落不到按钮时仍能领）
-                if rule_data is None:
-                    log.warning(f"🧩 SnapEX 验证未解出 [{kind}]: {reason}")
-                    tm["feedback"] = f"验证未解出（{kind}）：{reason}"
-                    await self._notify_verify_issue(text, buttons, reason, kind)
-                    if not fut.done():
-                        fut.set_result(("verify_fail", reason))
-                    return
-                await _click(msg.id, rule_data, rule_label, "🧩")
+                    log.info(f"🤖 千问视觉答案 {ai_value!r} 无法对应按钮，放弃")
+                log.warning(f"🧩 SnapEX 验证未解出 [{kind}]: {reason}")
+                tm["feedback"] = f"验证未解出（{kind}）：{reason}"
+                await self._notify_verify_issue(text, buttons, reason, kind)
+                if not fut.done():
+                    fut.set_result(("verify_fail", reason))
                 return
 
-            # 无 inline 按钮 → 直接发文字答案
+            # ── 无 inline 按钮 → 直接发文字答案，同样规则优先 ────────────
+            ar, cn, reason, kind = solve_text_verify(text)
+            if ar is not None:
+                prefer_cn = any(k in text for k in _CN_ANSWER_HINT)
+                order: list[str] = []
+                for a in ((cn, ar) if prefer_cn else (ar, cn)):
+                    if a and a not in order:
+                        order.append(a)
+                text_state.update({"active": True, "answers": order,
+                                   "tried": set()})
+                log.info(f"🧩 SnapEX 固定模板文字答案 [{kind}] → {order!r}"
+                         f"（本地 {(time.time() - t_solve) * 1000:.1f}ms，未调 AI）")
+                await _send_text_answer(msg, text)
+                return
+
+            ai = await ask_ai_verify(text, [])
             if ai and (ai.get("answer") or ai.get("label")):
                 ans = str(ai.get("answer") or ai.get("label")).strip()
                 alt = None
                 n = _button_number(ans)
                 if n is not None:
-                    cn = to_cn_number(n)
-                    alt = cn if ans != cn else str(n)
+                    cn_ai = to_cn_number(n)
+                    alt = cn_ai if ans != cn_ai else str(n)
                 order = [a for a in (ans, alt) if a]
                 text_state.update({"active": True, "answers": order,
                                    "tried": set()})
                 log.info(f"🤖 SnapEX 千问视觉文字答案 → {ans!r}")
                 await _send_text_answer(msg, text, ans)
                 return
-            # 规则兜底
-            ar, cn, reason, kind = solve_text_verify(text)
-            if ar is None:
-                log.warning(f"🧩 SnapEX 文字验证未解出 [{kind}]: {reason}")
-                tm["feedback"] = f"文字验证未解出（{kind}）：{reason}"
-                await self._notify_verify_issue(text, buttons, reason, kind)
-                if not fut.done():
-                    fut.set_result(("verify_fail", reason))
-                return
-            prefer_cn = any(k in text for k in _CN_ANSWER_HINT)
-            order: list[str] = []
-            for a in ((cn, ar) if prefer_cn else (ar, cn)):
-                if a and a not in order:
-                    order.append(a)
-            text_state.update({"active": True, "answers": order,
-                               "tried": set()})
-            await _send_text_answer(msg, text)
+            log.warning(f"🧩 SnapEX 文字验证未解出 [{kind}]: {reason}")
+            tm["feedback"] = f"文字验证未解出（{kind}）：{reason}"
+            await self._notify_verify_issue(text, buttons, reason, kind)
+            if not fut.done():
+                fut.set_result(("verify_fail", reason))
 
         async def _on_dm(ev):
             msg = ev.message
