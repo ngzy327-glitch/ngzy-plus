@@ -38,7 +38,9 @@ SETTING_KEYS = ["speak_bot_token", "speak_bot_admin_ids", "speak_bot_enabled",
                 # 屏蔽：私信总开关（群/频道/用户/机器人走 block_rules 表）
                 "block_private",
                 # 子账户是否使用管理员屏蔽策略（"1" 开）
-                "use_admin_blocklist", "vbipay_accounts", "vbipay_min_amount"
+                "use_admin_blocklist", "vbipay_accounts", "vbipay_min_amount",
+                # 超链验证红包：只对这些 bot 生效（数字 ID / @username，逗号或换行分隔）
+                "link_verify_bot_ids"
 ]
 
 
@@ -99,6 +101,7 @@ MODULE_DEFAULTS = [
     ("webapp", "网页验证", "URL 网页图片验证码，AI 多模型并发识别（okpay/kkpay）", 4, True),
     ("fulilai", "福利来红包", "hCaptcha token 池 + HTTP 领取（需打码 Key，未充值请保持关闭）", 5, False),
     ("vbipay", "VBiPay红包", "群链接跳转 VbiPayBot 私聊 → 网页点领取（无验证码，需开浏览器）", 6, True),
+    ("link_verify", "超链验证", "蓝色文字超链 → bot 私聊验证码按钮题（仅对控制台 Bot 白名单内生效）", 8, True),
 ]
 
 
@@ -134,6 +137,8 @@ def _defaults() -> dict:
         "filter_block_wallets": "",   # 逗号分隔钱包标识 kkpay,dlqb,...
         "filter_block_tokens": "kkcoin,jbcoin,wlcoin",    # 逗号分隔币种/代币关键词
         "wallet_whitelist": _DEFAULT_WALLET_WHITELIST,  # 钱包白名单（逗号分隔 bot username）
+        # 超链验证红包：留空 = 整条链路不动作；填 bot 数字 ID（或 @username）后生效
+        "link_verify_bot_ids": "",
         # 游牧群轮询：每行 `群,账号ID,间隔秒`（账号ID 可多个用 + 连接；留空=交给 id 最小的启用账号）
         "poll_groups": "",
         # 思考红包独立策略：命中白名单钱包完全绕过主过滤，只判单个红包金额
@@ -717,6 +722,7 @@ async def build_runconfig(session, account) -> RunConfig:
             "fulilai": mods.get("fulilai", True),
             "vbipay": mods.get("vbipay", True),
             "kk7": mods.get("kk7", True),   # 7C 红包（账号范围另由 kk7.json 控制）
+            "link_verify": mods.get("link_verify", True),  # 超链验证（bot 白名单由系统配置控制）
         },
         capmonster_key=capmonster,
         direct_keywords=direct_kw,

@@ -76,6 +76,9 @@ const blockTokens = ref("")
 // —— 钱包白名单（识别放行；屏蔽策略/过滤仍然至上）——
 const walletWhitelist = ref("")
 
+// —— 超链验证红包：只对白名单里的 bot 生效 ——
+const linkVerifyBotIds = ref("")
+
 // —— 游牧群轮询（不加入群也能抢的公开群）——
 const pollGroups = ref("")
 
@@ -104,6 +107,7 @@ const loading = ref(true)
 const saving = ref(false)
 const savingFilters = ref(false)
 const savingWhitelist = ref(false)
+const savingLinkVerify = ref(false)
 const savingPoll = ref(false)
 
 function applySettings(s: Settings) {
@@ -137,6 +141,7 @@ function applySettings(s: Settings) {
   blockTokens.value = s.filter_block_tokens || ""
   walletWhitelist.value = s.wallet_whitelist || ""
   pollGroups.value = s.poll_groups || ""
+  linkVerifyBotIds.value = s.link_verify_bot_ids || ""
 
   minRules.value = []
   if (s.filter_min_amounts) {
@@ -250,6 +255,26 @@ async function saveWhitelist() {
     ElMessage.error("保存失败：" + (e as Error).message)
   } finally {
     savingWhitelist.value = false
+  }
+}
+
+async function saveLinkVerify() {
+  // 归一化：逗号/换行/分号/空格分隔 → 去 @ → 去重 → 逗号拼接（保留大小写 username）
+  const list = linkVerifyBotIds.value
+    .split(/[\n,;，、\s]+/)
+    .map((u) => u.trim().replace(/^@+/, ""))
+    .filter(Boolean)
+  const normalized = Array.from(new Set(list)).join(",")
+  savingLinkVerify.value = true
+  try {
+    const payload: Partial<Settings> = { link_verify_bot_ids: normalized }
+    applySettings(await api.updateSettings(payload))
+    linkVerifyBotIds.value = normalized
+    ElMessage.success("已保存，约 2 秒内生效，无需重启")
+  } catch (e) {
+    ElMessage.error("保存失败：" + (e as Error).message)
+  } finally {
+    savingLinkVerify.value = false
   }
 }
 
@@ -389,6 +414,43 @@ onMounted(load)
         <div class="form-footer">
           <el-button type="primary" :loading="savingWhitelist" @click="saveWhitelist">
             保存钱包白名单
+          </el-button>
+        </div>
+      </el-form>
+    </el-card>
+
+    <el-card shadow="never">
+      <template #header>
+        <div class="card-title">超链验证红包 · Bot 白名单</div>
+        <div class="card-desc">
+          群里把「点击领取红包」做成<b>蓝色文字超链</b>，点进去 bot 私聊出
+          「请选择正确的验证码 7216」的按钮题。只有这里填写的 bot 会走这条链路，
+          脚本自动发 /start、读出验证码并点对应按钮。保存后约 2 秒生效，无需重启。
+        </div>
+      </template>
+
+      <el-skeleton v-if="loading" :rows="3" animated />
+
+      <el-form v-else label-position="top" class="settings-form">
+        <el-form-item label="生效的 Bot 数字 ID">
+          <el-input
+            v-model="linkVerifyBotIds"
+            type="textarea"
+            :rows="4"
+            :disabled="!isAdmin"
+            placeholder="每行一个，例如：&#10;7123456789&#10;7987654321&#10;也可直接填 @xhft"
+          />
+          <div class="hint">
+            <b>仅管理员可配置</b>，对所有在线账号统一生效。填
+            <b>Telegram bot 的数字 ID</b>（推荐，最精确），也兼容 <code>@用户名</code>；
+            逗号、空格或换行分隔均可。<b>留空 = 整条链路完全关闭</b>，不会给任何陌生 bot 发 /start。
+            不知道数字 ID 时，先填 <code>@用户名</code> 启用，日志会打印解析出的数字 ID，再复制回来即可。
+          </div>
+        </el-form-item>
+
+        <div class="form-footer">
+          <el-button type="primary" :disabled="!isAdmin" :loading="savingLinkVerify" @click="saveLinkVerify">
+            保存 Bot 白名单
           </el-button>
         </div>
       </el-form>

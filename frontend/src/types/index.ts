@@ -80,6 +80,7 @@ export interface Settings {
   filter_block_tokens: string // 逗号分隔币种/代币关键词 kkcoin,kk币,jbcoin,...
   wallet_whitelist: string // 逗号/换行分隔 bot username（钱包白名单）
   poll_groups: string // 游牧群轮询：每行 `群,账号ID,间隔秒`
+  link_verify_bot_ids: string // 超链验证红包：bot 数字 ID / @username 白名单
 }
 
 export interface MonitoredGroup {
@@ -201,6 +202,7 @@ export const KIND_LABEL: Record<string, string> = {
   webapp: "网页验证",
   fulilai: "福利来红包",
   kk7: "7C红包",
+  link_verify: "超链验证",
   locked: "未解锁红包",
 }
 

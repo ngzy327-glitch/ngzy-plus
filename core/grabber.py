@@ -29,6 +29,7 @@ from .claimers.vbipay import VbipayClaimer
 from .claimers.ppay import PPayClaimer
 from .claimers.snapex import SnapexClaimer
 from .claimers.kk7 import KK7Claimer
+from .claimers.link_verify import LinkVerifyClaimer
 from . import kk7_policy
 from .config import RunConfig
 from .detector import KIND_LABELS, claim_link, classify, detect_state, is_red_packet
@@ -359,6 +360,7 @@ class OKPayGrabber:
         self._kpay = KpayClaimer(self.client, self.run)
         self._dm_captcha = DmCaptchaClaimer(self.client)
         self._snapex = SnapexClaimer(self.client)
+        self._link_verify = LinkVerifyClaimer(self.client)
         self._ppay = PPayClaimer(self.client, chrome_path=self.run.chrome_path)
         if self.run.capmonster_key:
             fulilai_cfg = self.run.module_configs.get("fulilai", {})
@@ -1213,6 +1215,15 @@ class OKPayGrabber:
             finally:
                 self._inflight.discard(key)
 
+        # 超链验证红包：文字超链 → bot 私聊数字验证码按钮题。
+        # 白名单（控制台填的 bot 数字 ID）在领取器里硬校验，未命中绝不发 /start。
+        if rp.kind == "link_verify" and rp.start_param and rp.webapp_bot:
+            self._inflight.add(key)
+            try:
+                return await self._run_link_verify_direct(rp, key, chat_title)
+            finally:
+                self._inflight.discard(key)
+
         # SnapEX「抢红包」：/start hb_xxx → bot 私聊「抢到了…$X」，
         # 到账文案含「还差」会被通用 dm_captcha 误判成 BLOCKED，故走专用领取器
         if (rp.kind == "dm_captcha" and getattr(rp, "wallet", "") == "snapex"
@@ -1481,6 +1492,28 @@ class OKPayGrabber:
         self._bg(self._report_simple(chat_title, rp, r, tm, chat_id=key[0], msg_id=key[1]))
         return r
 
+    async def _run_link_verify_direct(self, rp, key, chat_title):
+        """超链验证快路径：/start → 私聊数字验证码按钮题 → 点答案 → 等到账。"""
+        tm = {"detect": time.time(), "msg_date": time.time()}
+        self._attempts[key] = self._attempts.get(key, 0) + 1
+        self.stats["detected"] += 1
+        log.info(f"🧧 检测到红包({_KIND_LABEL.get('link_verify')}) [{chat_title}] @{rp.webapp_bot}")
+
+        r = await self._link_verify.claim(rp.webapp_bot, rp.start_param, tm)
+        tm["done"] = time.time()
+
+        if r.ok:
+            self._done.add(key)
+            self.stats["success"] += 1
+        elif not r.retryable:
+            self._done.add(key)
+        else:
+            self.stats["failed"] += 1
+
+        r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
+        self._bg(self._report_simple(chat_title, rp, r, tm, chat_id=key[0], msg_id=key[1]))
+        return r
+
     async def _run_dm_captcha_direct(self, rp, key, chat_title):
         """dm_captcha 快路径：/start → 私聊验证码 → 解题 → 领取。"""
         tm = {"detect": time.time(), "msg_date": time.time()}
@@ -1676,6 +1709,9 @@ class OKPayGrabber:
                 r = await self._kpay.claim(msg.chat_id, msg.id, msg, tm)
             elif rp.kind == "dm_captcha":
                 r = await self._dm_captcha.claim(rp.webapp_bot, rp.start_param, tm)
+            elif rp.kind == "link_verify":
+                # 兜底：正常由 claim_remote 快路径接管，这里防止异常路径误走 webapp
+                r = await self._link_verify.claim(rp.webapp_bot, rp.start_param, tm)
             elif rp.kind == "kk7":
                 # 本地检测账号也要过白名单（分发层已过滤，这里二次保险）
                 if (not self.run.modules.get("kk7", True)

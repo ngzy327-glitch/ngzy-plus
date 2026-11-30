@@ -520,7 +520,7 @@ class Runner:
             return []
 
         # 群内红包只有成员点得动：非成员账号跳过，避免空点击 + 失败记录刷屏。
-        # webapp/dm_captcha/fulilai 走 bot /start，不依赖群成员身份，不做过滤。
+        # webapp/dm_captcha/link_verify/fulilai 走 bot /start，不依赖群成员身份，不做过滤。
         if rp.kind in ("direct", "captcha", "kpay"):
             async def _member_flag(aid, g):
                 if aid == detector_aid:

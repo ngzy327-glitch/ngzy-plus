@@ -45,6 +45,7 @@ KIND_LABELS: dict[str, str] = {
     "vbipay": "VBiPay红包",
     "ppay": "PPay验证",
     "kk7": "7C红包",
+    "link_verify": "超链验证",
     "locked": "未解锁红包",
 }
 
@@ -100,6 +101,7 @@ WALLET_LABELS: dict[str, str] = {
     "kpay": "KPay钱包", "vbipay": "VBiPay钱包", "ppay": "PPay钱包",
     "snapex": "SnapEX红包",
     "kk7": "7C红包",
+    "link_verify": "超链验证红包",
     "unknown": "未知钱包",
 }
 
@@ -798,6 +800,81 @@ def find_vbipay(msg) -> tuple[str, str] | None:
     return found[0]
 
 
+# ── 超链验证红包（蓝色文字超链 → bot 私聊数字验证码按钮题）─────────
+# 群里把「点击领取流水红包」做成 MessageEntityTextUrl：
+#   https://t.me/xhft?start=rp361_10369459
+# 点击后跳 bot 私聊，bot 回「请选择正确的验证码 7216 领取红包」+ 数字按钮。
+# 只有少数几个 bot 是这种玩法：控制台填 bot 数字 ID 白名单后生效
+# （白名单见 core/link_verify_policy.py，热读，无需重启）。
+_LINK_VERIFY_URL_RE = re.compile(
+    r"(?:https?://)?(?:t\.me|telegram\.me)/([A-Za-z0-9_]{3,32})\?start=([A-Za-z0-9_\-]{2,80})",
+    re.IGNORECASE)
+# 已有专属链路的 bot，不能被超链验证抢走（SnapEX / VBiPay / 7C / PPay / 已知钱包）
+_LINK_VERIFY_EXCLUDE_BOTS = (
+    {u.lower() for u in WALLET_USERNAMES}
+    | {"snapex_game", "vbipaybot", "kk7chbbot"}
+    | set(WEBAPP_BOTS)
+)
+_LINK_VERIFY_NAV = (set(_GENERIC_START) | {"vip", "grp_welcome", "grp_zh",
+                                          "ch_zh", "ref", "invite", "share"})
+_LINK_VERIFY_HINT_KW = ("红包", "领取", "抢红包")
+
+
+def _link_verify_from_url(url, label: str = "") -> tuple[str, str] | None:
+    """单条 URL → (bot_username, start_param)；排除已知专属 bot 与导航参数。"""
+    if not url:
+        return None
+    m = _LINK_VERIFY_URL_RE.search(str(url))
+    if not m:
+        return None
+    bot, start = m.group(1), m.group(2)
+    if bot.lower() in _LINK_VERIFY_EXCLUDE_BOTS:
+        return None
+    if start.lower() in _LINK_VERIFY_NAV:
+        return None
+    return (bot, start)
+
+
+def find_link_verify(msg) -> tuple[str, str] | None:
+    """识别「文字超链 → bot 私聊验证码题」红包，返回 (bot_username, start_param)。
+
+    来源三处：MessageEntityTextUrl（蓝色文字超链，主形态）、inline URL 按钮、
+    纯文本粘贴的链接。要求正文含红包/领取关键词，避免把导航链接当红包。
+    """
+    text = _raw(msg)
+    if not any(k in text for k in _LINK_VERIFY_HINT_KW):
+        return None
+    # 1) 蓝色文字超链（MessageEntityTextUrl）
+    for e in getattr(msg, "entities", None) or []:
+        hit = _link_verify_from_url(getattr(e, "url", None))
+        if hit:
+            return hit
+    # 2) inline URL 按钮：按钮文字须带领取意图，避免「官方财务」等导航按钮误入
+    for row in _rows(msg):
+        for btn in row.buttons:
+            label = btn_text(btn)
+            if not any(k in clean(label) for k in ("领取", "红包", "抢")):
+                continue
+            hit = _link_verify_from_url(btn_url(btn), label)
+            if hit:
+                return hit
+    # 3) 纯文本粘贴的链接
+    for m in _LINK_VERIFY_URL_RE.finditer(text):
+        hit = _link_verify_from_url(m.group(0))
+        if hit:
+            return hit
+    return None
+
+
+def link_verify_enabled() -> bool:
+    """控制台是否配置了 bot 数字 ID 白名单；未配置时整条链路不动作。"""
+    try:
+        from . import link_verify_policy
+        return link_verify_policy.has_any()
+    except Exception:
+        return False
+
+
 def _label_is_lock(text: str) -> bool:
     """按钮文字是否锁/解锁类。
 
@@ -1214,7 +1291,7 @@ def find_fulilai(msg) -> tuple[str, str] | None:
 
 @dataclass
 class RedPacket:
-    kind: str                          # 'direct'|'captcha'|'dm_captcha'|'webapp'|'fulilai'|'locked'
+    kind: str                          # 'direct'|'captcha'|'dm_captcha'|'webapp'|'fulilai'|'link_verify'|'locked'
     # ── 识别维度（所有 kind 通用，供通知/汇总展示）──
     wallet: str = "unknown"            # 'okpay'|'kkpay'|'wlqb'|'dlqb'|'fllqb'|'unknown'
     state: str = "claimable"           # 'claimable'|'locked'|'exhausted'
@@ -1287,6 +1364,10 @@ def classify(msg, direct_keywords: list[str] | None = None,
       按钮文字特殊时看 🔍 未识别日志里的 buttons= 再补充关键词。
     领取分类优先级：direct > captcha > fulilai > webapp(vweb--) > dm_captcha(其余 URL)。"""
     text = decoded_text or getattr(msg, "text", None) or getattr(msg, "raw_text", None) or ""
+    # 超链验证红包（文字超链 → bot 私聊数字验证码按钮题）：只有控制台配置了
+    # bot 白名单才识别；作为**兜底**链路放在最后，保证 direct / captcha /
+    # 7C / SnapEX / VBiPay / PPay 等已有链路优先，且仍受陷阱词门控约束。
+    lv = find_link_verify(msg) if link_verify_enabled() else None
     # 7C 专用链路优先：强特征（KK7Chbbot + 16 位 token，或 claim:<token> + 红包词）
     # 命中即返回，避免通用陷阱词 / 验证门控 /「无按钮」门控把频道红包吃掉
     # （SnapEX 当初就是这样被判成「未解锁红包」只广播不领取）。
@@ -1307,7 +1388,9 @@ def classify(msg, direct_keywords: list[str] | None = None,
     sn = find_snapex(msg)
     # 纯文本链接没有 reply_markup：把 VBiPay / SnapEX 红包按钮的 link 复制出来
     # 发到群里时就是这种形态，同样要领取 —— 先用链接识别兜底，不能被「无按钮」门控吃掉
-    if not getattr(msg, "reply_markup", None) and not find_vbipay(msg) and not sn:
+    # （超链验证红包的蓝色文字超链同样没有 reply_markup）
+    if (not getattr(msg, "reply_markup", None)
+            and not find_vbipay(msg) and not sn and not lv):
         return None
 
     # 最高规格：陷阱词（测挂/真人勿抢）直接跳过，凌驾所有规则，不领取/不通知/不广播
@@ -1323,7 +1406,7 @@ def classify(msg, direct_keywords: list[str] | None = None,
     # 验证码选项特征（≥3 个短字母数字按钮）也放行进识别——识别失败只会打
     # 🔍 日志、不会点击，无广告误点风险；纯验证码文案（正文无红包关键词）靠它进流程。
     if not (is_red_packet(text) or has_direct_keyword_button(msg, direct_keywords)
-            or _has_quiz_button_set(msg) or find_vbipay(msg) or sn):
+            or _has_quiz_button_set(msg) or find_vbipay(msg) or sn or lv):
         return None
 
     # 识别维度：钱包 / 状态 / 条件 / 元数据（与具体领取方式无关，全 kind 共用）
@@ -1463,4 +1546,14 @@ def classify(msg, direct_keywords: list[str] | None = None,
                 return _wrap(RedPacket("webapp", start_param=start, webapp_bot=bot))
             return _wrap(RedPacket("dm_captcha", start_param=start, webapp_bot=bot,
                                    captcha_expr=expr_m.group(0) if expr_m else None))
+
+    # 6) 超链验证红包（兜底）：正文蓝色文字超链 t.me/<bot>?start=xxx，
+    #    点进去 bot 私聊出「请选择正确的验证码 7216」+ 数字按钮。
+    #    只在前面所有已知链路都没命中时走这里；控制台 bot 白名单在
+    #    core/link_verify_policy.py 与领取器里做硬校验。
+    if lv:
+        rp = _wrap(RedPacket("link_verify", start_param=lv[1], webapp_bot=lv[0]))
+        rp.wallet = "link_verify"
+        rp.state = "claimable"
+        return rp
     return None
