@@ -28,6 +28,8 @@ from .claimers.webapp import WebappClaimer
 from .claimers.vbipay import VbipayClaimer
 from .claimers.ppay import PPayClaimer
 from .claimers.snapex import SnapexClaimer
+from .claimers.kk7 import KK7Claimer
+from . import kk7_policy
 from .config import RunConfig
 from .detector import KIND_LABELS, claim_link, classify, detect_state, is_red_packet
 from .emoji_decoder import decode_custom_emoji, extract_custom_emoji_ids
@@ -258,6 +260,7 @@ class OKPayGrabber:
         self._dm_captcha: DmCaptchaClaimer | None = None
         self._webapp: WebappClaimer | None = None
         self._vbipay: VbipayClaimer | None = None
+        self._kk7: KK7Claimer | None = None   # 7C 红包（页面驱动，仅管理员账号用）
         self._browser_lock = asyncio.Lock()
         self._fulilai: FulilaiClaimer | None = None
 
@@ -369,11 +372,33 @@ class OKPayGrabber:
 
         # 耗时操作放后面，不阻塞红包监听
         asyncio.create_task(self._async_init())
+        # 7C 红包：账号启动时确保在 @pc7c 频道内（否则收不到频道 NewMessage，
+        # 永远不会有红包来触发预热）。只对允许的账号做，后台错峰执行。
+        if (kk7_policy.is_enabled()
+                and kk7_policy.account_allowed(self.run)):
+            asyncio.create_task(self._ensure_kk7_channel())
         # 游牧群轮询（未加入的公开群收不到推送，只能主动拉）
         if self.run.poll_groups:
             asyncio.create_task(self._poll_loop())
 
         await self.client.run_until_disconnected()
+
+    async def _ensure_kk7_channel(self):
+        """启动后确保账号在 7C 频道内（幂等），失败不影响其它红包监控。"""
+        aid = int(getattr(self.run, "account_id", 0) or 0)
+        try:
+            # 错峰：多账号同时重启时避免 JoinChannel 撞上 FloodWait
+            await asyncio.sleep(3 + (aid % 6) * 1.5)
+            cfg = kk7_policy.load_config()
+            if not cfg.get("auto_join_channel", True):
+                return
+            if self._kk7 is None:
+                self._kk7 = KK7Claimer(self.client, self.run)
+            await self._kk7._ensure_channel(cfg["channel"])
+            log.info("7C 频道检查完成 account_id=%s joined=%s",
+                     aid, self._kk7._joined)
+        except Exception as e:
+            log.warning("7C 频道检查失败 account_id=%s: %s", aid, e)
 
     async def _async_init(self):
         """Initialize browser first; optional notification RPCs must not gate claiming."""
@@ -1176,6 +1201,18 @@ class OKPayGrabber:
         except Exception:
             pass
 
+        # 7C(PC7C) 红包：RequestMainWebView → 页面驱动领取（仅管理员名下在线号）
+        if rp.kind == "kk7" and rp.start_param:
+            if not self.run.modules.get("kk7", True):
+                return None
+            if not kk7_policy.account_allowed(self.run):
+                return None
+            self._inflight.add(key)
+            try:
+                return await self._run_kk7_direct(rp, key, chat_title)
+            finally:
+                self._inflight.discard(key)
+
         # SnapEX「抢红包」：/start hb_xxx → bot 私聊「抢到了…$X」，
         # 到账文案含「还差」会被通用 dm_captcha 误判成 BLOCKED，故走专用领取器
         if (rp.kind == "dm_captcha" and getattr(rp, "wallet", "") == "snapex"
@@ -1384,6 +1421,35 @@ class OKPayGrabber:
             self.stats["failed"] += 1
         r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
         self._bg(self._report_simple(chat_title, rp, r, tm, chat_id=key[0], msg_id=key[1]))
+        return r
+
+    async def _run_kk7_direct(self, rp, key, chat_title):
+        """7C 快路径：RequestMainWebView → 页面驱动 → 点 🧧 领取按钮 → 金额。"""
+        tm = {"detect": time.time(), "msg_date": time.time()}
+        self._attempts[key] = self._attempts.get(key, 0) + 1
+        self.stats["detected"] += 1
+        log.info(f"🧧 检测到红包(7C红包) [{chat_title}]")
+        claimer = self._kk7
+        if claimer is None:
+            claimer = KK7Claimer(self.client, self.run)
+            self._kk7 = claimer
+        try:
+            r = await claimer.claim(rp.start_param, tm)
+        except Exception as e:
+            log.warning(f"7C 领取异常 [{chat_title}]: {e}")
+            tm["feedback"] = f"领取异常: {e}"
+            r = ClaimResult(False, retryable=False, error_reason="claim_error")
+        tm["done"] = time.time()
+        if r.ok:
+            self._done.add(key)
+            self.stats["success"] += 1
+        elif not r.retryable:
+            self._done.add(key)
+        else:
+            self.stats["failed"] += 1
+        r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
+        self._bg(self._report_simple(chat_title, rp, r, tm,
+                                     chat_id=key[0], msg_id=key[1]))
         return r
 
     async def _run_snapex_direct(self, rp, key, chat_title):
@@ -1610,6 +1676,14 @@ class OKPayGrabber:
                 r = await self._kpay.claim(msg.chat_id, msg.id, msg, tm)
             elif rp.kind == "dm_captcha":
                 r = await self._dm_captcha.claim(rp.webapp_bot, rp.start_param, tm)
+            elif rp.kind == "kk7":
+                # 本地检测账号也要过白名单（分发层已过滤，这里二次保险）
+                if (not self.run.modules.get("kk7", True)
+                        or not kk7_policy.account_allowed(self.run)):
+                    break
+                if self._kk7 is None:
+                    self._kk7 = KK7Claimer(self.client, self.run)
+                r = await self._kk7.claim(rp.start_param, tm)
             elif rp.kind == "fulilai":
                 if not self._fulilai:
                     log.debug("福利来模块未启用（缺少 capmonster key）")

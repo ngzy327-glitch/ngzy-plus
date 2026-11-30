@@ -44,6 +44,7 @@ KIND_LABELS: dict[str, str] = {
     "fulilai": "福利来红包",
     "vbipay": "VBiPay红包",
     "ppay": "PPay验证",
+    "kk7": "7C红包",
     "locked": "未解锁红包",
 }
 
@@ -75,6 +76,7 @@ WALLET_USERNAMES: dict[str, str] = {
     "vbipaybot": "vbipay",  # VBiPay（@vbqb 群发的 rpl_ 跳转链接红包）
     "ppay": "ppay",        # PPay（@ppay）
     "snapex_game": "snapex",  # SnapEX（群内「抢红包」URL 按钮）
+    "kk7chbbot": "kk7",    # 7C 万 U 红包（@pc7c 频道 → @KK7Chbbot Mini App）
 }
 
 # callback data 前缀 → 钱包（bot_id 识别失败时的回退；kkpay/dlqb 前缀相同，靠 bot_id 区分）
@@ -97,6 +99,7 @@ WALLET_LABELS: dict[str, str] = {
     "dlqb": "达利钱包", "fllqb": "福利来钱包", "tcqb": "汤臣钱包",
     "kpay": "KPay钱包", "vbipay": "VBiPay钱包", "ppay": "PPay钱包",
     "snapex": "SnapEX红包",
+    "kk7": "7C红包",
     "unknown": "未知钱包",
 }
 
@@ -648,6 +651,60 @@ def find_snapex(msg) -> tuple[str, str] | None:
             hit = _snapex_from_url(m.group(0))
             if hit:
                 return hit
+    return None
+
+
+# ── 7C(PC7C) 万 U 红包 ───────────────────────────────────────────
+# @pc7c 频道发的红包，按钮两种形态（token 固定 16 位 base64url，大小写敏感）：
+#   callback data : claim:<token> / sold:<token> / count:<token>
+#   URL 按钮      : https://t.me/KK7Chbbot?startapp=<token>
+# 复制出来的纯文本链接也是同样形态。功能按钮 startapp=tickets 等不足 16 位，
+# 正则天然过滤，不会误当红包（旧脚本曾踩过这个坑）。
+_KK7_CB_RE = re.compile(
+    r"^(?:claim|sold|count|open|packet|hb)[:_-]([A-Za-z0-9_-]{16})(?![_A-Za-z0-9-])",
+    re.IGNORECASE)
+_KK7_URL_RE = re.compile(
+    r"(?:startapp|start)=([A-Za-z0-9_-]{16})(?![_A-Za-z0-9-])",
+    re.IGNORECASE)
+_KK7_HINT_KW = ("红包", "万u", "盛典", "7c", "pc7c")
+
+
+def _kk7_is_packet_text(text: str) -> bool:
+    t = (text or "").lower()
+    return any(k.lower() in t for k in _KK7_HINT_KW)
+
+
+def find_kk7(msg) -> str | None:
+    """识别 @pc7c 的 7C 红包，返回 16 位 token（保留原始大小写，不做 lower）。
+
+    注意：callback data 必须取原始 bytes 解码，不能走 _cb_data_str（它把
+    token 转小写会破坏 base64url，导致领取失败）。
+    """
+    text = _raw(msg)
+    for row in _rows(msg):
+        for btn in row.buttons:
+            url = btn_url(btn) or ""
+            if "kk7chbbot" in url.lower() or "pc7c" in url.lower():
+                m = _KK7_URL_RE.search(url)
+                if m:
+                    return m.group(1)
+            data = cb_data(btn)
+            if data:
+                s = (data.decode("utf-8", "ignore")
+                     if isinstance(data, bytes) else str(data))
+                m = _KK7_CB_RE.match(s.strip())
+                if m and _kk7_is_packet_text(text):
+                    return m.group(1)
+    for e in (getattr(msg, "entities", None) or []):
+        u = getattr(e, "url", None) or ""
+        if "kk7chbbot" in u.lower():
+            m = _KK7_URL_RE.search(u)
+            if m:
+                return m.group(1)
+    if "kk7chbbot" in text.lower():
+        m = _KK7_URL_RE.search(text)
+        if m:
+            return m.group(1)
     return None
 
 
@@ -1230,6 +1287,23 @@ def classify(msg, direct_keywords: list[str] | None = None,
       按钮文字特殊时看 🔍 未识别日志里的 buttons= 再补充关键词。
     领取分类优先级：direct > captcha > fulilai > webapp(vweb--) > dm_captcha(其余 URL)。"""
     text = decoded_text or getattr(msg, "text", None) or getattr(msg, "raw_text", None) or ""
+    # 7C 专用链路优先：强特征（KK7Chbbot + 16 位 token，或 claim:<token> + 红包词）
+    # 命中即返回，避免通用陷阱词 / 验证门控 /「无按钮」门控把频道红包吃掉
+    # （SnapEX 当初就是这样被判成「未解锁红包」只广播不领取）。
+    k7 = find_kk7(msg)
+    if k7:
+        if detect_state(msg) == "exhausted":
+            return None
+        meta = parse_metadata(msg)
+        rp = RedPacket("kk7", start_param=k7, webapp_bot="KK7Chbbot")
+        rp.wallet = "kk7"
+        rp.state = "claimable"
+        rp.conditions = parse_conditions(msg)
+        rp.amount_text = meta["amount_text"]
+        rp.remaining = meta["remaining"]
+        rp.total_count = meta["total_count"]
+        rp.sender_name = meta["sender_name"]
+        return rp
     sn = find_snapex(msg)
     # 纯文本链接没有 reply_markup：把 VBiPay / SnapEX 红包按钮的 link 复制出来
     # 发到群里时就是这种形态，同样要领取 —— 先用链接识别兜底，不能被「无按钮」门控吃掉

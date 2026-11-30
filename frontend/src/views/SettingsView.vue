@@ -89,6 +89,7 @@ const WALLET_OPTIONS = [
   { value: "wlqb", label: "未来钱包" },
   { value: "fllqb", label: "福利来钱包" },
   { value: "snapex", label: "SnapEX红包" },
+  { value: "kk7", label: "7C红包" },
 ]
 // 与 core/detector.py CONDITION_LABELS 对齐（locked 是状态不是条件，不在此列）
 const CONDITION_OPTIONS = [

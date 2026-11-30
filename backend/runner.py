@@ -504,6 +504,18 @@ class Runner:
         if account_ids is not None:
             allow = {int(x) for x in account_ids}
             grabbers = [(aid, g) for aid, g in grabbers if aid in allow]
+        # 7C 红包：只开放管理员名下在线号（core/kk7_policy.py 热配置）。
+        # 在分发层就过滤，子账户 100+ 个号连页面都不会起，避免资源浪费与风控。
+        if rp.kind == "kk7":
+            from core import kk7_policy
+            before = len(grabbers)
+            grabbers = [(aid, g) for aid, g in grabbers
+                        if kk7_policy.account_allowed(g.run)]
+            if before and not grabbers:
+                log.info("🧧 7C 红包：无允许账号（管理员名下在线号），跳过分发")
+            elif before != len(grabbers):
+                log.info("🧧 7C 红包：仅分发 %d/%d 个账号（子账户已排除）",
+                         len(grabbers), before)
         if not grabbers:
             return []
 

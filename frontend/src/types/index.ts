@@ -190,6 +190,7 @@ export const WALLET_LABEL: Record<string, string> = {
   fllqb: "福利来钱包",
   tcqb: "汤臣钱包",
   snapex: "SnapEX",
+  kk7: "7C红包",
   unknown: "未知",
 }
 
@@ -199,6 +200,7 @@ export const KIND_LABEL: Record<string, string> = {
   dm_captcha: "私信验证",
   webapp: "网页验证",
   fulilai: "福利来红包",
+  kk7: "7C红包",
   locked: "未解锁红包",
 }
 

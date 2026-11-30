@@ -716,12 +716,15 @@ async def build_runconfig(session, account) -> RunConfig:
             "webapp": mods.get("webapp", True),
             "fulilai": mods.get("fulilai", True),
             "vbipay": mods.get("vbipay", True),
+            "kk7": mods.get("kk7", True),   # 7C 红包（账号范围另由 kk7.json 控制）
         },
         capmonster_key=capmonster,
         direct_keywords=direct_kw,
         wallet_whitelist=parse_wallet_whitelist(s),
         poll_groups=parse_poll_groups(s, account.id),
         account_id=account.id,
+        # 7C 红包按账号归属限制：只有管理员(owner_id=1)名下账号参与
+        owner_id=int(getattr(account, "owner_id", 0) or 0),
         disabled_chat_ids=disabled_ids,
         monitor_enabled=getattr(account, "monitor_enabled", True),
         claim_enabled=getattr(account, "claim_enabled", True),
