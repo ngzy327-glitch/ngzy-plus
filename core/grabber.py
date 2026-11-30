@@ -1201,7 +1201,7 @@ class OKPayGrabber:
         except Exception:
             pass
 
-        # 7C(PC7C) 红包：RequestMainWebView → 页面驱动领取（仅管理员名下在线号）
+        # 7C(PC7C) 红包：RequestMainWebView → 页面驱动领取（仅 4 个指定会员号）
         if rp.kind == "kk7" and rp.start_param:
             if not self.run.modules.get("kk7", True):
                 return None

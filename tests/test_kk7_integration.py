@@ -1,7 +1,7 @@
 """7C(PC7C) 红包并入主程序的回归测试。
 
 覆盖：detector 识别（URL / callback / 功能按钮 / 纯文本 / 大小写）、
-classify 走 kk7 专用链路、账号白名单（只管理员名下）、Premium 硬门槛、
+classify 走 kk7 专用链路、会员号白名单（只 4 个 TG 会员号）、Premium 硬门槛、
 领取器非会员不盲领、模块开关。
 """
 import unittest
@@ -14,6 +14,9 @@ from core.claimers.kk7 import KK7Claimer
 from core.detector import find_kk7, classify
 
 TOKEN = "gQ83ucbDuw0DJacs"   # 16 位，含大小写（故意用来验证不被 lower 破坏）
+
+# 用户确认的 4 个 TG 会员号（DB accounts.id）
+MEMBERS = {1, 8, 9, 68}
 
 
 def _btn(*, url=None, data=None, text=""):
@@ -117,13 +120,43 @@ class TestKK7Policy(unittest.TestCase):
     def tearDown(self):
         self.patcher.stop()
 
-    def test_admin_account_allowed(self):
-        self.assertTrue(kk7_policy.account_allowed(_run(owner_id=1)))
+    def test_member_account_allowed(self):
+        for aid in sorted(MEMBERS):
+            with self.subTest(account_id=aid):
+                self.assertTrue(kk7_policy.account_allowed(_run(account_id=aid)))
+
+    def test_only_four_member_accounts_allowed(self):
+        """实盘账号清单：管理员名下 7 个号里只 4 个会员放行，子账户全拒。"""
+        cases = [
+            (1, 1, True),     # 小蒲 / jbyI444
+            (7, 1, False),    # 莉莉娅 / Aaa_liliya（非会员）
+            (8, 1, True),     # 水下888米 / aaalmsn
+            (9, 1, True),     # 无极 / clvvvbl
+            (10, 1, False),   # 沈行之（已停用）
+            (11, 1, False),   # 霸家军-温暖 / nuan_2（非会员）
+            (68, 1, True),    # wudie / AAAngzy
+            (26, 5, False),   # 子账户
+            (134, 5, False),
+            (999, 0, False),
+        ]
+        for aid, oid, expected in cases:
+            with self.subTest(account_id=aid, owner_id=oid):
+                self.assertEqual(
+                    kk7_policy.account_allowed(_run(owner_id=oid, account_id=aid)),
+                    expected)
 
     def test_subaccount_denied(self):
         for oid in (2, 3, 5, 17, 28):
             with self.subTest(owner_id=oid):
-                self.assertFalse(kk7_policy.account_allowed(_run(owner_id=oid)))
+                self.assertFalse(kk7_policy.account_allowed(
+                    _run(owner_id=oid, account_id=200 + oid)))
+
+    def test_owner_id_cannot_bypass_whitelist(self):
+        """管理员归属不再是通行证：owner_id=1 但非会员号依然拒绝。"""
+        self.assertFalse(kk7_policy.account_allowed(_run(owner_id=1, account_id=7)))
+        r = SimpleNamespace(claim_enabled=True, account_id=11,
+                            settings_owner_id=None, modules={})
+        self.assertFalse(kk7_policy.account_allowed(r))
 
     def test_claim_disabled_denied(self):
         self.assertFalse(kk7_policy.account_allowed(_run(claim_enabled=False)))
@@ -132,18 +165,24 @@ class TestKK7Policy(unittest.TestCase):
         self.cfg["enabled"] = False
         self.assertFalse(kk7_policy.account_allowed(_run()))
 
-    def test_explicit_account_ids_override(self):
+    def test_explicit_account_ids_subset(self):
         self.cfg["account_ids"] = [68]
         self.assertTrue(kk7_policy.account_allowed(_run(account_id=68)))
         self.assertFalse(kk7_policy.account_allowed(_run(account_id=1)))
 
-    def test_fallback_settings_owner_when_no_owner_id(self):
-        r = SimpleNamespace(claim_enabled=True, account_id=68,
-                            settings_owner_id=None, modules={})
-        self.assertTrue(kk7_policy.account_allowed(r))
-        r2 = SimpleNamespace(claim_enabled=True, account_id=18,
-                             settings_owner_id=5, modules={})
-        self.assertFalse(kk7_policy.account_allowed(r2))
+    def test_bad_account_ids_cannot_open_non_member(self):
+        """配置误写成非会员号：一个都不放行，不会误开功能。"""
+        self.cfg["account_ids"] = [7, 11, 999]
+        for aid in (1, 7, 8, 9, 11, 68, 999):
+            with self.subTest(account_id=aid):
+                self.assertFalse(kk7_policy.account_allowed(_run(account_id=aid)))
+
+    def test_empty_account_ids_defaults_to_all_members(self):
+        self.cfg["account_ids"] = []
+        for aid in sorted(MEMBERS):
+            self.assertTrue(kk7_policy.account_allowed(_run(account_id=aid)))
+        for aid in (7, 11, 999):
+            self.assertFalse(kk7_policy.account_allowed(_run(account_id=aid)))
 
     def test_premium_ok(self):
         self.assertTrue(kk7_policy.premium_ok({"is_premium": True}))
@@ -178,7 +217,8 @@ class TestKK7Claimer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.error_reason, "premium")
 
     async def test_account_not_allowed_short_circuit(self):
-        claimer = KK7Claimer(object(), _run(owner_id=5))
+        # 非会员号（莉莉娅 id=7）即便 owner_id=1 也在领取器入口被短路
+        claimer = KK7Claimer(object(), _run(owner_id=1, account_id=7))
         r = await claimer.claim(TOKEN, {})
         self.assertFalse(r.ok)
         self.assertEqual(r.error_reason, "kk7_account_not_allowed")

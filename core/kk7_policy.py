@@ -2,26 +2,34 @@
 
 配置文件 /opt/ngzy-plus-config/kk7.json，缺项用 DEFAULTS 兜底，改完无需重启。
 
-账号范围（用户定）：只开放「管理员自己名下、在线的 TG 会员号」：
-  - owner_id 命中 admin_owner_ids（默认 [1]，即 web_users 里 is_admin=1 的 admin）
-  - run.claim_enabled 为真、账号在线（runner 只分发 running 的 grabber）
-  - 领到 initData 后校验 user.is_premium（7C 硬门槛），非会员自动跳过
-  - 子账户（owner_id != 1）一律不参与；沈行之 id=10 已 expired/enabled=0，天然排除
-  - 也可用 account_ids 显式白名单覆盖（按 DB account id，优先级更高）
+账号范围（用户 2026-11-30 确认，代码级硬门槛）：只有 4 个 TG 会员号可参与 7C，
+其它账号（含管理员名下其它在线号、全部子账户）一律不分发、不启动页面：
+
+    DB id  名称        username
+      1    小蒲        jbyI444
+      8    水下888米   aaalmsn
+      9    无极        clvvvbl
+     68    wudie       AAAngzy
+
+  - MEMBER_ACCOUNT_IDS 是硬门槛：配置里写错 / 清空 / 丢失都不会放行非会员号
+  - account_ids 只用于在这 4 个会员号内做子集开关（热更新），为空 = 4 个全开
+  - 还需 run.claim_enabled、模块开关 kk7、以及 initData 的 user.is_premium
+  - 非会员号即使误加入 @pc7c 频道，也只会被 runner / grabber 过滤，不会领取
 """
 import json
-import os
 import time
 from pathlib import Path
 
 CONFIG_PATH = "/opt/ngzy-plus-config/kk7.json"
 
+# 用户确认的 4 个 TG 会员号（DB accounts.id）。以后新增 / 更换会员，
+# 必须同步改这里和 /opt/ngzy-plus-config/kk7.json 的 account_ids。
+MEMBER_ACCOUNT_IDS = frozenset({1, 8, 9, 68})
+
 DEFAULTS = {
     "enabled": True,
-    # 管理员归属；None/空 = 不限制 owner（配合 account_ids 使用）
-    "admin_owner_ids": [1],
-    # 显式账号白名单（DB accounts.id），非空时优先于 admin_owner_ids
-    "account_ids": [],
+    # 会员号白名单（DB accounts.id）；只允许是 MEMBER_ACCOUNT_IDS 的子集，空 = 4 个全开
+    "account_ids": [1, 8, 9, 68],
     "require_premium": True,
     "channel": "pc7c",
     "bot": "KK7Chbbot",
@@ -74,47 +82,30 @@ def is_enabled() -> bool:
     return bool(load_config().get("enabled", True))
 
 
-def _owner_of(run) -> int:
-    """管理员账号判定：优先 owner_id；老 RunConfig 无该字段时回退配置归属。"""
-    oid = getattr(run, "owner_id", 0) or 0
-    if oid:
-        return int(oid)
-    # settings_owner_id: 管理员账号为 None（全局配置），子账户为其 user id。
-    # None 视为「管理员」，归到 admin_owner_ids 的第一项（默认 1）。
-    sid = getattr(run, "settings_owner_id", None)
-    if sid is None:
-        owners = load_config().get("admin_owner_ids") or [1]
-        try:
-            return int(owners[0])
-        except (TypeError, ValueError, IndexError):
-            return 1
-    return int(sid)
-
-
 def account_allowed(run) -> bool:
-    """该账号是否允许参与 7C 抢包（不含 Premium，Premium 在领到 initData 后校验）。"""
+    """该账号是否允许参与 7C 抢包（不含 Premium，Premium 在领到 initData 后校验）。
+
+    判定顺序：总开关 → claim_enabled → 会员号硬门槛 → 配置子集白名单。
+    """
     cfg = load_config()
     if not cfg.get("enabled", True):
         return False
     if not getattr(run, "claim_enabled", True):
         return False
 
-    ids = cfg.get("account_ids") or []
-    if ids:
-        try:
-            allow = {int(x) for x in ids}
-        except (TypeError, ValueError):
-            allow = set()
-        return int(getattr(run, "account_id", 0) or 0) in allow
+    # 硬门槛：只认 4 个会员号。owner_id / settings_owner_id 不再参与判定，
+    # 配置写错、清空、丢失都不会放行其它账号。
+    aid = int(getattr(run, "account_id", 0) or 0)
+    if aid not in MEMBER_ACCOUNT_IDS:
+        return False
 
-    owners = cfg.get("admin_owner_ids") or []
-    if owners:
-        try:
-            allow_owners = {int(x) for x in owners}
-        except (TypeError, ValueError):
-            allow_owners = {1}
-        return _owner_of(run) in allow_owners
-    return True
+    ids = cfg.get("account_ids") or []
+    if not ids:
+        return True
+    try:
+        return aid in {int(x) for x in ids}
+    except (TypeError, ValueError):
+        return False
 
 
 def premium_ok(user: dict) -> bool:

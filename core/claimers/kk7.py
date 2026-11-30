@@ -13,7 +13,7 @@
   - 不再使用 tools/kk7_redpacket/shengxingzhi.session，改用主程序在线账号的
     TelegramClient（StringSession），不新建连接、不互踢
   - 浏览器 worker / whisper 模型进程级单例，所有账号共享，避免 6 份 chromium
-  - 账号范围由 core/kk7_policy.py 控制：默认只管理员名下在线号，子账户全排除
+  - 账号范围由 core/kk7_policy.py 控制：只 4 个指定 TG 会员号，其它账号全排除
 """
 import asyncio
 import functools

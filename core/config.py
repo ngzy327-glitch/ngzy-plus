@@ -200,7 +200,7 @@ class RunConfig:
     monitor_enabled: bool = True         # 是否监控红包消息
     claim_enabled: bool = True           # 是否参与秒包领取
     account_id: int = 0                # 账号 DB id（vbipay 白名单用）
-    owner_id: int = 0                   # 账号归属 web_users.id（0=无人属）；7C 红包只开放管理员名下账号
+    owner_id: int = 0                   # 账号归属 web_users.id（0=无人属）；7C 范围见 core/kk7_policy.py 会员号硬门槛
     vbipay_accounts: frozenset = frozenset()  # vbipay 账号白名单（空=不限制）
     vbipay_min_amount: float = 0             # vbipay 红包总金额下限（0=不限）
     module_configs: dict = None          # 各模块独立配置 {"captcha": {...}, "webapp": {...}, "fulilai": {...}}
