@@ -64,6 +64,7 @@ WALLET_BOTS: dict[int, str] = {
     8721454389: "tcqb",     # 汤臣钱包
     6998002275: "ppay",     # @ppay
     8909006119: "snapex",   # @snapex_game（「抢红包」URL 按钮 → /start hb_...）
+    9052688263: "jsdz",     # @JSDZgameBot 九社德州（bot 直发群消息 +「领取红包」callback 秒杀包）
 }
 
 # bot username（小写）→ 钱包标识；用于无 via_bot/from 时从 URL 按钮兜底识别
@@ -78,6 +79,7 @@ WALLET_USERNAMES: dict[str, str] = {
     "ppay": "ppay",        # PPay（@ppay）
     "snapex_game": "snapex",  # SnapEX（群内「抢红包」URL 按钮）
     "kk7chbbot": "kk7",    # 7C 万 U 红包（@pc7c 频道 → @KK7Chbbot Mini App）
+    "jsdzgamebot": "jsdz",  # 九社德州（@JSDZgameBot）
 }
 
 # callback data 前缀 → 钱包（bot_id 识别失败时的回退；kkpay/dlqb 前缀相同，靠 bot_id 区分）
@@ -101,6 +103,7 @@ WALLET_LABELS: dict[str, str] = {
     "kpay": "KPay钱包", "vbipay": "VBiPay钱包", "ppay": "PPay钱包",
     "snapex": "SnapEX红包",
     "kk7": "7C红包",
+    "jsdz": "九社德州",
     "link_verify": "超链验证红包",
     "unknown": "未知钱包",
 }

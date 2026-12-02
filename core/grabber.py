@@ -30,6 +30,7 @@ from .claimers.ppay import PPayClaimer
 from .claimers.snapex import SnapexClaimer
 from .claimers.kk7 import KK7Claimer
 from .claimers.link_verify import LinkVerifyClaimer
+from .claimers.jsdz import JsdzClaimer
 from . import kk7_policy
 from .config import RunConfig
 from .detector import KIND_LABELS, claim_link, classify, detect_state, is_red_packet
@@ -262,6 +263,7 @@ class OKPayGrabber:
         self._webapp: WebappClaimer | None = None
         self._vbipay: VbipayClaimer | None = None
         self._kk7: KK7Claimer | None = None   # 7C 红包（页面驱动，仅管理员账号用）
+        self._jsdz: JsdzClaimer | None = None  # 九社德州专属极速链路（单次点击不重试）
         self._browser_lock = asyncio.Lock()
         self._fulilai: FulilaiClaimer | None = None
 
@@ -361,6 +363,11 @@ class OKPayGrabber:
         self._dm_captcha = DmCaptchaClaimer(self.client)
         self._snapex = SnapexClaimer(self.client)
         self._link_verify = LinkVerifyClaimer(self.client)
+        # 九社德州专属极速链路：短超时可在 module_configs.jsdz.timeout 覆盖
+        _jsdz_cfg = (getattr(self.run, "module_configs", None) or {}).get("jsdz", {}) or {}
+        if not isinstance(_jsdz_cfg, dict):
+            _jsdz_cfg = {}
+        self._jsdz = JsdzClaimer(self.client, timeout=_jsdz_cfg.get("timeout", 3.5))
         self._ppay = PPayClaimer(self.client, chrome_path=self.run.chrome_path)
         if self.run.capmonster_key:
             fulilai_cfg = self.run.module_configs.get("fulilai", {})
@@ -1181,6 +1188,7 @@ class OKPayGrabber:
         """跨账号领取。
         webapp/dm_captcha：发 /start 码给 bot（码公用，不在群里也能领）。
         fulilai：纯 HTTP。
+        jsdz（九社德州，wallet=jsdz 的 direct）：专属极速链路，单次点击不重试。
         direct/captcha：检测账号用本地 msg 走完整流程（含 emoji 重识别）；
           其他账号走快路径，仅凭 (chat_id, msg_id, callback data) 点击，免 re-fetch 群消息。
 
@@ -1202,6 +1210,21 @@ class OKPayGrabber:
                 return None
         except Exception:
             pass
+
+        # 九社德州（@JSDZgameBot，bot_id=9052688263）专属极速链路。
+        # 这些是 38 份 ~5s 抢光的秒杀包，通用 direct 链路在 callback 超时后会
+        # 走 while 重试（12s×N）+ 1s 静默到账回查（实测共 24s），期间红包早被
+        # 抢光，纯属无效等待还占账号。这里在通用 direct 之前截流：单次点击、
+        # 3.5s 短超时、专用判定、绝不重试/静默确认/私聊探测。
+        # 保持 kind=direct → 复用 Redis 去重、成员判断、过滤、报告、模块开关。
+        if (rp.kind == "direct" and rp.direct_data
+                and getattr(rp, "wallet", "") == "jsdz"):
+            self._inflight.add(key)
+            try:
+                return await self._run_jsdz_direct(rp, key, chat_id, msg_id,
+                                                   chat_title, preloaded_msg)
+            finally:
+                self._inflight.discard(key)
 
         # 7C(PC7C) 红包：RequestMainWebView → 页面驱动领取（仅 4 个指定会员号）
         if rp.kind == "kk7" and rp.start_param:
@@ -1490,6 +1513,50 @@ class OKPayGrabber:
             self.stats["failed"] += 1
         r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
         self._bg(self._report_simple(chat_title, rp, r, tm, chat_id=key[0], msg_id=key[1]))
+        return r
+
+    async def _run_jsdz_direct(self, rp, key, chat_id, msg_id, chat_title,
+                               preloaded_msg=None):
+        """九社德州专属极速快路径：单次点击、短超时、专用判定、绝不重试。
+
+        检测账号带 preloaded_msg 时把 event 的 input_chat 回填 peer 缓存，
+        免一次 get_input_entity 往返；其他账号走 claim_fast 的缓存 peer。
+        无论成功失败结果一律终态（不进入通用 while 重试循环）。
+        """
+        if self._jsdz is None:
+            self._jsdz = JsdzClaimer(self.client)
+        tm = {"detect": time.time(), "msg_date": time.time()}
+        self._attempts[key] = self._attempts.get(key, 0) + 1
+        self.stats["detected"] += 1
+        log.info(f"⚡ 九社德州·极速 [{chat_title}] 单次点击（不重试）")
+
+        # 检测账号有本地 msg：Telethon Message 自带 input_chat（InputPeer），
+        # 直接回填缓存可省掉一次 get_input_entity 往返。其余账号靠实例缓存。
+        if preloaded_msg is not None:
+            peer = getattr(preloaded_msg, "input_chat", None)
+            if peer is None:
+                try:
+                    peer = await asyncio.wait_for(
+                        self.client.get_input_entity(chat_id), 5)
+                except Exception:
+                    peer = None
+            if peer is not None:
+                self._jsdz.prime_peer(chat_id, peer)
+        r = await self._jsdz.claim_fast(chat_id, msg_id, rp.direct_data, tm)
+
+        tm["done"] = time.time()
+        if r.ok:
+            self._done.add(key)
+            self.stats["success"] += 1
+        else:
+            # 秒杀包：结果一律终态（JsdzClaimer 已保证 retryable=False），
+            # 绝不重试、不进静默到账回查、不进私聊验证探测。
+            self._done.add(key)
+            self.stats["failed"] += 1
+
+        r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
+        self._bg(self._report_simple(chat_title, rp, r, tm,
+                                     chat_id=chat_id, msg_id=msg_id))
         return r
 
     async def _run_link_verify_direct(self, rp, key, chat_title):

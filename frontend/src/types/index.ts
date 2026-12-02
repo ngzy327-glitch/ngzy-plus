@@ -192,6 +192,7 @@ export const WALLET_LABEL: Record<string, string> = {
   tcqb: "汤臣钱包",
   snapex: "SnapEX",
   kk7: "7C红包",
+  jsdz: "九社德州",
   unknown: "未知",
 }
 
