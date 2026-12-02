@@ -46,6 +46,7 @@ KIND_LABELS: dict[str, str] = {
     "ppay": "PPay验证",
     "kk7": "7C红包",
     "link_verify": "超链验证",
+    "tz": "天子红包",
     "locked": "未解锁红包",
 }
 
@@ -65,6 +66,7 @@ WALLET_BOTS: dict[int, str] = {
     6998002275: "ppay",     # @ppay
     8909006119: "snapex",   # @snapex_game（「抢红包」URL 按钮 → /start hb_...）
     9052688263: "jsdz",     # @JSDZgameBot 九社德州（bot 直发群消息 +「领取红包」callback 秒杀包）
+    8971715019: "tz",       # @TZ0597HBbot 天子娱乐 0597（Mini App 悬浮红包两步点击）
 }
 
 # bot username（小写）→ 钱包标识；用于无 via_bot/from 时从 URL 按钮兜底识别
@@ -80,6 +82,7 @@ WALLET_USERNAMES: dict[str, str] = {
     "snapex_game": "snapex",  # SnapEX（群内「抢红包」URL 按钮）
     "kk7chbbot": "kk7",    # 7C 万 U 红包（@pc7c 频道 → @KK7Chbbot Mini App）
     "jsdzgamebot": "jsdz",  # 九社德州（@JSDZgameBot）
+    "tz0597hbbot": "tz",   # 天子娱乐 0597（@TZ0597HBbot /tzfl Mini App）
 }
 
 # callback data 前缀 → 钱包（bot_id 识别失败时的回退；kkpay/dlqb 前缀相同，靠 bot_id 区分）
@@ -105,6 +108,7 @@ WALLET_LABELS: dict[str, str] = {
     "kk7": "7C红包",
     "jsdz": "九社德州",
     "link_verify": "超链验证红包",
+    "tz": "天子娱乐",
     "unknown": "未知钱包",
 }
 
@@ -803,6 +807,61 @@ def find_vbipay(msg) -> tuple[str, str] | None:
     return found[0]
 
 
+# ── 天子娱乐 0597 TZ Mini App 红包 ──────────────────────────────────
+# 固定入口：t.me/TZ0597HBbot/tzfl?startapp=<base64(issueNumber,bot_id)>
+# 群里「【点击这里领取红包】」做成蓝色文字超链 MessageEntityTextUrl。
+# 领取链路（core/claimers/tz.py）：
+#   RequestWebViewRequest(url=完整链接) → 返回带 tgWebAppStartParam 的签名 URL
+#   → 浏览器打开 → 关两层提示 → 点 .floatingEffect 悬浮红包 → 点「开/Open」
+# 关键：必须把「完整链接」作为 url 传给 RequestWebViewRequest；改成
+#   start_param= 或 RequestMainWebView 都会丢掉本次红包入口（实盘验证）。
+_TZ_BOT = "TZ0597HBbot"
+_TZ_URL_RE = re.compile(
+    r"(?:https?://)?(?:t\.me|telegram\.me)/TZ0597HBbot/tzfl\?startapp=([A-Za-z0-9_\-]+=*)",
+    re.IGNORECASE)
+_TZ_HINT_KW = ("红包", "领取", "抢红包")
+
+
+def _tz_from_url(url) -> str | None:
+    """单条 URL → 规范化完整红包链接（供 RequestWebViewRequest.url）。"""
+    if not url:
+        return None
+    m = _TZ_URL_RE.search(str(url))
+    if not m:
+        return None
+    return f"https://t.me/{_TZ_BOT}/tzfl?startapp={m.group(1)}"
+
+
+def find_tz(msg) -> str | None:
+    """识别天子娱乐 0597 TZ Mini App 红包 → 完整红包链接。
+
+    来源三处：MessageEntityTextUrl（蓝色文字超链，主形态）、inline URL 按钮、
+    纯文本粘贴。要求正文含红包/领取关键词，避免导航链接误入。
+    形态（bot 名 + /tzfl 路径 + startapp）足够特异，不会与 VBiPay 的
+    /vpay?startapp=、超链验证的 ?start= 串线。
+    """
+    text = _raw(msg)
+    if not any(k in text for k in _TZ_HINT_KW):
+        return None
+    # 1) 蓝色文字超链（MessageEntityTextUrl）
+    for e in getattr(msg, "entities", None) or []:
+        hit = _tz_from_url(getattr(e, "url", None))
+        if hit:
+            return hit
+    # 2) inline URL 按钮：文字须带领取意图
+    for row in _rows(msg):
+        for btn in row.buttons:
+            label = btn_text(btn)
+            if not any(k in clean(label) for k in ("领取", "红包", "抢")):
+                continue
+            hit = _tz_from_url(btn_url(btn))
+            if hit:
+                return hit
+    # 3) 纯文本粘贴的链接
+    m = _TZ_URL_RE.search(text)
+    return _tz_from_url(m.group(0)) if m else None
+
+
 # ── 超链验证红包（蓝色文字超链 → bot 私聊数字验证码按钮题）─────────
 # 群里把「点击领取流水红包」做成 MessageEntityTextUrl：
 #   https://t.me/xhft?start=rp361_10369459
@@ -1367,6 +1426,26 @@ def classify(msg, direct_keywords: list[str] | None = None,
       按钮文字特殊时看 🔍 未识别日志里的 buttons= 再补充关键词。
     领取分类优先级：direct > captcha > fulilai > webapp(vweb--) > dm_captcha(其余 URL)。"""
     text = decoded_text or getattr(msg, "text", None) or getattr(msg, "raw_text", None) or ""
+    # 天子娱乐 TZ Mini App 红包：强特征（TZ0597HBbot/tzfl?startapp=）命中即返回，
+    # 放在所有门控之前——蓝色文字超链消息没有 reply_markup，会被下面
+    # 「无按钮」门控吃掉；参考 7C 的强特征前置。仅保留最高规格陷阱词防护
+    # （测挂模板），避免误抢。bot/路径/startapp 三重特异，不与其它链路串线。
+    tz = find_tz(msg)
+    if tz:
+        if is_trap(text):
+            return None
+        if detect_state(msg) == "exhausted":
+            return None
+        meta = parse_metadata(msg)
+        rp = RedPacket("tz", webview_url=tz, webapp_bot=_TZ_BOT)
+        rp.wallet = "tz"
+        rp.state = "claimable"
+        rp.conditions = parse_conditions(msg)
+        rp.amount_text = meta["amount_text"]
+        rp.remaining = meta["remaining"]
+        rp.total_count = meta["total_count"]
+        rp.sender_name = meta["sender_name"]
+        return rp
     # 超链验证红包（文字超链 → bot 私聊数字验证码按钮题）：只有控制台配置了
     # bot 白名单才识别；作为**兜底**链路放在最后，保证 direct / captcha /
     # 7C / SnapEX / VBiPay / PPay 等已有链路优先，且仍受陷阱词门控约束。

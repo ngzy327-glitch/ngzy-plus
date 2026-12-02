@@ -193,6 +193,7 @@ export const WALLET_LABEL: Record<string, string> = {
   snapex: "SnapEX",
   kk7: "7C红包",
   jsdz: "九社德州",
+  tz: "天子娱乐",
   unknown: "未知",
 }
 
@@ -204,6 +205,7 @@ export const KIND_LABEL: Record<string, string> = {
   fulilai: "福利来红包",
   kk7: "7C红包",
   link_verify: "超链验证",
+  tz: "天子红包",
   locked: "未解锁红包",
 }
 

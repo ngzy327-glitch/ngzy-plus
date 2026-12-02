@@ -31,6 +31,7 @@ from .claimers.snapex import SnapexClaimer
 from .claimers.kk7 import KK7Claimer
 from .claimers.link_verify import LinkVerifyClaimer
 from .claimers.jsdz import JsdzClaimer
+from .claimers.tz import TZClaimer
 from . import kk7_policy
 from .config import RunConfig
 from .detector import KIND_LABELS, claim_link, classify, detect_state, is_red_packet
@@ -264,6 +265,7 @@ class OKPayGrabber:
         self._vbipay: VbipayClaimer | None = None
         self._kk7: KK7Claimer | None = None   # 7C 红包（页面驱动，仅管理员账号用）
         self._jsdz: JsdzClaimer | None = None  # 九社德州专属极速链路（单次点击不重试）
+        self._tz: TZClaimer | None = None      # 天子娱乐 0597 TZ Mini App（页面驱动两步点击）
         self._browser_lock = asyncio.Lock()
         self._fulilai: FulilaiClaimer | None = None
 
@@ -1188,6 +1190,7 @@ class OKPayGrabber:
         """跨账号领取。
         webapp/dm_captcha：发 /start 码给 bot（码公用，不在群里也能领）。
         fulilai：纯 HTTP。
+        tz（天子 0597）：RequestWebView(完整链接) → 页面悬浮红包 → 点「开」。
         jsdz（九社德州，wallet=jsdz 的 direct）：专属极速链路，单次点击不重试。
         direct/captcha：检测账号用本地 msg 走完整流程（含 emoji 重识别）；
           其他账号走快路径，仅凭 (chat_id, msg_id, callback data) 点击，免 re-fetch 群消息。
@@ -1223,6 +1226,17 @@ class OKPayGrabber:
             try:
                 return await self._run_jsdz_direct(rp, key, chat_id, msg_id,
                                                    chat_title, preloaded_msg)
+            finally:
+                self._inflight.discard(key)
+
+        # 天子娱乐 0597 TZ Mini App：蓝色文字超链 → RequestWebView(完整链接)
+        # → 页面悬浮红包 .floatingEffect → 点「开」。专属页面驱动快路径。
+        if rp.kind == "tz" and rp.webview_url:
+            if not self.run.modules.get("tz", True):
+                return None
+            self._inflight.add(key)
+            try:
+                return await self._run_tz_direct(rp, key, chat_id, chat_title)
             finally:
                 self._inflight.discard(key)
 
@@ -1455,6 +1469,56 @@ class OKPayGrabber:
             self.stats["failed"] += 1
         r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
         self._bg(self._report_simple(chat_title, rp, r, tm, chat_id=key[0], msg_id=key[1]))
+        return r
+
+    async def _run_tz_direct(self, rp, key, chat_id, chat_title):
+        """天子 TZ 快路径：RequestWebView(完整链接) → 悬浮红包 → 点「开」 → 判定。
+
+        保持 kind=tz 走独立分发：复用 Redis 去重 / 过滤 / 报告 / 模块开关。
+        需加群时 TZClaimer 会自动加群并置 retryable=True，由这一层重开一次。
+        """
+        tm = {"detect": time.time(), "msg_date": time.time()}
+        self._attempts[key] = self._attempts.get(key, 0) + 1
+        self.stats["detected"] += 1
+        log.info(f"🧧 检测到红包({_KIND_LABEL.get('tz', '天子红包')}) [{chat_title}]")
+
+        if self._tz is None:
+            _tz_cfg = (getattr(self.run, "module_configs", None) or {}).get("tz", {}) or {}
+            if not isinstance(_tz_cfg, dict):
+                _tz_cfg = {}
+            try:
+                timeout = float(_tz_cfg.get("timeout", 30))
+            except (TypeError, ValueError):
+                timeout = 30.0
+            self._tz = TZClaimer(self.client, timeout=timeout)
+
+        r = None
+        # 最多 2 轮：加群成功 / 平台暂时不可用 → 短暂等待后重开红包
+        for _round in range(2):
+            try:
+                r = await self._tz.claim(rp.webview_url, tm,
+                                         chat_id=chat_id, chat_title=chat_title)
+            except Exception as e:
+                log.warning(f"天子 TZ 领取异常 [{chat_title}]: {type(e).__name__}: {e}")
+                tm["feedback"] = f"TZ 领取异常: {type(e).__name__}"
+                r = ClaimResult(False, retryable=False, error_reason="claim_error")
+            if not (r.retryable and r.error_reason in ("need_join_group", "busy")):
+                break
+            if _round == 0:
+                log.info(f"🔁 天子 TZ 重开红包（{r.error_reason}）[{chat_title}]")
+                await asyncio.sleep(1.0)
+        tm["done"] = time.time()
+
+        if r.ok:
+            self._done.add(key)
+            self.stats["success"] += 1
+        elif not r.retryable:
+            self._done.add(key)
+        else:
+            self.stats["failed"] += 1
+        r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
+        self._bg(self._report_simple(chat_title, rp, r, tm,
+                                     chat_id=key[0], msg_id=key[1]))
         return r
 
     async def _run_kk7_direct(self, rp, key, chat_title):
@@ -1779,6 +1843,13 @@ class OKPayGrabber:
             elif rp.kind == "link_verify":
                 # 兜底：正常由 claim_remote 快路径接管，这里防止异常路径误走 webapp
                 r = await self._link_verify.claim(rp.webapp_bot, rp.start_param, tm)
+            elif rp.kind == "tz":
+                # 兜底：正常由 claim_remote 的 _run_tz_direct 接管
+                if self._tz is None:
+                    self._tz = TZClaimer(self.client)
+                r = await self._tz.claim(rp.webview_url, tm,
+                                         chat_id=msg.chat_id if msg else None,
+                                         chat_title=chat_title)
             elif rp.kind == "kk7":
                 # 本地检测账号也要过白名单（分发层已过滤，这里二次保险）
                 if (not self.run.modules.get("kk7", True)
