@@ -33,6 +33,7 @@ from .claimers.link_verify import LinkVerifyClaimer
 from .claimers.jsdz import JsdzClaimer
 from .claimers.tz import TZClaimer
 from . import kk7_policy
+from . import admin_scope
 from .config import RunConfig
 from .detector import KIND_LABELS, claim_link, classify, detect_state, is_red_packet
 from .emoji_decoder import decode_custom_emoji, extract_custom_emoji_ids
@@ -1231,8 +1232,11 @@ class OKPayGrabber:
 
         # 天子娱乐 0597 TZ Mini App：蓝色文字超链 → RequestWebView(完整链接)
         # → 页面悬浮红包 .floatingEffect → 点「开」。专属页面驱动快路径。
+        # 只给管理员账户开放：子账户/其它号直接跳过，不启动页面、不占浏览器。
         if rp.kind == "tz" and rp.webview_url:
             if not self.run.modules.get("tz", True):
+                return None
+            if not admin_scope.account_allowed(self.run):
                 return None
             self._inflight.add(key)
             try:
@@ -1845,6 +1849,10 @@ class OKPayGrabber:
                 r = await self._link_verify.claim(rp.webapp_bot, rp.start_param, tm)
             elif rp.kind == "tz":
                 # 兜底：正常由 claim_remote 的 _run_tz_direct 接管
+                # 本地检测账号同样过管理员账户门槛（分发层之外的二次保险）
+                if (not self.run.modules.get("tz", True)
+                        or not admin_scope.account_allowed(self.run)):
+                    break
                 if self._tz is None:
                     self._tz = TZClaimer(self.client)
                 r = await self._tz.claim(rp.webview_url, tm,
