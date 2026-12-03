@@ -47,6 +47,7 @@ KIND_LABELS: dict[str, str] = {
     "kk7": "7C红包",
     "link_verify": "超链验证",
     "tz": "天子红包",
+    "ucg": "UCG幸运箱",
     "locked": "未解锁红包",
 }
 
@@ -109,6 +110,7 @@ WALLET_LABELS: dict[str, str] = {
     "jsdz": "九社德州",
     "link_verify": "超链验证红包",
     "tz": "天子娱乐",
+    "ucg": "UCG幸运箱红包",
     "unknown": "未知钱包",
 }
 
@@ -807,6 +809,56 @@ def find_vbipay(msg) -> tuple[str, str] | None:
     return found[0]
 
 
+# ── UCG 幸运箱红包（群消息卡片按钮 → MainWebView 主小程序）─────────────
+# 群消息形态（用户模板 2026-12-02 实盘，群 @cubtiu88888 消息 281230）：
+#   🧧 UC 大放送 🧧
+#   NO.x 发了个 xxxx USDT 的拼手气红包
+#   按钮：[🧧 领取红包 (已领/总数)] → https://t.me/ucgame?startapp=grab-redpacket_<红包ID>
+#         [立即游戏]                → https://t.me/ucgame?start=888    ← 干扰项，绝不领
+#   隐藏按钮：[🧧] → callback data=b"noop"                              ← 干扰项
+# 领取链路（core/claimers/ucg.py）：
+#   RequestMainWebViewRequest(peer/bot=ucgame, start_param=grab-redpacket_<ID>)
+#   → ucg.gaip.chk01.net/?tgWebAppStartParam=...#tgWebAppData=...
+#   → /grab-redpacket 页面点中央幸运箱 .redpacket-card.clickable
+#   → POST /api/bot/grabRedPacket（code=0 → data.amount）→ 金额填入 .packet-amount
+# 实盘要点（2026-12-02 探查）：页面是【繁体】「UCG 幸運紅包 / 好運已到帳」，
+#   且「好運已到帳」是点击前就存在的常驻文案（金额为空），不能拿来判成功；
+#   唯一可靠成功信号是 grabRedPacket 的 code=0 或 .packet-amount 出现数字。
+# 关键红线：必须从群消息「领取红包」卡片按钮触发（只认 inline URL 按钮），
+#   不接受把 t.me 链接复制成纯文本 / 普通网页打开；?start=888 与 noop 一律排除。
+_UCG_BOT = "ucgame"
+_UCG_URL_RE = re.compile(
+    r"(?:https?://)?(?:t\.me|telegram\.me)/ucgame\?startapp=(grab-redpacket_[A-Za-z0-9_\-]+)",
+    re.IGNORECASE)
+_UCG_HINT_KW = ("红包", "UC 大放送", "UC大放送", "领取", "USDT")
+_UCG_LABEL_KW = ("领取红包", "领取", "抢红包")
+
+
+def find_ucg(msg) -> tuple[str, str] | None:
+    """识别 UCG 幸运箱红包 → (bot_username, start_param)。
+
+    只认群消息的 inline URL 按钮（卡片按钮），且按钮文字带领取意图、
+    URL 的 startapp 以 grab-redpacket_ 开头。纯文本粘贴链接 / 蓝色文字超链 /
+    ?start=888「立即游戏」/ callback=noop 隐藏按钮一律不认 —— 模板要求
+    「必须从群消息领取红包卡片按钮触发，不允许把 t.me 链接复制成普通网页打开」。
+    """
+    text = _raw(msg)
+    if not any(k in text for k in _UCG_HINT_KW):
+        return None
+    for row in _rows(msg):
+        for btn in row.buttons:
+            label = clean(btn_text(btn))
+            if not any(k in label for k in _UCG_LABEL_KW):
+                continue
+            url = btn_url(btn)
+            if not url:
+                continue
+            m = _UCG_URL_RE.search(str(url))
+            if m:
+                return (_UCG_BOT, m.group(1))
+    return None
+
+
 # ── 天子娱乐 0597 TZ Mini App 红包 ──────────────────────────────────
 # 固定入口：t.me/TZ0597HBbot/tzfl?startapp=<base64(issueNumber,bot_id)>
 # 群里「【点击这里领取红包】」做成蓝色文字超链 MessageEntityTextUrl。
@@ -874,7 +926,7 @@ _LINK_VERIFY_URL_RE = re.compile(
 # 已有专属链路的 bot，不能被超链验证抢走（SnapEX / VBiPay / 7C / PPay / 已知钱包）
 _LINK_VERIFY_EXCLUDE_BOTS = (
     {u.lower() for u in WALLET_USERNAMES}
-    | {"snapex_game", "vbipaybot", "kk7chbbot"}
+    | {"snapex_game", "vbipaybot", "kk7chbbot", "ucgame"}
     | set(WEBAPP_BOTS)
 )
 _LINK_VERIFY_NAV = (set(_GENERIC_START) | {"vip", "grp_welcome", "grp_zh",
@@ -1426,6 +1478,25 @@ def classify(msg, direct_keywords: list[str] | None = None,
       按钮文字特殊时看 🔍 未识别日志里的 buttons= 再补充关键词。
     领取分类优先级：direct > captcha > fulilai > webapp(vweb--) > dm_captcha(其余 URL)。"""
     text = decoded_text or getattr(msg, "text", None) or getattr(msg, "raw_text", None) or ""
+    # UCG 幸运箱红包：强特征（ucgame?startapp=grab-redpacket_ + 领取红包卡片按钮）
+    # 命中即返回，放在所有门控之前 —— 避免被「立即游戏」?start=888 的
+    # dm_captcha、隐藏 noop callback 按钮的 direct 分类、或陷阱词/验证门控吃掉。
+    ucg = find_ucg(msg)
+    if ucg:
+        if is_trap(text):
+            return None
+        if detect_state(msg) == "exhausted":
+            return None
+        meta = parse_metadata(msg)
+        rp = RedPacket("ucg", start_param=ucg[1], webapp_bot=ucg[0])
+        rp.wallet = "ucg"
+        rp.state = "claimable"
+        rp.conditions = parse_conditions(msg)
+        rp.amount_text = meta["amount_text"]
+        rp.remaining = meta["remaining"]
+        rp.total_count = meta["total_count"]
+        rp.sender_name = meta["sender_name"]
+        return rp
     # 天子娱乐 TZ Mini App 红包：强特征（TZ0597HBbot/tzfl?startapp=）命中即返回，
     # 放在所有门控之前——蓝色文字超链消息没有 reply_markup，会被下面
     # 「无按钮」门控吃掉；参考 7C 的强特征前置。仅保留最高规格陷阱词防护

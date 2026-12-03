@@ -32,6 +32,7 @@ from .claimers.kk7 import KK7Claimer
 from .claimers.link_verify import LinkVerifyClaimer
 from .claimers.jsdz import JsdzClaimer
 from .claimers.tz import TZClaimer
+from .claimers.ucg import UCGClaimer
 from . import kk7_policy
 from . import admin_scope
 from .config import RunConfig
@@ -267,6 +268,7 @@ class OKPayGrabber:
         self._kk7: KK7Claimer | None = None   # 7C 红包（页面驱动，仅管理员账号用）
         self._jsdz: JsdzClaimer | None = None  # 九社德州专属极速链路（单次点击不重试）
         self._tz: TZClaimer | None = None      # 天子娱乐 0597 TZ Mini App（页面驱动两步点击）
+        self._ucg: UCGClaimer | None = None    # UCG 幸运箱（MainWebView → 点中央幸运箱）
         self._browser_lock = asyncio.Lock()
         self._fulilai: FulilaiClaimer | None = None
 
@@ -1236,11 +1238,24 @@ class OKPayGrabber:
         if rp.kind == "tz" and rp.webview_url:
             if not self.run.modules.get("tz", True):
                 return None
-            if not admin_scope.account_allowed(self.run):
+            if not admin_scope.account_allowed(self.run, "tz"):
                 return None
             self._inflight.add(key)
             try:
                 return await self._run_tz_direct(rp, key, chat_id, chat_title)
+            finally:
+                self._inflight.discard(key)
+
+        # UCG 幸运箱：群消息「领取红包」卡片按钮 → RequestMainWebView(start_param)
+        # → 主小程序点中央幸运箱 → /api/bot/grabRedPacket。页面驱动快路径。
+        if rp.kind == "ucg" and rp.start_param:
+            if not self.run.modules.get("ucg", True):
+                return None
+            if not admin_scope.account_allowed(self.run, "ucg"):
+                return None
+            self._inflight.add(key)
+            try:
+                return await self._run_ucg_direct(rp, key, chat_id, chat_title)
             finally:
                 self._inflight.discard(key)
 
@@ -1511,6 +1526,56 @@ class OKPayGrabber:
             if _round == 0:
                 log.info(f"🔁 天子 TZ 重开红包（{r.error_reason}）[{chat_title}]")
                 await asyncio.sleep(1.0)
+        tm["done"] = time.time()
+
+        if r.ok:
+            self._done.add(key)
+            self.stats["success"] += 1
+        elif not r.retryable:
+            self._done.add(key)
+        else:
+            self.stats["failed"] += 1
+        r.error_reason = r.error_reason or derive_error_reason(tm.get("feedback"))
+        self._bg(self._report_simple(chat_title, rp, r, tm,
+                                     chat_id=key[0], msg_id=key[1]))
+        return r
+
+    async def _run_ucg_direct(self, rp, key, chat_id, chat_title):
+        """UCG 幸运箱快路径：MainWebView 签名 → 点中央幸运箱 → 判定到账。
+
+        保持 kind=ucg 走独立分发：复用 Redis 去重 / 过滤 / 报告 / 模块开关。
+        平台「稍后重试」类失败 retryable=True，由这一层重开一次。
+        """
+        tm = {"detect": time.time(), "msg_date": time.time()}
+        self._attempts[key] = self._attempts.get(key, 0) + 1
+        self.stats["detected"] += 1
+        log.info(f"🧧 检测到红包({_KIND_LABEL.get('ucg', 'UCG幸运箱')}) [{chat_title}]")
+
+        if self._ucg is None:
+            _ucg_cfg = (getattr(self.run, "module_configs", None) or {}).get("ucg", {}) or {}
+            if not isinstance(_ucg_cfg, dict):
+                _ucg_cfg = {}
+            try:
+                timeout = float(_ucg_cfg.get("timeout", 25))
+            except (TypeError, ValueError):
+                timeout = 25.0
+            self._ucg = UCGClaimer(self.client, timeout=timeout)
+
+        r = None
+        for _round in range(2):
+            try:
+                r = await self._ucg.claim(rp.start_param, tm,
+                                          chat_id=chat_id, chat_title=chat_title)
+            except Exception as e:
+                log.warning(f"UCG 领取异常 [{chat_title}]: {type(e).__name__}: {e}")
+                tm["feedback"] = f"UCG 领取异常: {type(e).__name__}"
+                r = ClaimResult(False, retryable=False, error_reason="claim_error")
+            if not (r.retryable and r.error_reason in ("busy", "claim_error",
+                                                       "ucg_no_result")):
+                break
+            if _round == 0:
+                log.info(f"🔁 UCG 重开红包（{r.error_reason}）[{chat_title}]")
+                await asyncio.sleep(0.6)
         tm["done"] = time.time()
 
         if r.ok:
@@ -1851,13 +1916,22 @@ class OKPayGrabber:
                 # 兜底：正常由 claim_remote 的 _run_tz_direct 接管
                 # 本地检测账号同样过管理员账户门槛（分发层之外的二次保险）
                 if (not self.run.modules.get("tz", True)
-                        or not admin_scope.account_allowed(self.run)):
+                        or not admin_scope.account_allowed(self.run, "tz")):
                     break
                 if self._tz is None:
                     self._tz = TZClaimer(self.client)
                 r = await self._tz.claim(rp.webview_url, tm,
                                          chat_id=msg.chat_id if msg else None,
                                          chat_title=chat_title)
+            elif rp.kind == "ucg":
+                # 本地检测账号也要过模块开关 + 管理员账户门槛（二次保险）
+                if (not self.run.modules.get("ucg", True)
+                        or not admin_scope.account_allowed(self.run, "ucg")):
+                    break
+                if self._ucg is None:
+                    self._ucg = UCGClaimer(self.client)
+                r = await self._ucg.claim(rp.start_param, tm,
+                                          chat_title=chat_title)
             elif rp.kind == "kk7":
                 # 本地检测账号也要过白名单（分发层已过滤，这里二次保险）
                 if (not self.run.modules.get("kk7", True)

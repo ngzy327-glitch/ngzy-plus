@@ -29,6 +29,8 @@
   - admin_owner_ids DB 不可用时的管理员 uid 兜底，默认 [1]
   - account_ids     可选，进一步收窄到指定 accounts.id；空 = 全体管理员账户。
                     例如填 [1, 8, 9, 68] 就只留 4 个 TG 会员号
+  - apply_to        哪些策略受此账号范围约束，默认 ["tz", "ucg"]。
+                    想单独放开某个策略，把它从数组里去掉即可（热更新）
 
 改完即时生效（2s 节流 + mtime 判定），不需要重启服务。
 """
@@ -46,6 +48,7 @@ DEFAULTS = {
     "enabled": True,
     "admin_owner_ids": [1],
     "account_ids": [],
+    "apply_to": ["tz", "ucg"],
 }
 
 _RELOAD_INTERVAL = 2.0
@@ -121,15 +124,21 @@ def invalidate_cache() -> None:
     _admin_cache = frozenset()
 
 
-def account_allowed(run) -> bool:
+def account_allowed(run, strategy: str | None = None) -> bool:
     """该账号是否允许使用「仅管理员账户」的策略。
 
+    strategy 传入策略 key 时，只有列在配置 apply_to 里的策略才受约束；
+    未列入的策略直接放行（便于单独放开某个策略，热更新）。
     不含模块开关（由调用方用 run.modules 判断）。返回 False 表示调用方
     应直接跳过，不进入领取链路。
     """
     cfg = load_config()
     if not cfg.get("enabled", True):
         return True  # 关闭限制 = 回滚到不按账号过滤的旧行为
+    if strategy is not None:
+        apply_to = cfg.get("apply_to") or []
+        if strategy not in apply_to:
+            return True
     if not getattr(run, "claim_enabled", True):
         return False
 

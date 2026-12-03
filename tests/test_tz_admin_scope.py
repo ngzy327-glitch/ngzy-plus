@@ -177,7 +177,7 @@ class TestGrabberGate(_ScopeMixin, unittest.IsolatedAsyncioTestCase):
         """静态兜底：快路径 + 本地兜底分支都要过管理员门槛。"""
         src = inspect.getsource(grabber.OKPayGrabber)
         self.assertGreaterEqual(
-            src.count("admin_scope.account_allowed(self.run)"), 2,
+            src.count("admin_scope.account_allowed(self.run"), 2,
             "claim_remote 与本地兜底分支都必须调用账号门槛")
 
 

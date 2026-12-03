@@ -103,6 +103,7 @@ MODULE_DEFAULTS = [
     ("vbipay", "VBiPay红包", "群链接跳转 VbiPayBot 私聊 → 网页点领取（无验证码，需开浏览器）", 6, True),
     ("link_verify", "超链验证", "蓝色文字超链 → bot 私聊验证码按钮题（仅对控制台 Bot 白名单内生效）", 8, True),
     ("tz", "天子娱乐0597", "蓝色文字超链 → Mini App 悬浮红包 → 点「开」（页面驱动，需开浏览器）", 9, True),
+    ("ucg", "UCG幸运箱", "群消息领取红包卡片 → MainWebView 主小程序 → 点中央幸运箱（页面驱动，需开浏览器）", 10, True),
 ]
 
 
@@ -725,6 +726,7 @@ async def build_runconfig(session, account) -> RunConfig:
             "kk7": mods.get("kk7", True),   # 7C 红包（账号范围另由 kk7.json 控制）
             "link_verify": mods.get("link_verify", True),  # 超链验证（bot 白名单由系统配置控制）
             "tz": mods.get("tz", True),     # 天子娱乐 0597 TZ Mini App（页面驱动）
+            "ucg": mods.get("ucg", True),   # UCG 幸运箱（MainWebView 页面驱动）
         },
         capmonster_key=capmonster,
         direct_keywords=direct_kw,
